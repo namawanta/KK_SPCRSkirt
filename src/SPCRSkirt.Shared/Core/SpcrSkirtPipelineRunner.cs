@@ -1,0 +1,166 @@
+using System;
+using System.Text;
+using SPCR;
+using SPCRSkirt.Deform;
+using UnityEngine;
+
+namespace SPCRSkirt.Core
+{
+    [DisallowMultipleComponent, DefaultExecutionOrder(-100)]
+    public sealed class SpcrSkirtEarlyRunner : MonoBehaviour
+    {
+        private void Update()
+        {
+            SpcrSkirtPipelineRunner.RecordEarlyUpdate();
+            SPCRJointDynamicsJobManager.RunEarlyUpdateIfAlive();
+        }
+    }
+
+    [DisallowMultipleComponent, DefaultExecutionOrder(20000)]
+    public sealed class SpcrSkirtPipelineRunner : MonoBehaviour
+    {
+        private static SpcrSkirtPipelineRunner _instance;
+        private static bool _loggedFirstActiveFrame;
+
+        public static SpcrSkirtPipelineRunner Instance
+        {
+            get { return _instance; }
+        }
+
+        public static bool IsCreated
+        {
+            get { return _instance != null; }
+        }
+
+        public static int LastEarlyUpdateFrame { get; private set; }
+        public static int LastLateUpdateFrame { get; private set; }
+        public static long EarlyUpdateTickCount { get; private set; }
+        public static long LateUpdateTickCount { get; private set; }
+        public static int LastCharaControllerTickCount { get; private set; }
+
+        internal static void RecordEarlyUpdate()
+        {
+            LastEarlyUpdateFrame = Time.frameCount;
+            EarlyUpdateTickCount++;
+        }
+
+        public static void EnsureCreated()
+        {
+            if (_instance != null) return;
+
+            var go = new GameObject("SPCRSkirt_Pipeline");
+            go.hideFlags = HideFlags.HideAndDontSave;
+            DontDestroyOnLoad(go);
+            go.AddComponent<SpcrSkirtEarlyRunner>();
+            _instance = go.AddComponent<SpcrSkirtPipelineRunner>();
+        }
+
+        public static void DestroyInstance()
+        {
+            if (_instance == null) return;
+
+            var go = _instance.gameObject;
+            _instance = null;
+            if (go != null) Destroy(go);
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && _instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            _instance = this;
+        }
+
+        private void LateUpdate()
+        {
+            LastLateUpdateFrame = Time.frameCount;
+            LateUpdateTickCount++;
+
+            int activeCharaTicks = SpcrSkirtCharaController.TickAllLateUpdate();
+            LastCharaControllerTickCount = activeCharaTicks;
+            SPCRJointDynamicsJobManager.TickLateUpdateIfAlive();
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+
+            if (!_loggedFirstActiveFrame && activeCharaTicks > 0)
+            {
+                _loggedFirstActiveFrame = true;
+                SpcrSkirtPlugin.Log?.LogInfo(
+                    $"[Pipeline] First active frame={LastLateUpdateFrame} earlyFrame={LastEarlyUpdateFrame} charas={activeCharaTicks}");
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (_instance == this) _instance = null;
+        }
+
+        public static void AppendDiagnostics(StringBuilder sb, ChaControl targetChara)
+        {
+            if (sb == null) return;
+
+            sb.AppendLine(
+                $"PipelineRunner: created={IsCreated} earlyOrder=-100 lateOrder=20000 " +
+                $"earlyFrame={LastEarlyUpdateFrame} lateFrame={LastLateUpdateFrame} " +
+                $"earlyTicks={EarlyUpdateTickCount} lateTicks={LateUpdateTickCount} " +
+                $"lastCharaTicks={LastCharaControllerTickCount}");
+
+            if (targetChara != null)
+            {
+                int activeDb = 0;
+                var dbs = targetChara.GetComponentsInChildren<DynamicBone>(true);
+                for (int i = 0; i < dbs.Length; i++)
+                {
+                    if (dbs[i] != null && dbs[i].enabled) activeDb++;
+                }
+                sb.AppendLine($"PipelineTarget: '{targetChara.name}' totalDynamicBones={dbs.Length} enabledDynamicBones={activeDb}");
+            }
+
+            AppendCoexistingComponentSummary(sb);
+        }
+
+        private static readonly string[] CoexistingTypeNames =
+        {
+            "FKCtrl",
+            "IKExecutionOrder",
+            "BoneController",
+            "SBPlugin"
+        };
+
+        private static void AppendCoexistingComponentSummary(StringBuilder sb)
+        {
+            try
+            {
+                var all = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
+                var counts = new int[CoexistingTypeNames.Length];
+                for (int i = 0; i < all.Length; i++)
+                {
+                    var mb = all[i];
+                    if (mb == null) continue;
+                    string name = mb.GetType().Name;
+                    for (int t = 0; t < CoexistingTypeNames.Length; t++)
+                    {
+                        if (string.Equals(name, CoexistingTypeNames[t], StringComparison.Ordinal))
+                        {
+                            counts[t]++;
+                            break;
+                        }
+                    }
+                }
+                for (int t = 0; t < CoexistingTypeNames.Length; t++)
+                {
+                    if (counts[t] > 0)
+                    {
+                        sb.AppendLine($"  CoexistingComponent '{CoexistingTypeNames[t]}': count={counts[t]}");
+                    }
+                }
+            }
+            catch
+            {
+                // Best-effort diagnostics only.
+            }
+        }
+    }
+}

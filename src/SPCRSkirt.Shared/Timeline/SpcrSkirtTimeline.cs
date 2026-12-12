@@ -1,0 +1,485 @@
+using System;
+using System.Globalization;
+using System.Xml;
+using SPCRSkirt.Config;
+using SPCRSkirt.Core;
+using KKAPI.Utilities;
+using Studio;
+using UnityEngine;
+
+namespace SPCRSkirt.Timeline
+{
+    public static class SpcrSkirtTimeline
+    {
+        public const string Owner = "SPCRSkirt";
+        public const string IdBool = "skirt_bool";
+        public const string IdInt = "skirt_int";
+        public const string IdFloat = "skirt_float";
+        public const string IdVector3 = "skirt_vector3";
+
+        public const string ParamGrabEnabled = "grab.enabled";
+        public const string ParamGrabWeight = "grab.weight";
+        public const string ParamGrabChain = "grab.chain";
+        public const string ParamGrabDepth = "grab.depth";
+        public const string ParamGrabOffset = "grab.offset";
+        public const string ParamPhysWind = "phys.wind";
+        public const string ParamPhysGravity = "phys.gravity";
+        public const string ParamPhysBlendRatio = "phys.blendRatio";
+        public const string ParamPhysAllShrink = "phys.allShrink";
+        public const string ParamPhysAllStretch = "phys.allStretch";
+        public const string ParamPhysFakeWavePower = "phys.fakeWavePower";
+        public const string ParamPhysFakeWaveSpeed = "phys.fakeWaveSpeed";
+        public const string ParamDeformEnabled = "deform.enabled";
+        public const string ParamDeformMaxOffset = "deform.maxOffset";
+        public const string ParamDeformMargin = "deform.margin";
+
+        public sealed class SelectedTargetInfo
+        {
+            public OCIChar Oci;
+            public string SlotKey;
+            public string ParamId;
+            public int SlotIndex;
+            public string DisplayName;
+            public Type ValueType;
+        }
+
+        private static SelectedTargetInfo _selectedTarget;
+        private static bool _initialized;
+
+        public static bool IsAvailable { get; private set; }
+
+        public static SelectedTargetInfo SelectedTarget { get { return _selectedTarget; } }
+
+        public static void Initialize()
+        {
+            if (_initialized) return;
+            _initialized = true;
+
+            try
+            {
+                if (!TimelineCompatibility.IsTimelineAvailable()) return;
+
+                RegisterModels();
+                IsAvailable = true;
+                SpcrSkirtPlugin.Log?.LogInfo("[Timeline] Interpolable models registered.");
+            }
+            catch (Exception ex)
+            {
+                IsAvailable = false;
+                SpcrSkirtPlugin.Log?.LogWarning("[Timeline] Failed to initialize: " + ex.Message);
+            }
+        }
+
+        public static bool IsSelected(OCIChar oci, string slotKey, string paramId, int slotIndex)
+        {
+            var target = _selectedTarget;
+            return target != null &&
+                   ReferenceEquals(target.Oci, oci) &&
+                   SkirtTimelineKey.Matches(target.SlotKey, target.ParamId, target.SlotIndex, slotKey, paramId, slotIndex);
+        }
+
+        public static void SelectTarget(OCIChar oci, string slotKey, string paramId, int slotIndex, string displayName, Type valueType)
+        {
+            if (oci == null || string.IsNullOrEmpty(paramId) || valueType == null) return;
+
+            _selectedTarget = new SelectedTargetInfo
+            {
+                Oci = oci,
+                SlotKey = slotKey ?? string.Empty,
+                ParamId = paramId,
+                SlotIndex = slotIndex,
+                DisplayName = displayName ?? string.Empty,
+                ValueType = valueType
+            };
+
+            if (IsAvailable)
+            {
+                try
+                {
+                    TimelineCompatibility.RefreshInterpolablesList();
+                }
+                catch (Exception ex)
+                {
+                    SpcrSkirtPlugin.Log?.LogWarning("[Timeline] RefreshInterpolablesList failed: " + ex.Message);
+                }
+            }
+        }
+
+        public static void ClearSelection()
+        {
+            _selectedTarget = null;
+            if (!IsAvailable) return;
+            try
+            {
+                TimelineCompatibility.RefreshInterpolablesList();
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[Timeline] RefreshInterpolablesList failed: " + ex.Message);
+            }
+        }
+
+        public static void OnSceneChanged()
+        {
+            _selectedTarget = null;
+            if (!IsAvailable) return;
+            try
+            {
+                TimelineCompatibility.RefreshInterpolablesList();
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[Timeline] RefreshInterpolablesList failed: " + ex.Message);
+            }
+        }
+
+        private static void RegisterModels()
+        {
+            TimelineCompatibility.AddInterpolableModelDynamic<bool, SkirtTimelineParam>(
+                owner: Owner,
+                id: IdBool,
+                name: "SPCR Skirt Bool",
+                interpolateBefore: (oci, parameter, leftValue, rightValue, factor) => ApplyBool((OCIChar)oci, parameter, leftValue),
+                interpolateAfter: null,
+                isCompatibleWithTarget: oci => IsCompatible(oci, typeof(bool)),
+                getValue: (oci, parameter) => GetBool((OCIChar)oci, parameter),
+                getParameter: GetParameter,
+                readParameterFromXml: ReadParameterFromXml,
+                writeParameterToXml: WriteParameterToXml,
+                checkIntegrity: (oci, parameter, leftValue, rightValue) =>
+                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                useOciInHash: true,
+                getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
+
+            TimelineCompatibility.AddInterpolableModelDynamic<int, SkirtTimelineParam>(
+                owner: Owner,
+                id: IdInt,
+                name: "SPCR Skirt Int",
+                interpolateBefore: (oci, parameter, leftValue, rightValue, factor) =>
+                    ApplyInt((OCIChar)oci, parameter, Mathf.RoundToInt(Mathf.LerpUnclamped(leftValue, rightValue, factor))),
+                interpolateAfter: null,
+                isCompatibleWithTarget: oci => IsCompatible(oci, typeof(int)),
+                getValue: (oci, parameter) => GetInt((OCIChar)oci, parameter),
+                getParameter: GetParameter,
+                readParameterFromXml: ReadParameterFromXml,
+                writeParameterToXml: WriteParameterToXml,
+                checkIntegrity: (oci, parameter, leftValue, rightValue) =>
+                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                useOciInHash: true,
+                getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
+
+            TimelineCompatibility.AddInterpolableModelDynamic<float, SkirtTimelineParam>(
+                owner: Owner,
+                id: IdFloat,
+                name: "SPCR Skirt Float",
+                interpolateBefore: (oci, parameter, leftValue, rightValue, factor) =>
+                    ApplyFloat((OCIChar)oci, parameter, Mathf.LerpUnclamped(leftValue, rightValue, factor)),
+                interpolateAfter: null,
+                isCompatibleWithTarget: oci => IsCompatible(oci, typeof(float)),
+                getValue: (oci, parameter) => GetFloat((OCIChar)oci, parameter),
+                getParameter: GetParameter,
+                readParameterFromXml: ReadParameterFromXml,
+                writeParameterToXml: WriteParameterToXml,
+                checkIntegrity: (oci, parameter, leftValue, rightValue) =>
+                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                useOciInHash: true,
+                getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
+
+            TimelineCompatibility.AddInterpolableModelDynamic<Vector3, SkirtTimelineParam>(
+                owner: Owner,
+                id: IdVector3,
+                name: "SPCR Skirt Vector3",
+                interpolateBefore: (oci, parameter, leftValue, rightValue, factor) =>
+                    ApplyVector3((OCIChar)oci, parameter, Vector3.LerpUnclamped(leftValue, rightValue, factor)),
+                interpolateAfter: null,
+                isCompatibleWithTarget: oci => IsCompatible(oci, typeof(Vector3)),
+                getValue: (oci, parameter) => GetVector3((OCIChar)oci, parameter),
+                getParameter: GetParameter,
+                readParameterFromXml: ReadParameterFromXml,
+                writeParameterToXml: WriteParameterToXml,
+                checkIntegrity: (oci, parameter, leftValue, rightValue) =>
+                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                useOciInHash: true,
+                getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
+        }
+
+        private static bool IsCompatible(ObjectCtrlInfo oci, Type valueType)
+        {
+            var target = _selectedTarget;
+            return target != null &&
+                   target.ValueType == valueType &&
+                   oci is OCIChar &&
+                   ReferenceEquals(target.Oci, oci);
+        }
+
+        private static SkirtTimelineParam GetParameter(ObjectCtrlInfo oci)
+        {
+            var target = _selectedTarget;
+            if (target == null) return null;
+            return new SkirtTimelineParam(target.SlotKey, target.ParamId, target.SlotIndex);
+        }
+
+        private static SkirtTimelineParam ReadParameterFromXml(ObjectCtrlInfo oci, XmlNode node)
+        {
+            string slotKey = string.Empty;
+            string paramId = string.Empty;
+            int slotIndex = 0;
+
+            if (node != null && node.Attributes != null)
+            {
+                var slotAttr = node.Attributes["slotKey"];
+                if (slotAttr != null) slotKey = slotAttr.Value ?? string.Empty;
+
+                var paramAttr = node.Attributes["paramId"];
+                if (paramAttr != null) paramId = paramAttr.Value ?? string.Empty;
+
+                var indexAttr = node.Attributes["slotIndex"];
+                if (indexAttr != null)
+                {
+                    int parsed;
+                    if (int.TryParse(indexAttr.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed))
+                        slotIndex = parsed;
+                }
+            }
+
+            return new SkirtTimelineParam(slotKey, paramId, slotIndex);
+        }
+
+        private static void WriteParameterToXml(ObjectCtrlInfo oci, XmlTextWriter writer, SkirtTimelineParam parameter)
+        {
+            if (writer == null || parameter == null) return;
+            writer.WriteAttributeString("slotKey", parameter.SlotKey ?? string.Empty);
+            writer.WriteAttributeString("paramId", parameter.ParamId ?? string.Empty);
+            writer.WriteAttributeString("slotIndex", parameter.SlotIndex.ToString(CultureInfo.InvariantCulture));
+        }
+
+        private static SpcrSkirtCharaController GetController(ObjectCtrlInfo oci)
+        {
+            var ociChar = oci as OCIChar;
+            if (ociChar == null || ociChar.charInfo == null) return null;
+            return ociChar.charInfo.GetComponent<SpcrSkirtCharaController>();
+        }
+
+        private static SkirtGrabSlotConfig GetGrabSlot(SpcrSkirtCharaController controller, SkirtTimelineParam parameter)
+        {
+            if (controller == null || parameter == null) return null;
+
+            var slots = controller.Config.GrabSlots;
+            if (slots == null)
+            {
+                controller.Config.EnsureGrabSlotsNormalized();
+                slots = controller.Config.GrabSlots;
+            }
+            if (slots == null || parameter.SlotIndex < 0 || parameter.SlotIndex >= slots.Count) return null;
+
+            var slot = slots[parameter.SlotIndex];
+            if (slot == null)
+            {
+                controller.Config.EnsureGrabSlotsNormalized();
+                slot = controller.Config.GrabSlots[parameter.SlotIndex];
+            }
+            return slot;
+        }
+
+        private static void ApplyBool(OCIChar oci, SkirtTimelineParam parameter, bool value)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabEnabled:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                if (grabSlot != null) grabSlot.Enabled = value;
+                break;
+            case ParamDeformEnabled:
+                controller.TimelineSurfaceDeformEnabled = value;
+                break;
+            }
+        }
+
+        private static void ApplyInt(OCIChar oci, SkirtTimelineParam parameter, int value)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabChain:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                if (grabSlot != null) grabSlot.ChainIndex = Mathf.Clamp(value, -1, 31);
+                break;
+            }
+        }
+
+        private static void ApplyFloat(OCIChar oci, SkirtTimelineParam parameter, float value)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabWeight:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                if (grabSlot != null) grabSlot.Weight = Mathf.Clamp01(value);
+                break;
+            case ParamGrabDepth:
+                var depthSlot = GetGrabSlot(controller, parameter);
+                if (depthSlot != null) depthSlot.DepthRatio = Mathf.Clamp(value, 0.00f, 1.00f);
+                break;
+            case ParamPhysBlendRatio:
+                controller.TimelineBlendRatio = value;
+                break;
+            case ParamPhysAllShrink:
+                controller.TimelineAllShrink = value;
+                break;
+            case ParamPhysAllStretch:
+                controller.TimelineAllStretch = value;
+                break;
+            case ParamPhysFakeWavePower:
+                controller.TimelineFakeWavePower = value;
+                break;
+            case ParamPhysFakeWaveSpeed:
+                controller.TimelineFakeWaveSpeed = value;
+                break;
+            case ParamDeformMaxOffset:
+                controller.TimelineSurfaceDeformMaxOffset = value;
+                break;
+            case ParamDeformMargin:
+                controller.TimelineSurfaceDeformMargin = value;
+                break;
+            }
+        }
+
+        private static void ApplyVector3(OCIChar oci, SkirtTimelineParam parameter, Vector3 value)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabOffset:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                var offset = grabSlot != null ? grabSlot.LocalOffset : null;
+                if (offset != null)
+                {
+                    offset.X = Mathf.Clamp(value.x, -0.30f, 0.30f);
+                    offset.Y = Mathf.Clamp(value.y, -0.30f, 0.30f);
+                    offset.Z = Mathf.Clamp(value.z, -0.30f, 0.30f);
+                }
+                break;
+            case ParamPhysWind:
+                controller.TimelineWindForce = value;
+                break;
+            case ParamPhysGravity:
+                controller.TimelineGravity = value;
+                break;
+            }
+        }
+
+        private static bool GetBool(OCIChar oci, SkirtTimelineParam parameter)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return false;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabEnabled:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                return grabSlot != null && grabSlot.Enabled;
+            case ParamDeformEnabled:
+                return controller.Config.EnableSurfaceDeform;
+            }
+            return false;
+        }
+
+        private static int GetInt(OCIChar oci, SkirtTimelineParam parameter)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return 0;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabChain:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                return grabSlot != null ? grabSlot.ChainIndex : -1;
+            }
+            return 0;
+        }
+
+        private static float GetFloat(OCIChar oci, SkirtTimelineParam parameter)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return 0f;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabWeight:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                return grabSlot != null ? grabSlot.Weight : 0f;
+            case ParamGrabDepth:
+                var depthSlot = GetGrabSlot(controller, parameter);
+                return depthSlot != null ? depthSlot.DepthRatio : 0.85f;
+            case ParamPhysBlendRatio:
+                return controller.Config.BlendRatio;
+            case ParamPhysAllShrink:
+                return controller.Config.AllShrink;
+            case ParamPhysAllStretch:
+                return controller.Config.AllStretch;
+            case ParamPhysFakeWavePower:
+                return controller.Config.FakeWavePower;
+            case ParamPhysFakeWaveSpeed:
+                return controller.Config.FakeWaveSpeed;
+            case ParamDeformMaxOffset:
+                return controller.Config.SurfaceDeformMaxOffset;
+            case ParamDeformMargin:
+                return controller.Config.SurfaceDeformMargin;
+            }
+            return 0f;
+        }
+
+        private static Vector3 GetVector3(OCIChar oci, SkirtTimelineParam parameter)
+        {
+            var controller = GetController(oci);
+            if (controller == null || parameter == null) return Vector3.zero;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabOffset:
+                var grabSlot = GetGrabSlot(controller, parameter);
+                return grabSlot != null && grabSlot.LocalOffset != null ? grabSlot.LocalOffset.ToVector3() : Vector3.zero;
+            case ParamPhysWind:
+                return controller.Config.WindForce != null ? controller.Config.WindForce.ToVector3() : Vector3.zero;
+            case ParamPhysGravity:
+                return controller.Config.Gravity != null ? controller.Config.Gravity.ToVector3() : Vector3.zero;
+            }
+            return Vector3.zero;
+        }
+
+        private static string GetDisplayName(SkirtTimelineParam parameter)
+        {
+            if (parameter == null) return string.Empty;
+            int slot = parameter.SlotIndex + 1;
+
+            switch (parameter.ParamId)
+            {
+            case ParamGrabEnabled: return "Grab " + slot + " Enabled";
+            case ParamGrabWeight: return "Grab " + slot + " Weight";
+            case ParamGrabChain: return "Grab " + slot + " Chain";
+            case ParamGrabDepth: return "Grab " + slot + " Depth";
+            case ParamGrabOffset: return "Grab " + slot + " Offset";
+            case ParamPhysWind: return "Wind Force";
+            case ParamPhysGravity: return "Gravity";
+            case ParamPhysBlendRatio: return "Blend Ratio";
+            case ParamPhysAllShrink: return "All Shrink";
+            case ParamPhysAllStretch: return "All Stretch";
+            case ParamPhysFakeWavePower: return "Fake Wave Power";
+            case ParamPhysFakeWaveSpeed: return "Fake Wave Speed";
+            case ParamDeformEnabled: return "Surface Deform Enabled";
+            case ParamDeformMaxOffset: return "Surface Deform Max Offset";
+            case ParamDeformMargin: return "Surface Deform Margin";
+            }
+            return parameter.ParamId;
+        }
+    }
+}

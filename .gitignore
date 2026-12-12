@@ -1,0 +1,9 @@
+bin/
+obj/
+out/
+*.user
+*.suo
+.vs/
+_agent_docs/
+_decompiled/
+.commandcode/

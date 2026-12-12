@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsTestProject>true</IsTestProject>
+    <AssemblyName>SkirtSurfaceSolverTests</AssemblyName>
+  </PropertyGroup>
+
+  <Target Name="AppendOfflineTestDefines" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <DefineConstants>$(DefineConstants);ENABLE_KK_COMPAT_NATIVE_ARRAY;SPCRSKIRT_OFFLINE_TEST</DefineConstants>
+    </PropertyGroup>
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="OfflineTestStubs.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformParallel.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\GctValueGate.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineKey.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\CurveDto.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\SPCRSkirtConfig.cs" />
+  </ItemGroup>
+</Project>

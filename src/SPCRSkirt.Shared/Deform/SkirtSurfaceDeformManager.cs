@@ -1,0 +1,639 @@
+using System.Collections.Generic;
+using System.Diagnostics;
+using SPCRSkirt.Collider;
+using SPCRSkirt.Config;
+using SPCR;
+using UnityEngine;
+
+namespace SPCRSkirt.Deform
+{
+    public class SkirtSurfaceDeformManager : MonoBehaviour
+    {
+        public sealed class Registration
+        {
+            public SkirtMeshDeformer Deformer;
+            public ColliderBridge Bridge;
+            public SPCRJointDynamicsController Controller;
+            public SPCRSkirtConfig Config;
+            public ChaControl Character;
+            public bool ForceResetResidual;
+            public int Priority;
+            public int LastObservedSettleGeneration;
+            public SurfaceColliderInfo[] SceneColliders = new SurfaceColliderInfo[0];
+            public int SceneColliderCount;
+            public int SceneOuterPusherCount;
+        }
+
+        private const int StudioColliderScanInterval = 120;
+        private static readonly SPCRSkirtConfig StudioColliderConfig = new SPCRSkirtConfig();
+
+        private static SkirtSurfaceDeformManager _instance;
+        private readonly List<Registration> _registrations = new List<Registration>();
+        private readonly List<ColliderBridge> _uniqueBridges = new List<ColliderBridge>(8);
+        private readonly List<ChaControl> _uniqueCharacters = new List<ChaControl>(8);
+        private readonly List<ChaControl> _uniqueBridgeCharacters = new List<ChaControl>(8);
+        private readonly Stopwatch _frameWatch = new Stopwatch();
+        private SurfaceColliderInfo[] _studioColliders = new SurfaceColliderInfo[0];
+        private SurfaceColliderInfo[] _otherColliders = new SurfaceColliderInfo[0];
+        private DynamicBoneCollider[] _studioSources = new DynamicBoneCollider[0];
+        private DynamicBoneCollider[] _otherCharSources = new DynamicBoneCollider[0];
+        private ChaControl[] _otherCharOwners = new ChaControl[0];
+        private int _sceneColliderCount;
+        private int _sceneOuterPusherCount;
+        private int _studioColliderCount;
+        private int _studioSourceCount;
+        private int _otherColliderCount;
+        private int _otherCharSourceCount;
+        private int _studioScanCountdown;
+        private int _studioObjectCount = -1;
+
+        private float _avgFrameMs;
+
+        public static SkirtSurfaceDeformManager Instance { get { return _instance; } }
+        public static bool IsCreated { get { return _instance != null; } }
+
+        public float LastFrameMs { get; private set; }
+        public float AvgFrameMs { get { return _avgFrameMs; } }
+        public int RegisteredCount { get { return _registrations.Count; } }
+        public int SceneColliderCount { get { return _sceneColliderCount; } }
+        public int SceneOuterPusherCount { get { return _sceneOuterPusherCount; } }
+        public int StudioColliderCount { get { return _studioColliderCount; } }
+        public int ActiveVertexCount { get; private set; }
+        public int StateRestCount { get; private set; }
+        public int StateActiveCount { get; private set; }
+        public int StateSettledCount { get; private set; }
+        public int StateSuspendedCount { get; private set; }
+
+        public static void EnsureCreated()
+        {
+            if (_instance != null) return;
+
+            var go = new GameObject("SPCR_SurfaceDeformManager");
+            go.hideFlags = HideFlags.DontSave;
+            DontDestroyOnLoad(go);
+            _instance = go.AddComponent<SkirtSurfaceDeformManager>();
+        }
+
+        public static void DestroyInstance()
+        {
+            if (_instance == null) return;
+
+            var go = _instance.gameObject;
+            _instance._registrations.Clear();
+            _instance = null;
+            if (go != null) Destroy(go);
+        }
+
+        public static Registration Register(
+            SkirtMeshDeformer deformer,
+            ColliderBridge bridge,
+            SPCRJointDynamicsController controller,
+            SPCRSkirtConfig config,
+            ChaControl character,
+            int priority)
+        {
+            if (deformer == null) return null;
+
+            EnsureCreated();
+
+            var list = _instance._registrations;
+            var renderer = deformer.Renderer;
+            if (renderer != null)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var other = list[i];
+                    if (other.Deformer == null || other.Deformer.Renderer != renderer) continue;
+
+                    if (other.Priority >= priority)
+                    {
+                        SpcrSkirtPlugin.Log?.LogWarning(
+                            $"[SurfaceDeform] SMR '{renderer.gameObject.name}' already owned by priority {other.Priority}; skipped duplicate (priority {priority}).");
+                        return null;
+                    }
+
+                    other.Deformer.MarkOwnershipLost();
+                    SpcrSkirtPlugin.Log?.LogInfo(
+                        $"[SurfaceDeform] SMR '{renderer.gameObject.name}' ownership moved to priority {priority} (was {other.Priority}).");
+                    list.RemoveAt(i);
+                    break;
+                }
+            }
+
+            var registration = new Registration
+            {
+                Deformer = deformer,
+                Bridge = bridge,
+                Controller = controller,
+                Config = config,
+                Character = character,
+                Priority = priority,
+                LastObservedSettleGeneration = controller != null ? controller.SettleGeneration : 0
+            };
+            list.Add(registration);
+            return registration;
+        }
+
+        public static void Unregister(SkirtMeshDeformer deformer)
+        {
+            if (_instance == null || deformer == null) return;
+
+            var list = _instance._registrations;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                if (list[i].Deformer == deformer)
+                {
+                    list.RemoveAt(i);
+                }
+            }
+        }
+
+        public static void RequestForceResetResidual(SkirtMeshDeformer deformer)
+        {
+            if (_instance == null || deformer == null) return;
+
+            var list = _instance._registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Deformer == deformer)
+                {
+                    list[i].ForceResetResidual = true;
+                    return;
+                }
+            }
+        }
+
+        public static void RequestForceResetResidualAll()
+        {
+            if (_instance == null) return;
+
+            var list = _instance._registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                list[i].ForceResetResidual = true;
+            }
+        }
+
+        private void Awake()
+        {
+            if (_instance != null && _instance != this)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            _instance = this;
+        }
+
+        public static void TickLateUpdateIfAlive()
+        {
+            if (_instance == null) return;
+            _instance.TickLateUpdate();
+        }
+
+        internal void TickLateUpdate()
+        {
+            _frameWatch.Reset();
+            _frameWatch.Start();
+
+            UpdateStudioScanTrigger();
+
+            if (_studioScanCountdown <= 0)
+            {
+                _studioScanCountdown = StudioColliderScanInterval;
+                ScanStudioColliderSources();
+            }
+            else
+            {
+                _studioScanCountdown--;
+            }
+
+            UpdateStudioColliderGeometry();
+            UpdateOtherCharacterGeometry();
+            BuildSceneColliderCache();
+
+            int activeVertices = 0;
+            int rest = 0;
+            int active = 0;
+            int settled = 0;
+            int suspended = 0;
+            int maxSceneColliders = 0;
+            int maxOuterPushers = 0;
+
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                Registration registration = list[i];
+                SkirtMeshDeformer deformer = registration.Deformer;
+                if (deformer == null) continue;
+
+                bool forceReset = registration.ForceResetResidual;
+                registration.ForceResetResidual = false;
+
+                if (registration.Controller != null)
+                {
+                    int generation = registration.Controller.SettleGeneration;
+                    if (generation != registration.LastObservedSettleGeneration)
+                    {
+                        registration.LastObservedSettleGeneration = generation;
+                        forceReset = true;
+                    }
+                }
+
+                if (deformer.IsValid && registration.Config != null)
+                {
+                    deformer.Step(
+                        registration.SceneColliders,
+                        registration.SceneColliderCount,
+                        registration.SceneOuterPusherCount,
+                        registration.Config, Time.deltaTime, forceReset);
+                }
+
+                if (registration.SceneColliderCount > maxSceneColliders)
+                {
+                    maxSceneColliders = registration.SceneColliderCount;
+                }
+                if (registration.SceneOuterPusherCount > maxOuterPushers)
+                {
+                    maxOuterPushers = registration.SceneOuterPusherCount;
+                }
+
+                activeVertices += deformer.ActiveVertexCount;
+
+                switch (deformer.State)
+                {
+                    case SkirtMeshDeformer.DeformState.Rest: rest++; break;
+                    case SkirtMeshDeformer.DeformState.Active: active++; break;
+                    case SkirtMeshDeformer.DeformState.Settled: settled++; break;
+                    case SkirtMeshDeformer.DeformState.Suspended: suspended++; break;
+                }
+            }
+
+            _frameWatch.Stop();
+            LastFrameMs = (float)_frameWatch.Elapsed.TotalMilliseconds;
+            if (_avgFrameMs <= 0f)
+            {
+                _avgFrameMs = LastFrameMs;
+            }
+            else
+            {
+                _avgFrameMs += (LastFrameMs - _avgFrameMs) * 0.1f;
+            }
+
+            ActiveVertexCount = activeVertices;
+            StateRestCount = rest;
+            StateActiveCount = active;
+            StateSettledCount = settled;
+            StateSuspendedCount = suspended;
+            _sceneColliderCount = maxSceneColliders;
+            _sceneOuterPusherCount = maxOuterPushers;
+        }
+
+        private void BuildSceneColliderCache()
+        {
+            BuildUniqueBridges();
+
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                BuildRegistrationColliders(list[i]);
+            }
+        }
+
+        private void BuildUniqueBridges()
+        {
+            _uniqueBridges.Clear();
+            _uniqueCharacters.Clear();
+            _uniqueBridgeCharacters.Clear();
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                ColliderBridge bridge = list[i].Bridge;
+                if (bridge == null) continue;
+                ChaControl character = list[i].Character;
+                if (!IsCharacterVisible(character)) continue;
+
+                if (character != null)
+                {
+                    if (_uniqueCharacters.Contains(character)) continue;
+                    _uniqueCharacters.Add(character);
+                }
+                else if (_uniqueBridges.Contains(bridge))
+                {
+                    continue;
+                }
+                _uniqueBridges.Add(bridge);
+                _uniqueBridgeCharacters.Add(character);
+            }
+        }
+
+        private void BuildRegistrationColliders(Registration registration)
+        {
+            ColliderBridge own = registration.Bridge;
+            int ownCount = 0;
+            var ownArray = own != null ? own.SurfaceColliders : null;
+            if (ownArray != null && IsCharacterVisible(registration.Character))
+            {
+                ownCount = own.SurfaceColliderCount;
+                if (ownCount > ownArray.Length) ownCount = ownArray.Length;
+            }
+
+            int needed = ownCount + _studioColliderCount + _otherColliderCount;
+            for (int i = 0; i < _uniqueBridges.Count; i++)
+            {
+                var bridge = _uniqueBridges[i];
+                if (bridge == own || IsSameCharacterBridge(registration, i) || bridge.SurfaceColliders == null) continue;
+                int n = bridge.SurfaceColliderCount;
+                if (n > bridge.SurfaceColliders.Length) n = bridge.SurfaceColliders.Length;
+                for (int k = 0; k < n; k++)
+                {
+                    if (IsLimbCollider(bridge, k)) needed++;
+                }
+            }
+            EnsureRegistrationCapacity(registration, needed);
+
+            int count = 0;
+            if (ownCount > 0)
+            {
+                for (int k = 0; k < ownCount; k++)
+                {
+                    if (ownArray[k].IsOuterPusher) registration.SceneColliders[count++] = ownArray[k];
+                }
+            }
+            for (int i = 0; i < _uniqueBridges.Count; i++)
+            {
+                var bridge = _uniqueBridges[i];
+                if (bridge == own || IsSameCharacterBridge(registration, i) || bridge.SurfaceColliders == null) continue;
+                int n = bridge.SurfaceColliderCount;
+                if (n > bridge.SurfaceColliders.Length) n = bridge.SurfaceColliders.Length;
+                for (int k = 0; k < n; k++)
+                {
+                    if (!IsLimbCollider(bridge, k)) continue;
+                    if (bridge.SurfaceColliders[k].IsOuterPusher)
+                    {
+                        registration.SceneColliders[count++] = bridge.SurfaceColliders[k];
+                    }
+                }
+            }
+            for (int i = 0; i < _studioColliderCount; i++)
+            {
+                if (_studioColliders[i].IsOuterPusher) registration.SceneColliders[count++] = _studioColliders[i];
+            }
+            for (int i = 0; i < _otherColliderCount; i++)
+            {
+                if (_otherColliders[i].IsOuterPusher) registration.SceneColliders[count++] = _otherColliders[i];
+            }
+            registration.SceneOuterPusherCount = count;
+
+            if (ownCount > 0)
+            {
+                for (int k = 0; k < ownCount; k++)
+                {
+                    if (!ownArray[k].IsOuterPusher) registration.SceneColliders[count++] = ownArray[k];
+                }
+            }
+            for (int i = 0; i < _uniqueBridges.Count; i++)
+            {
+                var bridge = _uniqueBridges[i];
+                if (bridge == own || IsSameCharacterBridge(registration, i) || bridge.SurfaceColliders == null) continue;
+                int n = bridge.SurfaceColliderCount;
+                if (n > bridge.SurfaceColliders.Length) n = bridge.SurfaceColliders.Length;
+                for (int k = 0; k < n; k++)
+                {
+                    if (!IsLimbCollider(bridge, k)) continue;
+                    if (!bridge.SurfaceColliders[k].IsOuterPusher)
+                    {
+                        registration.SceneColliders[count++] = bridge.SurfaceColliders[k];
+                    }
+                }
+            }
+            for (int i = 0; i < _studioColliderCount; i++)
+            {
+                if (!_studioColliders[i].IsOuterPusher) registration.SceneColliders[count++] = _studioColliders[i];
+            }
+            for (int i = 0; i < _otherColliderCount; i++)
+            {
+                if (!_otherColliders[i].IsOuterPusher) registration.SceneColliders[count++] = _otherColliders[i];
+            }
+
+            registration.SceneColliderCount = count;
+        }
+
+        private static bool IsLimbCollider(ColliderBridge bridge, int index)
+        {
+            var flags = bridge.SurfaceColliderIsLimb;
+            return flags != null && index < flags.Length && flags[index];
+        }
+
+        private static void EnsureRegistrationCapacity(Registration registration, int needed)
+        {
+            if (registration.SceneColliders.Length >= needed) return;
+            int next = registration.SceneColliders.Length > 0 ? registration.SceneColliders.Length * 2 : 32;
+            if (next < needed) next = needed;
+            registration.SceneColliders = new SurfaceColliderInfo[next];
+        }
+
+        private bool IsSameCharacterBridge(Registration registration, int uniqueBridgeIndex)
+        {
+            if (registration.Character == null) return false;
+            return uniqueBridgeIndex < _uniqueBridgeCharacters.Count &&
+                   _uniqueBridgeCharacters[uniqueBridgeIndex] == registration.Character;
+        }
+
+        private void ScanStudioColliderSources()
+        {
+            var found = FindObjectsOfType<DynamicBoneCollider>();
+            if (found == null) found = new DynamicBoneCollider[0];
+            EnsureStudioSourceCapacity(found.Length);
+            EnsureOtherSourceCapacity(found.Length);
+
+            int studioCount = 0;
+            int otherCount = 0;
+            for (int i = 0; i < found.Length; i++)
+            {
+                var dbc = found[i];
+                if (dbc == null || !dbc.isActiveAndEnabled) continue;
+                if (ColliderBridge.IsFloorCollider(dbc)) continue;
+                if (dbc.m_Bound == DynamicBoneCollider.Bound.Inside) continue;
+
+                ChaControl owner = dbc.GetComponentInParent<ChaControl>();
+                if (owner != null)
+                {
+                    if (IsRegisteredCharacter(owner)) continue;
+                    if (!ContainsLimbName(dbc.gameObject.name)) continue;
+                    _otherCharSources[otherCount] = dbc;
+                    _otherCharOwners[otherCount] = owner;
+                    otherCount++;
+                    continue;
+                }
+
+                if (IsBridgedByAnyRegistration(dbc)) continue;
+                _studioSources[studioCount++] = dbc;
+            }
+            _studioSourceCount = studioCount;
+            _otherCharSourceCount = otherCount;
+        }
+
+        private void UpdateStudioScanTrigger()
+        {
+            if (!Studio.Studio.IsInstance()) return;
+
+            var objects = Studio.Studio.Instance.dicObjectCtrl;
+            if (objects == null) return;
+
+            int count = objects.Count;
+            if (count != _studioObjectCount)
+            {
+                _studioObjectCount = count;
+                _studioScanCountdown = 0;
+            }
+        }
+
+        private void UpdateStudioColliderGeometry()
+        {
+            EnsureStudioCapacity(_studioSourceCount);
+
+            int count = 0;
+            for (int i = 0; i < _studioSourceCount; i++)
+            {
+                var dbc = _studioSources[i];
+                if (dbc == null || !dbc.isActiveAndEnabled) continue;
+                if (!TryBuildStudioCollider(dbc, out var info)) continue;
+                _studioColliders[count++] = info;
+            }
+            _studioColliderCount = count;
+        }
+
+        private void UpdateOtherCharacterGeometry()
+        {
+            EnsureOtherColliderCapacity(_otherCharSourceCount);
+
+            int count = 0;
+            for (int i = 0; i < _otherCharSourceCount; i++)
+            {
+                var dbc = _otherCharSources[i];
+                var owner = _otherCharOwners[i];
+                if (dbc == null || !dbc.isActiveAndEnabled) continue;
+                if (owner == null || !IsCharacterVisible(owner)) continue;
+                if (!TryBuildStudioCollider(dbc, out var info)) continue;
+                _otherColliders[count++] = info;
+            }
+            _otherColliderCount = count;
+        }
+
+        private bool TryBuildStudioCollider(DynamicBoneCollider dbc, out SurfaceColliderInfo info)
+        {
+            info = default(SurfaceColliderInfo);
+
+            Vector3 center;
+            Quaternion rotation;
+            float worldRadius;
+            float worldHeight;
+            ColliderBridge.ComputeWorldGeometry(
+                dbc, StudioColliderConfig, out center, out rotation, out worldRadius, out worldHeight);
+            if (worldRadius >= 20f) return false;
+
+            Vector3 up = rotation * Vector3.up;
+            Vector3 halfAxis = up * (worldHeight * 0.5f);
+            Vector3 head = center - halfAxis;
+            Vector3 tail = center + halfAxis;
+            float radius = Mathf.Max(0.0001f, worldRadius);
+
+            Vector3 extent = new Vector3(radius, radius, radius);
+            info = new SurfaceColliderInfo
+            {
+                Head = head,
+                Tail = tail,
+                AxisDir = tail - head,
+                LengthSq = (tail - head).sqrMagnitude,
+                RadiusHead = radius,
+                RadiusTail = radius,
+                AabbMin = Vector3.Min(head - extent, tail - extent),
+                AabbMax = Vector3.Max(head + extent, tail + extent),
+                IsOuterPusher = ContainsName(dbc.gameObject.name, "hand", "forearm", "arm")
+            };
+            return true;
+        }
+
+        private bool IsBridgedByAnyRegistration(DynamicBoneCollider dbc)
+        {
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var bridge = list[i].Bridge;
+                if (bridge != null && bridge.IsBridgedSource(dbc)) return true;
+            }
+            return false;
+        }
+
+        private bool IsRegisteredCharacter(ChaControl character)
+        {
+            if (character == null) return false;
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].Character == character) return true;
+            }
+            return false;
+        }
+
+        private static bool ContainsLimbName(string name)
+        {
+            return ContainsName(name, "hand", "forearm", "arm") ||
+                   ContainsName(name, "leg", "thigh", "calf") ||
+                   ContainsName(name, "knee", "knee", "knee");
+        }
+
+        private static bool IsCharacterVisible(ChaControl character)
+        {
+            if (character == null || character.gameObject == null) return true;
+            return character.visibleAll && character.gameObject.activeInHierarchy;
+        }
+
+        private static bool ContainsName(string name, string a, string b, string c)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            return name.IndexOf(a, System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf(b, System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf(c, System.StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        private void EnsureStudioCapacity(int needed)
+        {
+            if (_studioColliders.Length >= needed) return;
+            int next = _studioColliders.Length > 0 ? _studioColliders.Length * 2 : 16;
+            if (next < needed) next = needed;
+            _studioColliders = new SurfaceColliderInfo[next];
+        }
+
+        private void EnsureStudioSourceCapacity(int needed)
+        {
+            if (_studioSources.Length >= needed) return;
+            int next = _studioSources.Length > 0 ? _studioSources.Length * 2 : 16;
+            if (next < needed) next = needed;
+            _studioSources = new DynamicBoneCollider[next];
+        }
+
+        private void EnsureOtherSourceCapacity(int needed)
+        {
+            if (_otherCharSources.Length >= needed) return;
+            int next = _otherCharSources.Length > 0 ? _otherCharSources.Length * 2 : 16;
+            if (next < needed) next = needed;
+            _otherCharSources = new DynamicBoneCollider[next];
+            _otherCharOwners = new ChaControl[next];
+        }
+
+        private void EnsureOtherColliderCapacity(int needed)
+        {
+            if (_otherColliders.Length >= needed) return;
+            int next = _otherColliders.Length > 0 ? _otherColliders.Length * 2 : 16;
+            if (next < needed) next = needed;
+            _otherColliders = new SurfaceColliderInfo[next];
+        }
+
+        private void OnDestroy()
+        {
+            _registrations.Clear();
+            if (_instance == this) _instance = null;
+        }
+    }
+}

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework>
+    <AssemblyName>KKS_SPCRSkirt</AssemblyName>
+  </PropertyGroup>
+  <Import Project="..\SPCRSkirt.Shared\SPCRSkirt.Shared.projitems" Label="Shared" />
+</Project>

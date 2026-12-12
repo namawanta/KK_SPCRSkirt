@@ -1,0 +1,62 @@
+<Project>
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' != 'SkirtSurfaceSolverTests'">
+    <LangVersion>7.3</LangVersion>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <OutputType>Library</OutputType>
+    <RootNamespace>SPCRSkirt</RootNamespace>
+    <Deterministic>true</Deterministic>
+    <DebugSymbols>true</DebugSymbols>
+    <DebugType>embedded</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>$(MSBuildThisFileDirectory)bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>
+    <Version>0.1.0</Version>
+    <Product>SPCR Skirt</Product>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' == 'KK_SPCRSkirt'">
+    <DefineConstants>$(DefineConstants);KK</DefineConstants>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' == 'KKS_SPCRSkirt'">
+    <DefineConstants>$(DefineConstants);KKS</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' == 'KK_SPCRSkirt'">
+    <PackageReference Include="IllusionLibs.Koikatu.AllPackages" Version="*" />
+    <PackageReference Include="ExtensibleSaveFormat.Koikatu" Version="21.0.0" />
+    <PackageReference Include="IllusionModdingAPI.KKAPI" Version="1.45.1" />
+    <PackageReference Include="KoikatuCompatibilityAnalyzer" Version="*" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net35" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' == 'KKS_SPCRSkirt'">
+    <PackageReference Include="IllusionLibs.KoikatsuSunshine.AllPackages" Version="*" />
+    <PackageReference Include="ExtensibleSaveFormat.KoikatsuSunshine" Version="21.0.0" />
+    <PackageReference Include="IllusionModdingAPI.KKSAPI" Version="1.45.1" />
+    <Reference Include="System.Xml" />
+  </ItemGroup>
+
+  <Target Name="SkipAllRefs" AfterTargets="ResolveReferences" Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' != 'SkirtSurfaceSolverTests'">
+    <ItemGroup>
+      <ReferenceCopyLocalPaths Remove="@(ReferenceCopyLocalPaths)" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="PostBuild" AfterTargets="Build" Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' != 'SkirtSurfaceSolverTests'">
+    <Delete Files="$(OutputPath)$(AssemblyName).deps.json" Condition="Exists('$(OutputPath)$(AssemblyName).deps.json')" />
+  </Target>
+
+  <Target Name="Install" DependsOnTargets="Build" Condition="'$(IsTestProject)' != 'true' AND '$(MSBuildProjectName)' != 'SkirtSurfaceSolverTests'">
+    <PropertyGroup>
+      <_InstallGameRoot>$(GameRoot)</_InstallGameRoot>
+      <_InstallGameRoot Condition="'$(_InstallGameRoot)' == '' AND '$(MSBuildProjectName)' == 'KK_SPCRSkirt'">$(KK_GAME_ROOT)</_InstallGameRoot>
+      <_InstallGameRoot Condition="'$(_InstallGameRoot)' == '' AND '$(MSBuildProjectName)' == 'KKS_SPCRSkirt'">$(KKS_GAME_ROOT)</_InstallGameRoot>
+    </PropertyGroup>
+
+    <Error Condition="'$(_InstallGameRoot)' == ''" Text="Specify -p:GameRoot=&lt;path&gt; or set KK_GAME_ROOT / KKS_GAME_ROOT to use the Install target." />
+
+    <MakeDir Directories="$(_InstallGameRoot)\BepInEx\plugins\SPCRSkirt" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(_InstallGameRoot)\BepInEx\plugins\SPCRSkirt" OverwriteReadOnlyFiles="true" />
+  </Target>
+</Project>

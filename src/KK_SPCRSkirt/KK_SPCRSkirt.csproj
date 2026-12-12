@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <AssemblyName>KK_SPCRSkirt</AssemblyName>
+  </PropertyGroup>
+  <Import Project="..\SPCRSkirt.Shared\SPCRSkirt.Shared.projitems" Label="Shared" />
+</Project>
