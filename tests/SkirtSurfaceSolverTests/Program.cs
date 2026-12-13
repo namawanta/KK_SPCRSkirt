@@ -78,6 +78,9 @@ internal static class Program
         Console.WriteLine("== (s) Multi-target compat layer (Net35Compat, KKCompatNativeArray, Config XML, Parallel Shutdown) ==");
         TestMultiTargetCompatLayer();
 
+        Console.WriteLine("== (t) Mod slot separation: chain sorter / attach classifier / 3D waist / config ==");
+        TestModSlotSeparation();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
@@ -1555,7 +1558,7 @@ internal static class Program
             cloned.Enabled &&
             cloned.EnableSurfaceDeform &&
             Close(cloned.SurfaceDeformMaxOffset, 0.08f, 1e-6f) &&
-            cloned.ExcludedBoneKeywords.Count == 7 &&
+            cloned.ExcludedBoneKeywords.Count == 2 &&
             cloned.ExcludedBoneKeywords.Contains("custom_wing") &&
             !cloned.ExcludedBoneKeywords.Contains("   ") &&
             cloned.SlotOverrides.Count == 1 &&
@@ -1596,5 +1599,299 @@ internal static class Program
         });
         SkirtDeformParallel.Enabled = prevParallel;
         Check("parallel-shutdown-safe-fallback", sumAfterShutdown == 128, "double shutdown + post-shutdown serial fallback");
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // (t) MOD slot separation
+    // ---------------------------------------------------------------------------------------------
+
+    private static void MakeArc(int n, double radius, double startDeg, double spanDeg, bool closed, out float[] u, out float[] v)
+    {
+        u = new float[n];
+        v = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            double t = closed ? (double)i / n : (n > 1 ? (double)i / (n - 1) : 0.0);
+            double a = (startDeg + spanDeg * t) * Math.PI / 180.0;
+            u[i] = (float)(radius * Math.Cos(a));
+            v[i] = (float)(radius * Math.Sin(a));
+        }
+    }
+
+    private static bool IsSortedAscending(float[] keys)
+    {
+        for (int i = 1; i < keys.Length; i++)
+        {
+            if (keys[i] < keys[i - 1]) return false;
+        }
+        return true;
+    }
+
+    private static SkirtQuat AxisAngleX(float deg)
+    {
+        float h = deg * (float)Math.PI / 360f;
+        return new SkirtQuat((float)Math.Sin(h), 0f, 0f, (float)Math.Cos(h));
+    }
+
+    private static SkirtV3 RotateX(SkirtQuat q, SkirtV3 v)
+    {
+        // forward rotation = inverse of conjugate
+        var c = new SkirtQuat(-q.X, -q.Y, -q.Z, q.W);
+        return c.InverseRotate(v);
+    }
+
+    private static bool NearWaistPose(SkirtQuat rot, float scale, SkirtV3 localOffsetMeters, out string reason)
+    {
+        // Character pose: waist at (1,2,3), head 0.5m above in waist-local space, everything uniformly scaled.
+        var waist = new SkirtV3(1f, 2f, 3f);
+        var head = RotateX(rot, new SkirtV3(0f, 0.5f * scale, 0f));
+        head = new SkirtV3(waist.X + head.X, waist.Y + head.Y, waist.Z + head.Z);
+        var off = RotateX(rot, new SkirtV3(localOffsetMeters.X * scale, localOffsetMeters.Y * scale, localOffsetMeters.Z * scale));
+        var c = new SkirtV3(waist.X + off.X, waist.Y + off.Y, waist.Z + off.Z);
+        float L = SkirtSlotClassifier.ComputeTrunkLength(true, head, waist);
+        return SkirtSlotClassifier.IsNearWaist3DNormalized(c, waist, rot, L, true, head, out reason);
+    }
+
+    private static void TestModSlotSeparation()
+    {
+        float[] u, v;
+
+        // ---- 1. SkirtChainSorter -------------------------------------------------------------
+        foreach (int n in new[] { 8, 12 })
+        {
+            MakeArc(n, 0.2, 10.0, 360.0, true, out u, out v);
+            var r = SkirtChainSorter.Sort(u, v);
+            Check("sorter-ring-" + n, r.Topology == SkirtChainTopology.Ring && r.AutoLoop && r.HasSpread && IsSortedAscending(r.Keys),
+                "topo=" + r.Topology + " loop=" + r.AutoLoop + " gap=" + r.MaxGapDegrees.ToString("F1"));
+        }
+
+        {
+            // ellipse 3:1 (12 chains)
+            int n = 12;
+            u = new float[n];
+            v = new float[n];
+            for (int i = 0; i < n; i++)
+            {
+                double a = 2.0 * Math.PI * i / n;
+                u[i] = (float)(0.30 * Math.Cos(a));
+                v[i] = (float)(0.10 * Math.Sin(a));
+            }
+            var r = SkirtChainSorter.Sort(u, v);
+            Check("sorter-ellipse-3to1", r.Topology == SkirtChainTopology.Ring && r.FlatnessRatio > 0.25f && IsSortedAscending(r.Keys),
+                "ratio=" + r.FlatnessRatio.ToString("F3") + " loop=" + r.AutoLoop + " gap=" + r.MaxGapDegrees.ToString("F1") + " (non-uniform angular gaps -> not auto-closed per spec)");
+        }
+
+        {
+            // straight line 4 chains (shuffled input) -> OpenSheet, ordered along principal axis
+            u = new[] { 0.15f, -0.15f, 0.05f, -0.05f };
+            v = new[] { 0f, 0f, 0f, 0f };
+            var r = SkirtChainSorter.Sort(u, v);
+            bool order = r.Order[0] == 1 && r.Order[1] == 3 && r.Order[2] == 2 && r.Order[3] == 0;
+            Check("sorter-line-4", r.Topology == SkirtChainTopology.OpenSheet && !r.AutoLoop && order && IsSortedAscending(r.Keys),
+                "topo=" + r.Topology + " order=" + r.Order[0] + r.Order[1] + r.Order[2] + r.Order[3]);
+        }
+
+        {
+            // shallow arc 6 chains (40 deg span)
+            MakeArc(6, 0.5, 70.0, 40.0, false, out u, out v);
+            var r = SkirtChainSorter.Sort(u, v);
+            Check("sorter-shallow-arc-6", r.Topology == SkirtChainTopology.OpenSheet && !r.AutoLoop,
+                "topo=" + r.Topology + " ratio=" + r.FlatnessRatio.ToString("F3"));
+        }
+
+        {
+            // 260 deg arc, 8 chains: not closed
+            MakeArc(8, 0.2, 0.0, 260.0, false, out u, out v);
+            var r = SkirtChainSorter.Sort(u, v);
+            Check("sorter-arc-260-not-loop", r.Topology == SkirtChainTopology.Ring && !r.AutoLoop,
+                "topo=" + r.Topology + " gap=" + r.MaxGapDegrees.ToString("F1"));
+        }
+
+        {
+            // ring with a 60 deg slit, 12 chains over 300 deg
+            MakeArc(12, 0.2, 0.0, 300.0, false, out u, out v);
+            var r = SkirtChainSorter.Sort(u, v);
+            Check("sorter-slit-60-not-loop", r.Topology == SkirtChainTopology.Ring && !r.AutoLoop,
+                "topo=" + r.Topology + " gap=" + r.MaxGapDegrees.ToString("F1"));
+        }
+
+        {
+            // Suv == 0 degenerate axis, wider along v -> principal axis (0,1); sign normalised
+            u = new[] { 0.01f, 0.01f, -0.01f, -0.01f, 0f };
+            v = new[] { 0.30f, -0.30f, 0.20f, -0.20f, 0f };
+            var r1 = SkirtChainSorter.Sort(u, v);
+            // identical set with reversed direction must yield identical axis sign (deterministic)
+            var uRev = new float[u.Length];
+            var vRev = new float[v.Length];
+            for (int i = 0; i < u.Length; i++)
+            {
+                uRev[i] = -u[i];
+                vRev[i] = -v[i];
+            }
+            var r2 = SkirtChainSorter.Sort(uRev, vRev);
+            bool axisV = Math.Abs(r1.AxisU) < 1e-4f && Math.Abs(r1.AxisV - 1f) < 1e-4f;
+            bool signStable = Close(r1.AxisU, r2.AxisU, 1e-4f) && Close(r1.AxisV, r2.AxisV, 1e-4f) && r1.AxisV > 0f;
+            Check("sorter-degenerate-axis-deterministic", axisV && signStable,
+                "axis=(" + r1.AxisU.ToString("F3") + "," + r1.AxisV.ToString("F3") + ")");
+
+            // Suv == 0 with wider u -> (1,0)
+            var r3 = SkirtChainSorter.Sort(new[] { -0.3f, -0.1f, 0.1f, 0.3f }, new[] { 0.01f, -0.01f, -0.01f, 0.01f });
+            Check("sorter-degenerate-axis-u", Close(r3.AxisU, 1f, 1e-4f) && Math.Abs(r3.AxisV) < 1e-4f && r3.Topology == SkirtChainTopology.OpenSheet,
+                "axis=(" + r3.AxisU.ToString("F3") + "," + r3.AxisV.ToString("F3") + ")");
+        }
+
+        {
+            var r0 = SkirtChainSorter.Sort(new float[0], new float[0]);
+            var rCoincident = SkirtChainSorter.Sort(new[] { 0f, 0f, 0f, 0f }, new[] { 0f, 0f, 0f, 0f });
+            Check("sorter-empty-and-no-spread", r0.Order.Length == 0 && !rCoincident.HasSpread,
+                "empty ok, coincident hasSpread=" + rCoincident.HasSpread);
+        }
+
+        // ---- 2. ClassifyAttachKey ------------------------------------------------------------
+        string[] head = { "a_n_hair_pony", "a_n_hair_twin_L", "a_n_hair_pin", "a_n_headtop", "a_n_headflont", "a_n_headside", "a_n_head",
+            "a_n_earrings_L", "a_n_earrings_R", "a_n_megane", "a_n_nose", "a_n_mouth", "cf_j_head", "cm_j_head" };
+        string[] upper = { "a_n_neck", "a_n_bust", "a_n_bust_f", "a_n_nip_L", "a_n_nip_R", "a_n_back", "a_n_back_L", "a_n_back_R",
+            "a_n_shoulder_L", "a_n_shoulder_R", "a_n_elbo_L", "a_n_elbo_R", "a_n_arm_L", "a_n_arm_R", "a_n_wrist_L", "a_n_wrist_R",
+            "a_n_hand_L", "a_n_hand_R", "a_n_ind_L", "a_n_mid_R", "a_n_ring_L", "k_f_handL_00", "k_f_handR_00", "k_f_shoulderL_00", "k_f_shoulderR_00",
+            "cf_j_neck", "cf_j_spine02", "cf_j_spine03", "cf_j_shoulder_L", "cf_j_arm00_R", "cf_j_forearm01_L", "cf_j_hand_R",
+            "cm_j_neck", "cm_j_spine03", "cm_j_shoulder_R", "cm_j_hand_L" };
+        string[] lower = { "a_n_waist", "a_n_waist_f", "a_n_waist_b", "a_n_waist_L", "a_n_waist_R", "a_n_leg_L", "a_n_leg_R", "a_n_knee_L", "a_n_knee_R",
+            "a_n_ankle_L", "a_n_ankle_R", "a_n_heel_L", "a_n_heel_R", "a_n_dan", "a_n_kokan", "a_n_ana",
+            "cf_j_waist01", "cf_j_waist02", "cf_j_hips", "cf_j_thigh00_L", "cf_j_leg01_R", "cm_j_waist01", "cm_j_thigh00_L", "cm_j_leg03_R" };
+        string[] unknown = { null, "", "n_j_ribon_00", "acs_j_top", "ct_clothesTop", "cf_j_sk_00_00", "cm_j_sk_00_00", "cf_j_spine01", "a_n_unknown" };
+
+        bool headOk = true, upperOk = true, lowerOk = true, unknownOk = true;
+        string firstBad = string.Empty;
+        for (int i = 0; i < head.Length; i++)
+            if (SkirtSlotClassifier.ClassifyAttachKey(head[i]) != SkirtAttachRegion.Head) { headOk = false; firstBad += head[i] + " "; }
+        for (int i = 0; i < upper.Length; i++)
+            if (SkirtSlotClassifier.ClassifyAttachKey(upper[i]) != SkirtAttachRegion.UpperBody) { upperOk = false; firstBad += upper[i] + " "; }
+        for (int i = 0; i < lower.Length; i++)
+            if (SkirtSlotClassifier.ClassifyAttachKey(lower[i]) != SkirtAttachRegion.WaistLowerBody) { lowerOk = false; firstBad += lower[i] + " "; }
+        for (int i = 0; i < unknown.Length; i++)
+            if (SkirtSlotClassifier.ClassifyAttachKey(unknown[i]) != SkirtAttachRegion.Unknown) { unknownOk = false; firstBad += unknown[i] + " "; }
+        Check("classify-head", headOk, head.Length + " keys");
+        Check("classify-upper", upperOk, upper.Length + " keys");
+        Check("classify-lower", lowerOk, lower.Length + " keys");
+        Check("classify-unknown", unknownOk, unknown.Length + " keys" + (firstBad.Length > 0 ? " bad=" + firstBad : string.Empty));
+        Check("classify-merge-priority",
+            SkirtSlotClassifier.Merge(SkirtAttachRegion.WaistLowerBody, SkirtAttachRegion.Head) == SkirtAttachRegion.Head &&
+            SkirtSlotClassifier.Merge(SkirtAttachRegion.UpperBody, SkirtAttachRegion.WaistLowerBody) == SkirtAttachRegion.UpperBody &&
+            SkirtSlotClassifier.Merge(SkirtAttachRegion.Unknown, SkirtAttachRegion.WaistLowerBody) == SkirtAttachRegion.WaistLowerBody,
+            "Head > UpperBody > WaistLowerBody > Unknown");
+
+        // ---- 3. IsNearWaist3DNormalized ------------------------------------------------------
+        string reason;
+        var near = new SkirtV3(0.15f, -0.05f, 0.10f);
+        bool upright = NearWaistPose(SkirtQuat.Identity, 1f, near, out reason);
+        bool bend90 = NearWaistPose(AxisAngleX(90f), 1f, near, out reason);
+        bool inverted = NearWaistPose(AxisAngleX(180f), 1f, near, out reason);
+        Check("waist3d-pose-invariant", upright && bend90 && inverted, "upright=" + upright + " bend90=" + bend90 + " inverted=" + inverted);
+
+        bool s06 = NearWaistPose(SkirtQuat.Identity, 0.6f, near, out reason);
+        bool s15 = NearWaistPose(SkirtQuat.Identity, 1.5f, near, out reason);
+        bool s20 = NearWaistPose(AxisAngleX(45f), 2.0f, near, out reason);
+        Check("waist3d-scale-invariant", s06 && s15 && s20, "x0.6=" + s06 + " x1.5=" + s15 + " x2.0=" + s20);
+
+        {
+            // Fixed-metre gate (old 0.35m) would wrongly reject a 2x character; normalised gate keeps it.
+            float absY = 0.40f * 2.0f; // -0.40m skirt hem rest * 2x scale -> 0.80m world
+            bool oldGateWouldFail = absY > 0.35f;
+            bool newGate = NearWaistPose(SkirtQuat.Identity, 2.0f, new SkirtV3(0.1f, -0.40f, 0.1f), out reason);
+            Check("waist3d-2x-vs-fixed-metre", oldGateWouldFail && newGate, "old fails, normalised passes");
+        }
+
+        bool low40 = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0.1f, -0.40f, 0.1f), out reason);
+        bool low50 = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0.1f, -0.50f, 0.1f), out reason);
+        bool up30 = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0.1f, 0.15f, 0.1f), out reason);
+        bool up40 = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0.1f, 0.40f, 0.1f), out reason);
+        // window only (no head reference): +0.30m (ny=0.6) is the upper bound
+        var wPos = new SkirtV3(0f, 0f, 0f);
+        bool winUp28 = SkirtSlotClassifier.IsNearWaist3DNormalized(new SkirtV3(0.1f, 0.28f, 0.1f), wPos, SkirtQuat.Identity, 0.5f, false, wPos, out reason);
+        bool winUp35 = SkirtSlotClassifier.IsNearWaist3DNormalized(new SkirtV3(0.1f, 0.35f, 0.1f), wPos, SkirtQuat.Identity, 0.5f, false, wPos, out reason);
+        Check("waist3d-asymmetric-window", low40 && !low50 && up30 && !up40 && winUp28 && !winUp35,
+            "-0.40m=" + low40 + " -0.50m=" + low50 + " +0.15m=" + up30 + " +0.40m=" + up40 + " win+0.28=" + winUp28 + " win+0.35=" + winUp35);
+
+        bool horizFar = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0.45f, 0f, 0f), out reason);
+        bool headAcc = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0f, 0.50f, 0.05f), out reason);
+        bool nearHeadWindow = NearWaistPose(SkirtQuat.Identity, 1f, new SkirtV3(0f, 0.275f, 0f), out reason);
+        Check("waist3d-rejects-far-and-head", !horizFar && !headAcc && !nearHeadWindow,
+            "horiz=" + horizFar + " headAcc=" + headAcc + " closerToHead=" + nearHeadWindow + " reason=" + reason);
+
+        {
+            float L0 = SkirtSlotClassifier.ComputeTrunkLength(false, new SkirtV3(), new SkirtV3());
+            float L1 = SkirtSlotClassifier.ComputeTrunkLength(true, new SkirtV3(0f, 0f, 0f), new SkirtV3(0f, 0f, 0f));
+            float L2 = SkirtSlotClassifier.ComputeTrunkLength(true, new SkirtV3(0f, 0.6f, 0f), new SkirtV3());
+            Check("waist3d-trunk-length", Close(L0, 0.5f, 1e-6f) && Close(L1, 0.5f, 1e-6f) && Close(L2, 0.6f, 1e-5f),
+                "fallback/degenerate/measured");
+        }
+
+        // ---- 3b. DefaultMode decision table --------------------------------------------------
+        {
+            var A = SkirtSlotKind.IndependentAccessory;
+            var C = SkirtSlotKind.IndependentCloth;
+            var d1 = SkirtSlotClassifier.ResolveDefaultMode(C, false, true, SkirtAttachRegion.Unknown, 12, 4, true, string.Empty);
+            var d2 = SkirtSlotClassifier.ResolveDefaultMode(C, true, false, SkirtAttachRegion.Unknown, 12, 4, true, string.Empty);
+            var d3 = SkirtSlotClassifier.ResolveDefaultMode(A, true, true, SkirtAttachRegion.Head, 32, 4, true, string.Empty);
+            var d3b = SkirtSlotClassifier.ResolveDefaultMode(C, true, true, SkirtAttachRegion.UpperBody, 12, 4, true, string.Empty);
+            var d4 = SkirtSlotClassifier.ResolveDefaultMode(C, true, true, SkirtAttachRegion.Unknown, 3, 4, true, string.Empty);
+            var d5 = SkirtSlotClassifier.ResolveDefaultMode(C, true, true, SkirtAttachRegion.Unknown, 12, 4, false, "FarFromWaist");
+            var d6 = SkirtSlotClassifier.ResolveDefaultMode(A, true, true, SkirtAttachRegion.WaistLowerBody, 8, 4, false, "FarFromWaist(y=1.00)");
+            var d7 = SkirtSlotClassifier.ResolveDefaultMode(A, true, true, SkirtAttachRegion.WaistLowerBody, 8, 4, true, string.Empty);
+            var dA = SkirtSlotClassifier.ResolveDefaultMode(SkirtSlotKind.SharedBodySkirt, false, false, SkirtAttachRegion.Head, 1, 99, false, string.Empty);
+            Check("default-mode-table",
+                d1.Exclude && d1.Reason == "ModHeuristicDisabled" &&
+                d2.Exclude && d2.Reason.StartsWith("DisabledDB") &&
+                d3.Exclude && d3.Reason == "Attach(Head)" &&
+                d3b.Exclude && d3b.Reason == "Attach(UpperBody)" &&
+                d4.Exclude && d4.Reason.StartsWith("BelowMinChains") &&
+                !d5.Exclude && d5.Reason == "ClothModDefault" &&
+                d6.Exclude && d6.Reason.StartsWith("FarFromWaist") &&
+                !d7.Exclude && d7.Reason == "WaistAccessorySkirt" &&
+                !dA.Exclude,
+                "7 rows + shared body skirt never auto-excluded");
+        }
+
+        // ---- 4. Config: GetSlotMode(default) / empty ExcludedBoneKeywords / TargetSlotKey XML --
+        {
+            var cfg = new SPCRSkirtConfig();
+            cfg.EnsureNonNullFields();
+            bool emptyDefault = cfg.ExcludedBoneKeywords != null && cfg.ExcludedBoneKeywords.Count == 0;
+
+            bool defaultsOk = cfg.GetSlotMode("Mod:Acc:0:root") == SkirtSlotMode.Shared &&
+                              cfg.GetSlotMode("Mod:Acc:0:root", SkirtSlotMode.Exclude) == SkirtSlotMode.Exclude;
+            cfg.GetOrCreateSlotOverride("Mod:Acc:0:root").Mode = SkirtSlotMode.Detach;
+            cfg.GetOrCreateSlotOverride("Acc:3").Mode = SkirtSlotMode.Shared;
+            bool overrideWins = cfg.GetSlotMode("Mod:Acc:0:root", SkirtSlotMode.Exclude) == SkirtSlotMode.Detach &&
+                                cfg.GetSlotMode("Acc:3", SkirtSlotMode.Exclude) == SkirtSlotMode.Shared;
+            bool noLazyPhysics = cfg.FindSlotOverride("Mod:Acc:0:root").CustomPhysics == null;
+
+            cfg.EnsureGrabSlotsNormalized();
+            cfg.GrabSlots[0].Enabled = true;
+            cfg.GrabSlots[0].ChainIndex = 48;
+            cfg.GrabSlots[0].TargetSlotKey = "Mod:Acc:36:n_j_ribon_00";
+            cfg.GrabSlots[1].ChainIndex = 200; // clamp to 63
+            string xml = cfg.ToXml();
+            var loaded = SPCRSkirtConfig.FromXml(xml);
+            bool xmlOk = loaded != null &&
+                         loaded.ExcludedBoneKeywords.Count == 0 &&
+                         loaded.GrabSlots[0].TargetSlotKey == "Mod:Acc:36:n_j_ribon_00" &&
+                         loaded.GrabSlots[0].ChainIndex == 48 &&
+                         loaded.GrabSlots[1].ChainIndex == 63 &&
+                         loaded.GrabSlots[2].TargetSlotKey == string.Empty &&
+                         loaded.SlotOverrides.Count == 2 &&
+                         loaded.FindSlotOverride("Mod:Acc:0:root").CustomPhysics == null;
+            var cl = loaded != null ? loaded.Clone() : null;
+            bool cloneOk = cl != null && cl.GrabSlots[0].TargetSlotKey == "Mod:Acc:36:n_j_ribon_00";
+            Check("config-empty-excluded-keywords", emptyDefault, "default ExcludedBoneKeywords is empty");
+            Check("config-get-slot-mode-default", defaultsOk && overrideWins && noLazyPhysics, "default/override/no eager CustomPhysics");
+            Check("config-target-slot-key-xml", xmlOk && cloneOk, "TargetSlotKey + ChainIndex<=63 round-trip, empty default compatible");
+
+            // Legacy XML without TargetSlotKey must still load with an empty key.
+            string legacy = xml.Replace("<TargetSlotKey>Mod:Acc:36:n_j_ribon_00</TargetSlotKey>", string.Empty);
+            var legacyLoaded = SPCRSkirtConfig.FromXml(legacy);
+            Check("config-target-slot-key-legacy", legacyLoaded != null && legacyLoaded.GrabSlots[0].TargetSlotKey == string.Empty,
+                "missing element -> empty");
+        }
     }
 }

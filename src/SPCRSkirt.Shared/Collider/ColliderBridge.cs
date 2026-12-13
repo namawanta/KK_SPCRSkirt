@@ -42,7 +42,7 @@ namespace SPCRSkirt.Collider
         public bool[] SurfaceColliderIsLimb => _surfaceColliderIsLimb;
         public int SurfaceColliderCount { get; private set; }
 
-        public SPCRJointDynamicsCollider[] Initialize(ChaControl chaControl, List<DynamicBoneCollider> sourceColliders, SPCRSkirtConfig config)
+        public SPCRJointDynamicsCollider[] Initialize(ChaControl chaControl, List<DynamicBoneCollider> sourceColliders, SPCRSkirtConfig config, bool forceOriginalColliders = false)
         {
             Dispose();
 
@@ -56,7 +56,11 @@ namespace SPCRSkirt.Collider
             UsingBodyMeshMode = false;
             LastFitSummary = string.Empty;
 
-            if (config != null && config.ColliderSource == ColliderSourceMode.BodyMesh && chaControl != null)
+            if (forceOriginalColliders)
+            {
+                LastFitSummary = "Original DynamicBoneColliders (upper-body/head attached group)";
+            }
+            else if (config != null && config.ColliderSource == ColliderSourceMode.BodyMesh && chaControl != null)
             {
                 var specs = BodyMeshColliderFitter.FitFromBodyMesh(chaControl, config, out string summary);
                 LastFitSummary = summary;

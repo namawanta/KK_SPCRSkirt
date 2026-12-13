@@ -48,6 +48,8 @@ namespace SPCRSkirt.Config
         public int TargetObjectKey = -1;
         public string TargetSubPath = string.Empty;
         public int ChainIndex = -1;
+        // ChainIndex >= 0 を解決する際の優先インスタンス SlotKey（空文字＝従来のフォールバック検索）。
+        public string TargetSlotKey = string.Empty;
         public float DepthRatio = 0.85f;
         public float Weight = 1.00f;
         public Vector3Dto LocalOffset = new Vector3Dto(0f, 0f, 0f);
@@ -72,6 +74,7 @@ namespace SPCRSkirt.Config
                 TargetObjectKey = TargetObjectKey,
                 TargetSubPath = TargetSubPath ?? string.Empty,
                 ChainIndex = ChainIndex,
+                TargetSlotKey = TargetSlotKey ?? string.Empty,
                 DepthRatio = DepthRatio,
                 Weight = Weight,
                 LocalOffset = LocalOffset != null ? LocalOffset.Clone() : new Vector3Dto(0f, 0f, 0f),
@@ -82,7 +85,8 @@ namespace SPCRSkirt.Config
         public void Normalize()
         {
             if (TargetSubPath == null) TargetSubPath = string.Empty;
-            ChainIndex = Mathf.Clamp(ChainIndex, -1, 31);
+            if (TargetSlotKey == null) TargetSlotKey = string.Empty;
+            ChainIndex = Mathf.Clamp(ChainIndex, -1, 63);
             DepthRatio = Mathf.Clamp(DepthRatio, 0.00f, 1.00f);
             Weight = Mathf.Clamp01(Weight);
             PinchSharpness = Mathf.Clamp01(PinchSharpness);
@@ -136,7 +140,7 @@ namespace SPCRSkirt.Config
         public int ModMinRadialChains = 4;
         [XmlArray("ExcludedBoneKeywords")]
         [XmlArrayItem("Keyword")]
-        public List<string> ExcludedBoneKeywords = new List<string> { "ribbon", "tie", "belt", "hair", "kami", "aho" };
+        public List<string> ExcludedBoneKeywords = new List<string>(); // 既定は空（誤検出防止は構造判定へ一本化。ユーザー手動除外用に機能は存置）
 
         // Solver & Stability
         public int SubSteps = 2;
@@ -353,7 +357,14 @@ namespace SPCRSkirt.Config
 
         public SkirtSlotMode GetSlotMode(string slotKey)
         {
-            return FindSlotOverride(slotKey)?.Mode ?? SkirtSlotMode.Shared;
+            return GetSlotMode(slotKey, SkirtSlotMode.Shared);
+        }
+
+        /// <summary>SlotOverrides にエントリがあればその Mode、無ければ defaultMode を返す。</summary>
+        public SkirtSlotMode GetSlotMode(string slotKey, SkirtSlotMode defaultMode)
+        {
+            var ov = FindSlotOverride(slotKey);
+            return ov != null ? ov.Mode : defaultMode;
         }
 
         public string GetSlotPresetName(string slotKey)
@@ -389,10 +400,39 @@ namespace SPCRSkirt.Config
 #if !SPCRSKIRT_OFFLINE_TEST
         public SPCRSkirtConfig GetOrCreateEditablePhysics(string slotKey)
         {
+            return GetOrCreateEditablePhysics(slotKey, SkirtSlotMode.Shared);
+        }
+
+        /// <summary>
+        /// 読み取り専用表示用。CustomPhysics の実体が無ければプリセットまたはキャラ共通を返す（実体は生成しない）。
+        /// </summary>
+        public SPCRSkirtConfig GetEditablePhysicsReadOnly(string slotKey, SkirtSlotMode defaultMode)
+        {
             if (string.IsNullOrEmpty(slotKey)) return this;
             var ov = FindSlotOverride(slotKey);
-            if (ov == null || ov.Mode == SkirtSlotMode.Shared) return this;
-            if (ov.Mode == SkirtSlotMode.Exclude) return null;
+            SkirtSlotMode mode = ov != null ? ov.Mode : defaultMode;
+            if (mode == SkirtSlotMode.Shared) return this;
+            if (mode == SkirtSlotMode.Exclude) return null;
+            if (ov != null && ov.CustomPhysics != null) return ov.CustomPhysics;
+            var preset = (ov != null && !string.IsNullOrEmpty(ov.PresetName)) ? PresetManager.LoadPreset(ov.PresetName) : null;
+            return preset ?? this;
+        }
+
+        /// <summary>
+        /// ユーザーが実際に物理値を編集する瞬間にだけ呼ぶこと。Custom(Detach) の CustomPhysics スナップショットを遅延生成する。
+        /// </summary>
+        public SPCRSkirtConfig GetOrCreateEditablePhysics(string slotKey, SkirtSlotMode defaultMode)
+        {
+            if (string.IsNullOrEmpty(slotKey)) return this;
+            var ov = FindSlotOverride(slotKey);
+            SkirtSlotMode mode = ov != null ? ov.Mode : defaultMode;
+            if (mode == SkirtSlotMode.Shared) return this;
+            if (mode == SkirtSlotMode.Exclude) return null;
+            if (ov == null)
+            {
+                ov = GetOrCreateSlotOverride(slotKey);
+                ov.Mode = mode;
+            }
 
             if (ov.CustomPhysics == null)
             {

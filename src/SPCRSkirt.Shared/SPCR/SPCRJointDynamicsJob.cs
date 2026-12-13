@@ -347,6 +347,9 @@ namespace SPCR
             return false;
         }
 
+        /// <summary>true の場合 Settle の太もも持ち上げ（unbury）パスを抑止する。</summary>
+        public bool DisableUnbury;
+
         public void Settle(
             Transform rootTransform,
             int settleSteps,
@@ -472,7 +475,7 @@ namespace SPCR
 
             // 5. Collect raised/horizontal thigh-like capsules (tilted > ~41 deg from vertical)
             _settleRaisedCapsules.Clear();
-            if (allowLift && _CollidersR.IsCreated && _CollidersRW.IsCreated)
+            if (allowLift && !DisableUnbury && _CollidersR.IsCreated && _CollidersRW.IsCreated)
             {
                 for (int i = 0; i < _CollidersR.Length; ++i)
                 {

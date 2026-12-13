@@ -161,6 +161,14 @@ namespace SPCRSkirt.Hooks
                 ScheduleCharaRebuild(__instance);
             }
 
+            [HarmonyPostfix]
+            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeShakeAccessory), new[] { typeof(int) })]
+            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryParent), new[] { typeof(int), typeof(string) })]
+            private static void AccessoryStateChangePostfix(ChaControl __instance)
+            {
+                ScheduleCharaRebuild(__instance);
+            }
+
             [HarmonyPrefix]
             [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesAsync),
                 new[] { typeof(bool) })]

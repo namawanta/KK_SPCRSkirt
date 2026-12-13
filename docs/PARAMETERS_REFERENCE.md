@@ -28,9 +28,10 @@
 | **Warp** | Button | キャラ共通 | キャラを大きく移動・瞬間移動させた際に、物理の慣性（速度）をリセットして現在位置へ追従させます。 |
 | **Reset** | Button | キャラ共通 | スカートの物理状態と第2層残余変位を初期状態へリセットします（`Auto Settle on Init` ON 時は Settle 実行）。 |
 | **Rebuild** | Button | キャラ共通 | 衣装検出・ボーン構築・コライダー・第2層デフォーマを完全に再構築します。MOD 衣装差し替え直後や構成変更後に使用します。 |
-| **Slot Mode** (`Shared` / `Detach` / `Exclude`) | 3 択（既定 `Shared`） | スロット別（要 Rebuild） | `Shared`: 共有ボーンで一括計算。<br>`Detach`: 専用クローンボーンで独立した物理パラメータを適用。<br>`Exclude`: SPCR の対象外にしてバニラ `DynamicBone` を維持。 |
+| **Slot Mode**（系統 A: `Shared` / `Detach` / `Exclude`、系統 B: `Shared` / `Custom` / `Exclude`） | 3 択 | スロット別（要 Rebuild） | `Shared`: 共有ボーンで一括計算。<br>`Detach`（系統 A）: 専用クローンボーンで独立した物理パラメータを適用。<br>`Custom`（系統 B）: クローンせず、このスロット専用のプリセット／個別物理のみ適用。<br>`Exclude`: SPCR の対象外にしてバニラ `DynamicBone` を維持。<br>※ ユーザーが未設定の場合の初期状態はスロットごとに自動判定されます（既定 `Exclude` の系統 B グループは折りたたみ欄へ）。 |
+| **Other Accessory / Cloth Groups (N)** | 折りたたみセクション（既定 閉） | 表示のみ | 既定 `Exclude` の系統 B グループを格納します。閉じている間は各行を一切描画しないため、87 枠超のキャラでも UI 負荷はゼロです。展開時は補助バッジ（`[Head]` / `[Upper]` / `[OpenSheet]` / `[Disabled]`）と共に表示され、1 クリックで `Shared` / `Custom` へオプトインできます。 |
 | **Max Depth** (`Auto` / `2`..`6`) | 6 択（既定 `Auto`） | スロット別（要 Rebuild） | スカートチェーンを何段目のボーンまで物理計算するかの上限。ミニスカや上着の裾だけ浅く動かしたいときに `2`〜`3` へ絞ると安定します。 |
-| **Slot Presets** (`Apply` / `Save` / `Restore Built-in`) | Preset 操作 | 選択スロット物理のみ | 選択中スロットの `Basic` / `Advanced` 物理値のみを上書き・保存します（`Settings (Global)` や `Enabled` は変更しません）。 |
+| **Slot Presets** (`Apply` / `Save` / `Restore Built-in`) | Preset 操作 | 選択スロット物理のみ | 選択中スロットの `Basic` / `Advanced` 物理値のみを上書き・保存します（`Settings (Global)` や `Enabled` は変更しません）。`Custom` スロットでは実際に値を変更した瞬間にのみ `CustomPhysics` スナップショットが生成・保存されます。 |
 | **Full Character Save (XML)** | `Copy`/`Paste`/`Export`/`Import` | キャラ全体 | キャラ 1 人分の全スロット＋全 Global 設定を XML でクリップボードまたは指定フォルダへ保存・復元します。 |
 
 ---
@@ -156,10 +157,11 @@
 
 | パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
-| **Pick**（スロットヘッダ右） | Button | — | — | 現在の手位置（`Local Offset` 加算後）に最も近い裾ポイントを自動探索し、`Chain Index` と `Depth Ratio` へ書き込みます。衣装変更後の再アームも同時に解除します。 |
+| **Pick**（スロットヘッダ右） | Button | — | — | 現在の手位置（`Local Offset` 加算後）に最も近い裾ポイントを自動探索し、`Chain Index`・`Depth Ratio`・`Target Slot Key` へ書き込みます。インスタンス選択は系統 A（体側共用スカート）優先のタイブレーク付き。衣装変更後の再アームも同時に解除します。 |
 | **Enabled** | Toggle | `OFF` | ○ | スロットのつまみ ON/OFF。ON で第1層 Pin と第2層頂点つまみが有効になります。 |
 | **Weight** | `0.0 .. 1.0` | `1.00` | ○ | つまみ引き寄せ率。`0` で完全に解放（重力で自然落下）、`0.2 → 0.5 → 1.0` と上げるにつれ手先へ滑らかに追従します。 |
-| **Chain Index** | `-1 .. 31` | `-1` | ○ | 掴む放射チェーン番号。`-1` は `Weight > 0` の立ち上がり時に最寄りボーンを自動ロック。`0..` の明示値（`Pick` 推奨）にするとシーク・録画でも同じ位置を再現します。 |
+| **Chain Index** | `-1 .. 63` | `-1` | ○ | 掴む放射チェーン番号。`-1` は `Weight > 0` の立ち上がり時に最寄りボーンを自動ロック。`0..` の明示値（`Pick` 推奨）にするとシーク・録画でも同じ位置を再現します。 |
+| **Target Slot Key** | 文字列（`Pick` 時に自動設定） | 空 | — | `Chain Index >= 0` の解決で最優先するインスタンスの `SlotKey`。系統 B インスタンスを追加してもシーン再読込で別グループへ誤バインドしません。空文字の場合は従来のフォールバック検索を行います（既存 XML と完全互換）。 |
 | **Depth Ratio** | `0.00 .. 1.00` | `0.85` | ○ | チェーンの掴み高さ（`0.00` = 可動根元、`1.00` = 裾先端）。低いとスカートの中腹を、高いと裾の端をつまみます。 |
 | **Pinch Sharpness** | `0.0 .. 1.0` | `0.70` | — | 第2層（`Surface Deform` ON 時）の指先つまみ尖りの強さ。上げると指先がキュッと鋭く尖り、下げると第1層ボーンのみの丸い持ち上がりになります。 |
 | **Offset X / Y / Z** | `-0.30 .. 0.30` | `0, 0, 0` | ○ (`Grab N Offset` Vector3) | 手の回転を基準とした掴み位置オフセット (m)。指と布の微細な位置ズレ調整用。 |
@@ -187,8 +189,8 @@
 | **Enable MOD Skirt Heuristic** | Toggle | `ON` | ○ | 独自ボーン名の MOD スカートを構造ヒューリスティックで自動検出するか。 |
 | **Auto Trim Unweighted Tail Bones** | Toggle | `ON` | ○ | ウェイトの乗っていない末端余剰ボーンを自動カットするか。ミニスカ下が不自然に床へ当たる現象を防ぎます。 |
 | **Auto Track Parent Bone Edits** | Toggle | `ON` | — | ABMX / BoneSlider / Timeline 等による親ボーン・体型ボーン変更を検知して制約長と `BodyMesh` コライダーを自動追従させます。 |
-| **MOD Min Radial Chains** | `2 .. 16` | `4` | ○ | MOD スカートと判定する最小放射チェーン数。胸リボン等の誤検出を防ぐため通常 `4` 推奨。 |
-| **Excluded Bone Keywords** | CSV + `Apply` | 既定リスト | ○ | 検出から除外するボーン名キーワード。 |
+| **MOD Min Radial Chains** | `2 .. 16` | `4` | ○ | MOD スカートと判定する最小放射チェーン数。これ未満の系統 B グループは既定 `Exclude`（折りたたみ欄）へ回ります。 |
+| **Excluded Bone Keywords** | CSV + `Apply` | **空** | ○ | 検出から手動除外するボーン名キーワード。誤検出防止は構造判定（アタッチ領域＋スケール正規化 3D 幾何＋既定 `Exclude`）へ一本化しているため**既定は空**です。特定 MOD だけ手動で潰したい場合の逃がし弁として使います。 |
 | **Exact Capture Step (VideoExport)** | Toggle | `ON` | — | `VideoExport` 録画中（`Time.captureFramerate > 0`）に固定ステップでシミュレーションを進め、コマ落ちやフレームレート差のない決定論的な出力を得ます。 |
 
 ---

@@ -67,6 +67,12 @@ namespace SPCRSkirt.UI
         private SPCRSkirtConfig _sectionClipboard;
         private string _sectionClipboardId;
 
+        // Custom (internal Detach) slots edit a throwaway snapshot so the global config is never mutated,
+        // and CustomPhysics is only materialized once the user actually changes a value.
+        private SPCRSkirtConfig _scratchPhysics;
+        private string _scratchPhysicsKey = string.Empty;
+        private bool _showOtherGroups = false;
+
         private SpcrSkirtTheme _theme;
 
         public string SelectedSlotKey => _selectedSlotKey;
@@ -235,6 +241,7 @@ namespace SPCRSkirt.UI
             {
                 _lastTarget = target;
                 _selectedSlotKey = string.Empty;
+                InvalidateScratchPhysics();
                 SyncTextBuffers(target);
             }
 
@@ -303,9 +310,19 @@ namespace SPCRSkirt.UI
                     return;
             }
 
+            // Prefer system A slots, then any slot that is not currently excluded.
             for (int i = 0; i < slots.Count; i++)
             {
-                if (cfg.GetSlotMode(slots[i].SlotKey) != SkirtSlotMode.Exclude)
+                if (!slots[i].IsIndependent)
+                {
+                    _selectedSlotKey = slots[i].SlotKey;
+                    return;
+                }
+            }
+
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (cfg.GetSlotMode(slots[i].SlotKey, slots[i].DefaultMode) != SkirtSlotMode.Exclude)
                 {
                     _selectedSlotKey = slots[i].SlotKey;
                     return;
@@ -335,7 +352,7 @@ namespace SPCRSkirt.UI
             }
 
             string label = found != null ? found.DisplayName : _selectedSlotKey;
-            var mode = target.Config.GetSlotMode(_selectedSlotKey);
+            var mode = target.Config.GetSlotMode(_selectedSlotKey, found != null ? found.DefaultMode : SkirtSlotMode.Shared);
             switch (mode)
             {
                 case SkirtSlotMode.Detach:
@@ -354,6 +371,7 @@ namespace SPCRSkirt.UI
         private void SyncTextBuffers(SpcrSkirtCharaController target)
         {
             _numericBuffers.Clear();
+            InvalidateScratchPhysics();
             if (target == null) return;
             _excludedBonesInput = string.Join(", ", target.Config.ExcludedBoneKeywords.ToArray());
             _excludedCollidersInput = string.Join(", ", target.Config.ExcludedColliderNames.ToArray());
@@ -453,7 +471,8 @@ namespace SPCRSkirt.UI
             GUILayout.BeginVertical(GUILayout.Width(innerWidth), GUILayout.MaxWidth(innerWidth));
 
             var presets = PresetManager.GetPresetNames();
-            var editablePhysics = cfg.GetOrCreateEditablePhysics(_selectedSlotKey);
+            var leftSlot = FindSelectedSlot(target);
+            var editablePhysics = GetDisplayPhysics(cfg, leftSlot, out bool leftIsScratch);
 
             // Card 1: Slot Presets (Physics Only)
             GUILayout.BeginVertical(_theme.CardStyle, GUILayout.Width(innerWidth));
@@ -486,7 +505,19 @@ namespace SPCRSkirt.UI
                     var loaded = PresetManager.LoadPreset(presets[_selectedPresetIndex]);
                     if (loaded != null && editablePhysics != null)
                     {
-                        editablePhysics.CopyPhysicsFrom(loaded);
+                        var leftOv = leftSlot != null ? cfg.FindSlotOverride(leftSlot.SlotKey) : null;
+                        if (leftOv != null && leftOv.Mode == SkirtSlotMode.Detach)
+                        {
+                            // Custom slots only reference the preset; CustomPhysics stays unmaterialized until a manual edit.
+                            leftOv.PresetName = presets[_selectedPresetIndex];
+                            leftOv.CustomPhysics = null;
+                            InvalidateScratchPhysics();
+                        }
+                        else
+                        {
+                            editablePhysics.CopyPhysicsFrom(loaded);
+                            if (leftIsScratch) CommitScratchPhysics(cfg, leftSlot);
+                        }
                         target.ApplyParametersInPlace();
                         SyncTextBuffers(target);
                         _statusMessage = $"Applied preset '{presets[_selectedPresetIndex]}' to {selectedSlotLabel}.";
@@ -719,7 +750,8 @@ namespace SPCRSkirt.UI
             bool hasNonSharedOverride = cfg.SlotOverrides != null &&
                 cfg.SlotOverrides.Exists(o => o != null && (o.Mode != SkirtSlotMode.Shared || o.MaxDepth >= 2));
 
-            if (target.DetectedSkirtSlots.Count == 0 && !hasNonSharedOverride) return;
+            var slots = target.DetectedSkirtSlots;
+            if (slots.Count == 0 && !hasNonSharedOverride) return;
 
             GUILayout.BeginVertical(_theme.CardStyle);
             GUILayout.BeginHorizontal();
@@ -729,56 +761,118 @@ namespace SPCRSkirt.UI
             GUILayout.Label($"Editing: {selectedSlotLabel}", _theme.BadgeStyle, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
 
-            for (int s = 0; s < target.DetectedSkirtSlots.Count; s++)
+            // Primary Slots: all system A slots, plus system B slots that are not sitting in the folded Exclude list.
+            int otherCount = 0;
+            for (int s = 0; s < slots.Count; s++)
             {
-                var slot = target.DetectedSkirtSlots[s];
-                var ov = cfg.FindSlotOverride(slot.SlotKey);
-                var mode = ov?.Mode ?? SkirtSlotMode.Shared;
-                int maxDepth = ov?.MaxDepth ?? 0;
-                bool isSelected = string.Equals(slot.SlotKey, _selectedSlotKey, StringComparison.Ordinal);
+                if (IsFoldedGroup(cfg, slots[s])) otherCount++;
+            }
 
-                GUILayout.BeginVertical(isSelected ? _theme.SlotSelectedStyle : _theme.SlotNormalStyle);
+            for (int s = 0; s < slots.Count; s++)
+            {
+                var slot = slots[s];
+                if (IsFoldedGroup(cfg, slot)) continue;
+                DrawSlotRow(target, cfg, slot);
+            }
 
+            if (otherCount > 0)
+            {
+                GUILayout.Space(4f);
                 GUILayout.BeginHorizontal();
-                string prefix = isSelected ? "● " : "○ ";
-                if (GUILayout.Button(prefix + slot.DisplayName, _theme.SlotTitleStyle, GUILayout.ExpandWidth(true)))
+                if (GUILayout.Button((_showOtherGroups ? "▼ " : "▶ ") + $"Other Accessory / Cloth Groups ({otherCount})",
+                        _theme.ButtonStyle, GUILayout.ExpandWidth(true)))
                 {
-                    _selectedSlotKey = slot.SlotKey;
-                    _numericBuffers.Clear();
+                    _showOtherGroups = !_showOtherGroups;
                 }
-
-                DrawModeButton(target, cfg, slot.SlotKey, mode, SkirtSlotMode.Shared, "Shared", 56f);
-                DrawModeButton(target, cfg, slot.SlotKey, mode, SkirtSlotMode.Detach, "Detach", 56f);
-                DrawModeButton(target, cfg, slot.SlotKey, mode, SkirtSlotMode.Exclude, "Exclude", 60f);
                 GUILayout.EndHorizontal();
 
-                if (mode != SkirtSlotMode.Exclude)
+                // While folded, draw no rows at all so 87-slot characters cost zero IMGUI layout.
+                if (_showOtherGroups)
                 {
-                    GUILayout.BeginHorizontal();
-                    GUILayout.Label("Max Depth:", _theme.SmallMutedStyle, GUILayout.Width(68f));
-                    DrawDepthButton(target, cfg, slot.SlotKey, maxDepth, 0, "Auto", 42f);
-                    for (int d = 2; d <= 6; d++)
+                    for (int s = 0; s < slots.Count; s++)
                     {
-                        DrawDepthButton(target, cfg, slot.SlotKey, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 26f);
+                        var slot = slots[s];
+                        if (!IsFoldedGroup(cfg, slot)) continue;
+                        DrawSlotRow(target, cfg, slot);
                     }
-                    GUILayout.FlexibleSpace();
-                    GUILayout.EndHorizontal();
                 }
-                else
-                {
-                    GUILayout.Label("Excluded from solver", _theme.SmallMutedStyle);
-                }
-
-                GUILayout.EndVertical();
             }
 
             GUILayout.EndVertical();
         }
 
+        /// <summary>System B groups that default to Exclude and are still Exclude live in the folded section.</summary>
+        private static bool IsFoldedGroup(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            if (slot == null || !slot.IsIndependent) return false;
+            if (slot.DefaultMode != SkirtSlotMode.Exclude) return false;
+            return cfg.GetSlotMode(slot.SlotKey, slot.DefaultMode) == SkirtSlotMode.Exclude;
+        }
+
+        private void DrawSlotRow(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            var ov = cfg.FindSlotOverride(slot.SlotKey);
+            var mode = ov != null ? ov.Mode : slot.DefaultMode;
+            int maxDepth = ov?.MaxDepth ?? 0;
+            bool isSelected = string.Equals(slot.SlotKey, _selectedSlotKey, StringComparison.Ordinal);
+            bool isIndependent = slot.IsIndependent;
+
+            GUILayout.BeginVertical(isSelected ? _theme.SlotSelectedStyle : _theme.SlotNormalStyle);
+
+            GUILayout.BeginHorizontal();
+            string prefix = isSelected ? "● " : "○ ";
+            if (GUILayout.Button(prefix + slot.DisplayName, _theme.SlotTitleStyle, GUILayout.ExpandWidth(true)))
+            {
+                _selectedSlotKey = slot.SlotKey;
+                _numericBuffers.Clear();
+            }
+
+            DrawModeButton(target, cfg, slot, mode, SkirtSlotMode.Shared, "Shared", 56f);
+            DrawModeButton(target, cfg, slot, mode, SkirtSlotMode.Detach, isIndependent ? "Custom" : "Detach", 56f);
+            DrawModeButton(target, cfg, slot, mode, SkirtSlotMode.Exclude, "Exclude", 60f);
+            GUILayout.EndHorizontal();
+
+            if (mode != SkirtSlotMode.Exclude)
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Max Depth:", _theme.SmallMutedStyle, GUILayout.Width(68f));
+                DrawDepthButton(target, cfg, slot.SlotKey, maxDepth, 0, "Auto", 42f);
+                for (int d = 2; d <= 6; d++)
+                {
+                    DrawDepthButton(target, cfg, slot.SlotKey, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 26f);
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+            }
+            else
+            {
+                GUILayout.Label("Excluded from solver", _theme.SmallMutedStyle);
+            }
+
+            string badges = BuildSlotBadges(slot);
+            if (!string.IsNullOrEmpty(badges))
+            {
+                GUILayout.Label(badges, _theme.SmallMutedStyle);
+            }
+
+            GUILayout.EndVertical();
+        }
+
+        private static string BuildSlotBadges(SkirtSlotInfo slot)
+        {
+            if (slot == null || !slot.IsIndependent) return string.Empty;
+            var parts = new List<string>(4);
+            if (slot.AttachRegion == SkirtAttachRegion.Head) parts.Add("[Head]");
+            else if (slot.AttachRegion == SkirtAttachRegion.UpperBody) parts.Add("[Upper]");
+            if (slot.Topology == SkirtChainTopology.OpenSheet) parts.Add("[OpenSheet]");
+            if (!slot.DbEnabled) parts.Add("[Disabled]");
+            return parts.Count == 0 ? string.Empty : string.Join(" ", parts.ToArray());
+        }
+
         private void DrawModeButton(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
-            string slotKey,
+            SkirtSlotInfo slot,
             SkirtSlotMode currentMode,
             SkirtSlotMode buttonMode,
             string label,
@@ -789,14 +883,11 @@ namespace SPCRSkirt.UI
 
             if (clicked && !active)
             {
-                var edit = cfg.GetOrCreateSlotOverride(slotKey);
-                edit.Mode = buttonMode;
-                if (buttonMode == SkirtSlotMode.Detach && edit.CustomPhysics == null)
-                {
-                    cfg.GetOrCreateEditablePhysics(slotKey);
-                }
-                _selectedSlotKey = slotKey;
+                // Do not materialize CustomPhysics here; it is created lazily on the first real edit.
+                cfg.GetOrCreateSlotOverride(slot.SlotKey).Mode = buttonMode;
+                _selectedSlotKey = slot.SlotKey;
                 _numericBuffers.Clear();
+                InvalidateScratchPhysics();
                 target.ApplyConfigAndRebuild(cfg);
             }
         }
@@ -876,9 +967,66 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        private SkirtSlotInfo FindSelectedSlot(SpcrSkirtCharaController target)
+        {
+            if (target == null || string.IsNullOrEmpty(_selectedSlotKey)) return null;
+            var slots = target.DetectedSkirtSlots;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (string.Equals(slots[i].SlotKey, _selectedSlotKey, StringComparison.Ordinal)) return slots[i];
+            }
+            return null;
+        }
+
+        /// <summary>使い捨て物理スナップショットを破棄する（別キャラ・モード切替・設定貼り替え時のキャッシュ残留防止）。</summary>
+        private void InvalidateScratchPhysics()
+        {
+            _scratchPhysics = null;
+            _scratchPhysicsKey = string.Empty;
+        }
+
+        /// <summary>
+        /// 表示用の物理コンフィグ。Custom(Detach) でまだ CustomPhysics が実体化していない場合は
+        /// 使い捨てのスナップショットを返す（グローバル設定を汚さない）。
+        /// </summary>
+        private SPCRSkirtConfig GetDisplayPhysics(SPCRSkirtConfig cfg, SkirtSlotInfo slot, out bool isScratch)
+        {
+            isScratch = false;
+            if (slot == null) return cfg.GetEditablePhysicsReadOnly(_selectedSlotKey, SkirtSlotMode.Shared);
+
+            var ov = cfg.FindSlotOverride(slot.SlotKey);
+            SkirtSlotMode mode = ov != null ? ov.Mode : slot.DefaultMode;
+            if (mode != SkirtSlotMode.Detach || (ov != null && ov.CustomPhysics != null))
+            {
+                return cfg.GetEditablePhysicsReadOnly(slot.SlotKey, slot.DefaultMode);
+            }
+
+            var preset = (ov != null && !string.IsNullOrEmpty(ov.PresetName)) ? PresetManager.LoadPreset(ov.PresetName) : null;
+            if (_scratchPhysics == null || !string.Equals(_scratchPhysicsKey, slot.SlotKey, StringComparison.Ordinal))
+            {
+                _scratchPhysicsKey = slot.SlotKey;
+                _scratchPhysics = (preset ?? cfg).ClonePhysicsSnapshot();
+            }
+            isScratch = true;
+            return _scratchPhysics;
+        }
+
+        /// <summary>ユーザーが実際に値を変更した瞬間にだけ CustomPhysics を実体化する。</summary>
+        private void CommitScratchPhysics(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            if (slot == null || _scratchPhysics == null) return;
+            if (!string.Equals(_scratchPhysicsKey, slot.SlotKey, StringComparison.Ordinal)) return;
+
+            var real = cfg.GetOrCreateEditablePhysics(slot.SlotKey, slot.DefaultMode);
+            if (real != null) real.CopyPhysicsFrom(_scratchPhysics);
+            _scratchPhysics = null;
+            _scratchPhysicsKey = string.Empty;
+        }
+
         private void DrawBasicTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, string scopeTag)
         {
-            var physics = cfg.GetOrCreateEditablePhysics(_selectedSlotKey);
+            var slot = FindSelectedSlot(target);
+            var physics = GetDisplayPhysics(cfg, slot, out bool isScratch);
             if (physics == null)
             {
                 GUILayout.BeginVertical(_theme.CardStyle);
@@ -939,13 +1087,15 @@ namespace SPCRSkirt.UI
 
             if (changed)
             {
+                if (isScratch) CommitScratchPhysics(cfg, slot);
                 target.ApplyParametersInPlace();
             }
         }
 
         private void DrawAdvancedTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, string scopeTag)
         {
-            var physics = cfg.GetOrCreateEditablePhysics(_selectedSlotKey);
+            var slot = FindSelectedSlot(target);
+            var physics = GetDisplayPhysics(cfg, slot, out bool isScratch);
             if (physics == null)
             {
                 GUILayout.BeginVertical(_theme.CardStyle);
@@ -1078,6 +1228,7 @@ namespace SPCRSkirt.UI
 
             if (changed)
             {
+                if (isScratch) CommitScratchPhysics(cfg, slot);
                 target.ApplyParametersInPlace();
             }
         }
@@ -1319,7 +1470,19 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
             GUILayout.Space(3f);
 
-            _debugScrollPos = GUILayout.BeginScrollView(_debugScrollPos, GUILayout.ExpandHeight(true));
+            const float innerWidth = RightDebugWidth - 36f;
+            const float groupTitleWidth = innerWidth - 16f - 66f;
+
+            _debugScrollPos = GUILayout.BeginScrollView(
+                _debugScrollPos,
+                false,
+                false,
+                GUIStyle.none,
+                GUI.skin.verticalScrollbar,
+                GUIStyle.none,
+                GUILayout.ExpandHeight(true));
+
+            GUILayout.BeginVertical(GUILayout.Width(innerWidth), GUILayout.MaxWidth(innerWidth));
 
             // 1. Performance (Layer 1 SPCR)
             var jm = SPCRJointDynamicsJobManager.Instance;
@@ -1427,8 +1590,9 @@ namespace SPCRSkirt.UI
                     string depthText = inst.EffectiveMaxDepth >= 2 ? inst.EffectiveMaxDepth.ToString(CultureInfo.InvariantCulture) : "Auto";
                     GUILayout.BeginVertical(_theme.SubCardStyle);
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label(inst.GroupId, _theme.BoldLabelStyle, GUILayout.ExpandWidth(true));
-                    GUILayout.Label(inst.IsDetached ? "Detach" : "Shared", _theme.BadgeStyle, GUILayout.ExpandWidth(false));
+                    GUILayout.Label(inst.GroupId, _theme.BoldWrappedLabelStyle, GUILayout.Width(groupTitleWidth));
+                    GUILayout.FlexibleSpace();
+                    GUILayout.Label(inst.UsesCustomSlotPhysics ? "Custom" : "Shared", _theme.BadgeStyle, GUILayout.ExpandWidth(false));
                     GUILayout.EndHorizontal();
                     GUILayout.Label($"Pts: {inst.PointCount} | Trim: {inst.TrimmedBoneCount} | Cst: {inst.ConstraintCount} | Col: {inst.ColliderCount} | Depth: {depthText}", _theme.SmallMutedStyle);
                     GUILayout.Label($"Active: {active} | JobInit: {jobInit}", _theme.SmallMutedStyle);
@@ -1440,6 +1604,7 @@ namespace SPCRSkirt.UI
                 }
             }
 
+            GUILayout.EndVertical();
             GUILayout.EndScrollView();
             GUILayout.EndVertical();
             GUILayout.EndVertical();
