@@ -11,6 +11,7 @@ using SPCRSkirt.Config;
 using SPCRSkirt.Hooks;
 using KKAPI;
 using KKAPI.Chara;
+using KKAPI.Maker;
 using KKAPI.Studio;
 using SPCR;
 using UnityEngine;
@@ -77,6 +78,13 @@ namespace SPCRSkirt.Core
         private const int MaxGrabSlots = SPCRSkirtConfig.MaxGrabSlots;
         private const float GrabWeightEpsilon = 0.001f;
         private const int SceneRestoreSettleFrames = 30;
+        private const float AccessoryReadyTimeout = 2.0f;
+        private const int AccessoryRetryDelayFrames = 4;
+        private bool _accessoryReadyWaitActive;
+        private float _accessoryReadyWaitStart;
+        private int _lastOutfitLogFrame = -1;
+        private bool _lastOutfitLogSettling;
+        private bool _lastOutfitLogSuppress;
         private readonly int[] _grabInstanceIndex = new int[MaxGrabSlots];
         private readonly int[] _grabPointIndex = new int[MaxGrabSlots];
         private readonly bool[] _grabLocked = new bool[MaxGrabSlots];
@@ -164,9 +172,19 @@ namespace SPCRSkirt.Core
                 SuppressActiveGrabsUntilRearm();
                 _suppressGrabsOnNextRebuild = true;
             }
-            SpcrSkirtPlugin.Log?.LogInfo(
-                $"[Grab] Outfit change '{ChaControl?.name}' settling={settling}" +
-                $" settleFrames={_sceneConfigSettleFrames} sinceSceneFrame={Time.frameCount - _sceneConfigAppliedFrame} suppress={!settling}");
+
+            // Accessory-heavy outfits fire this many times per frame; log at most once per frame per state.
+            if (_lastOutfitLogFrame != Time.frameCount ||
+                _lastOutfitLogSettling != settling ||
+                _lastOutfitLogSuppress != !settling)
+            {
+                _lastOutfitLogFrame = Time.frameCount;
+                _lastOutfitLogSettling = settling;
+                _lastOutfitLogSuppress = !settling;
+                SpcrSkirtPlugin.Log?.LogInfo(
+                    $"[Grab] Outfit change '{ChaControl?.name}' settling={settling}" +
+                    $" settleFrames={_sceneConfigSettleFrames} sinceSceneFrame={Time.frameCount - _sceneConfigAppliedFrame} suppress={!settling}");
+            }
             ReleaseAllSafe(restoreDynamicBones);
         }
 
@@ -234,10 +252,50 @@ namespace SPCRSkirt.Core
         public void RefreshDetectedSlots()
         {
             _detectedSkirtSlots.Clear();
-            if (ChaControl != null)
+            if (ChaControl == null) return;
+
+            // Pass the DynamicBones that SPCR itself has parked so they are not misread as "originally disabled".
+            HashSet<DynamicBone> managedDbs = null;
+            if (_instances.Count > 0)
             {
-                _detectedSkirtSlots.AddRange(SkirtSlotScanner.ScanSkirtSlots(ChaControl));
+                managedDbs = new HashSet<DynamicBone>();
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    var inst = _instances[i];
+                    if (inst != null) inst.CollectManagedDynamicBones(managedDbs);
+                }
             }
+
+            var catalog = SkirtDetector.BuildCatalog(ChaControl, Config, managedDbs);
+            _detectedSkirtSlots.AddRange(catalog.GetAllSlots());
+        }
+
+        /// <summary>MoreAccessories builds accessory slots asynchronously; true while a populated slot is still a placeholder.</summary>
+        private bool HasUnreadyAccessorySlots()
+        {
+            if (!AccessoriesApi.MoreAccessoriesInstalled) return false;
+            if (ChaControl == null || ChaControl.objAccessory == null) return false;
+            var parts = ChaControl.nowCoordinate != null && ChaControl.nowCoordinate.accessory != null
+                ? ChaControl.nowCoordinate.accessory.parts
+                : null;
+            if (parts == null) return false;
+
+            int count = Mathf.Min(parts.Length, ChaControl.objAccessory.Length);
+            for (int i = 0; i < count; i++)
+            {
+                if (parts[i] == null || parts[i].type == 120) continue;
+                var go = ChaControl.objAccessory[i];
+                if (go == null) return true;
+                // A MoreAccessories placeholder has <= 4 Transforms and no loaded Renderer/DynamicBone yet.
+                // Simple real accessories (e.g. a 4-Transform ring/monocle) already have a Renderer, so do not stall on them.
+                if (go.GetComponentsInChildren<Transform>(true).Length <= 4 &&
+                    go.GetComponentInChildren<Renderer>(true) == null &&
+                    go.GetComponentInChildren<DynamicBone>(true) == null)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         public void ScheduleRebuild(int delayFrames = 2)
@@ -260,6 +318,27 @@ namespace SPCRSkirt.Core
         public void RebuildNow()
         {
             _rebuildPending = false;
+
+            // MoreAccessories builds accessory slots asynchronously. Retry for up to 2 seconds before tearing anything down.
+            if (HasUnreadyAccessorySlots())
+            {
+                if (!_accessoryReadyWaitActive)
+                {
+                    _accessoryReadyWaitActive = true;
+                    _accessoryReadyWaitStart = Time.realtimeSinceStartup;
+                }
+                if (Time.realtimeSinceStartup - _accessoryReadyWaitStart < AccessoryReadyTimeout)
+                {
+                    _rebuildPending = true;
+                    _rebuildDelayFrames = AccessoryRetryDelayFrames;
+                    return;
+                }
+                SpcrSkirtPlugin.Log?.LogWarning(
+                    $"[Detect] Accessory slots still not ready after {AccessoryReadyTimeout:F1}s on '{ChaControl?.name}'; rebuilding anyway.");
+            }
+            _accessoryReadyWaitActive = false;
+
+            // Read the grab suppression only after the readiness retry, so an early return never loses it.
             bool outfitRearm = _suppressGrabsOnNextRebuild;
             _suppressGrabsOnNextRebuild = false;
 
@@ -390,7 +469,7 @@ namespace SPCRSkirt.Core
             {
                 var slot = GetGrabSlot(0);
                 if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 31);
+                int clamped = Mathf.Clamp(value, -1, 63);
                 if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
                 slot.ChainIndex = clamped;
                 _hasModifiedData = true;
@@ -466,7 +545,7 @@ namespace SPCRSkirt.Core
             {
                 var slot = GetGrabSlot(1);
                 if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 31);
+                int clamped = Mathf.Clamp(value, -1, 63);
                 if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
                 slot.ChainIndex = clamped;
                 _hasModifiedData = true;
@@ -533,7 +612,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetRuntimeWind(value);
                 }
             }
@@ -557,7 +636,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetRuntimeGravity(value);
                 }
             }
@@ -574,7 +653,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetRuntimeBlendRatio(clamped);
                 }
             }
@@ -628,7 +707,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetAllShrinkInPlace(value);
                 }
             }
@@ -644,7 +723,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetAllStretchInPlace(value);
                 }
             }
@@ -660,7 +739,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetFakeWavePowerInPlace(value);
                 }
             }
@@ -676,7 +755,7 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
-                    if (_instances[i].IsDetached) continue;
+                    if (_instances[i].UsesCustomSlotPhysics) continue;
                     _instances[i].SetFakeWaveSpeedInPlace(value);
                 }
             }
@@ -839,15 +918,23 @@ namespace SPCRSkirt.Core
             int bestInstance = -1;
             int bestPoint = -1;
             float bestDistanceSq = float.MaxValue;
+            bool bestIsSharedBody = false;
             for (int i = 0; i < _instances.Count; i++)
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
                 int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0 || distanceSq >= bestDistanceSq) continue;
+                if (pointIndex < 0) continue;
+
+                // System A (shared body skirt) wins ties so system B opt-ins never steal a skirt pick.
+                bool isSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt;
+                bool better = distanceSq < bestDistanceSq ||
+                              (isSharedBody && !bestIsSharedBody && distanceSq <= bestDistanceSq);
+                if (!better) continue;
                 bestDistanceSq = distanceSq;
                 bestInstance = i;
                 bestPoint = pointIndex;
+                bestIsSharedBody = isSharedBody;
             }
             if (bestInstance < 0) return false;
 
@@ -858,6 +945,7 @@ namespace SPCRSkirt.Core
 
             slot.ChainIndex = chainIndex;
             slot.DepthRatio = depthRatio;
+            slot.TargetSlotKey = _instances[bestInstance].SlotKey ?? string.Empty;
             if (slotIndex >= 0 && slotIndex < MaxGrabSlots)
             {
                 _grabRearmRequired[slotIndex] = false;
@@ -872,6 +960,23 @@ namespace SPCRSkirt.Core
             if (cfg.ChainIndex >= 0)
             {
                 _grabLocked[slot] = false;
+
+                // Prefer the instance recorded at Pick time so system B opt-ins cannot rebind the slot on reload.
+                if (!string.IsNullOrEmpty(cfg.TargetSlotKey))
+                {
+                    for (int i = 0; i < _instances.Count; i++)
+                    {
+                        var inst = _instances[i];
+                        if (inst == null || cfg.ChainIndex >= inst.GrabChainCount) continue;
+                        if (!inst.ContainsSlotKey(cfg.TargetSlotKey)) continue;
+                        int pointIndex = inst.ResolveGrabPointIndexForChain(cfg.ChainIndex, cfg.DepthRatio);
+                        if (!inst.IsValidGrabPoint(pointIndex)) continue;
+                        _grabInstanceIndex[slot] = i;
+                        _grabPointIndex[slot] = pointIndex;
+                        return true;
+                    }
+                }
+
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     var inst = _instances[i];
@@ -1164,9 +1269,11 @@ namespace SPCRSkirt.Core
             sb.AppendLine($"Detected Skirt Slots: {_detectedSkirtSlots.Count}");
             foreach (var slot in _detectedSkirtSlots)
             {
-                var mode = Config.GetSlotMode(slot.SlotKey);
+                var mode = Config.GetSlotMode(slot.SlotKey, slot.DefaultMode);
                 string preset = Config.GetSlotPresetName(slot.SlotKey);
-                sb.AppendLine($"  - [{slot.SlotKey}] '{slot.DisplayName}' mode={mode} preset='{preset}' renderers={slot.SkirtRenderers.Count} bones={slot.ReferencedSkirtBones.Count} weights=({slot.WeightProfileSummary})");
+                sb.AppendLine($"  - [{slot.SlotKey}] '{slot.DisplayName}' kind={slot.Kind} default={slot.DefaultMode} current={mode}" +
+                              $" attach={slot.AttachRegion} topo={slot.Topology} chains={slot.ChainCount} reason={slot.DiagnosticReason}" +
+                              $" preset='{preset}' renderers={slot.SkirtRenderers.Count} bones={slot.ReferencedSkirtBones.Count} weights=({slot.WeightProfileSummary})");
             }
 
             sb.AppendLine($"Active SPCR Instances: {_instances.Count}");
@@ -1174,7 +1281,10 @@ namespace SPCRSkirt.Core
             {
                 bool active = inst.Controller != null && inst.Controller.isActiveAndEnabled;
                 bool jobInit = inst.Controller != null && inst.Controller.IsJobInitialized;
-                sb.AppendLine($"  - Group='{inst.GroupId}' slot='{inst.SlotKey ?? "Shared"}' detached={inst.IsDetached} std={inst.IsStandardSkirt} autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} constraints={inst.ConstraintCount} colliders={inst.ColliderCount} active={active} jobInit={jobInit}");
+                sb.AppendLine($"  - Group='{inst.GroupId}' slot='{inst.SlotKey ?? "Shared"}' kind={inst.Kind} attach={inst.AttachRegion}" +
+                              $" detachedBones={inst.HasDetachedBones} customPhys={inst.UsesCustomSlotPhysics} std={inst.IsStandardSkirt}" +
+                              $" autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} constraints={inst.ConstraintCount}" +
+                              $" colliders={inst.ColliderCount} active={active} jobInit={jobInit}");
                 if (!string.IsNullOrEmpty(inst.RadialSortSummary))
                 {
                     sb.AppendLine($"    Chains: {inst.RadialSortSummary}");
@@ -1195,7 +1305,7 @@ namespace SPCRSkirt.Core
 
                 sb.AppendLine(
                     $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} Depth={slot.DepthRatio:F3}" +
-                    $" Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
+                    $" SlotKey='{slot.TargetSlotKey}' Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
                     $" Active={_grabActive[i]} Instance={_grabInstanceIndex[i]} Point={_grabPointIndex[i]}");
             }
 

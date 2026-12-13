@@ -22,97 +22,22 @@ namespace SPCRSkirt.Core
         public bool IsStandardSkirt;
         public DetachedSlotHandle DetachedHandle;
         public string RadialSortSummary = string.Empty;
+        public SkirtSlotKind Kind = SkirtSlotKind.SharedBodySkirt;
+        public SkirtAttachRegion AttachRegion = SkirtAttachRegion.Unknown;
     }
 
-    public static class SkirtDetector
+    public static partial class SkirtDetector
     {
-        private struct ModBucketKey : IEquatable<ModBucketKey>
-        {
-            public readonly GameObject Owner;
-            public readonly Transform Parent;
-
-            public ModBucketKey(GameObject owner, Transform parent)
-            {
-                Owner = owner;
-                Parent = parent;
-            }
-
-            public bool Equals(ModBucketKey other)
-            {
-                return Owner == other.Owner && Parent == other.Parent;
-            }
-
-            public override bool Equals(object obj)
-            {
-                return obj is ModBucketKey other && Equals(other);
-            }
-
-            public override int GetHashCode()
-            {
-                unchecked
-                {
-                    int h1 = Owner != null ? Owner.GetInstanceID() : 0;
-                    int h2 = Parent != null ? Parent.GetInstanceID() : 0;
-                    return (h1 * 397) ^ h2;
-                }
-            }
-        }
         public static List<DetectedSkirtGroup> Detect(ChaControl chaControl, SPCRSkirtConfig config)
         {
             var result = new List<DetectedSkirtGroup>();
             if (chaControl == null || config == null) return result;
 
             Transform rootBone = ResolveWaistRootBone(chaControl);
-            var hairRoots = CollectHairTransforms(chaControl);
 
-            var candidateDbs = new List<DynamicBone>();
-            var seenDbs = new HashSet<DynamicBone>();
-
-            // 1. Scan objClothes slots
-            if (chaControl.objClothes != null)
-            {
-                for (int slot = 0; slot < chaControl.objClothes.Length; slot++)
-                {
-                    var go = chaControl.objClothes[slot];
-                    if (go == null) continue;
-                    if (slot == 0 && !config.IncludeTopClothes) continue;
-                    if (slot == 1 && !config.IncludeBotClothes) continue;
-
-                    var dbs = go.GetComponentsInChildren<DynamicBone>(true);
-                    if (dbs == null) continue;
-                    for (int i = 0; i < dbs.Length; i++)
-                    {
-                        var db = dbs[i];
-                        if (db != null && seenDbs.Add(db))
-                        {
-                            candidateDbs.Add(db);
-                        }
-                    }
-                }
-            }
-
-            // 2. Scan accessories / MoreAccessories / ClothesToAccessories outside objClothes
-            if (config.IncludeAccessorySkirts)
-            {
-                var allDbs = chaControl.GetComponentsInChildren<DynamicBone>(true);
-                if (allDbs != null)
-                {
-                    for (int i = 0; i < allDbs.Length; i++)
-                    {
-                        var db = allDbs[i];
-                        if (db == null || seenDbs.Contains(db)) continue;
-                        if (IsUnderAnyRoot(db.transform, hairRoots)) continue;
-                        if (!config.IncludeTopClothes && chaControl.objClothes != null && chaControl.objClothes.Length > 0 && chaControl.objClothes[0] != null && db.transform.IsChildOf(chaControl.objClothes[0].transform)) continue;
-                        if (!config.IncludeBotClothes && chaControl.objClothes != null && chaControl.objClothes.Length > 1 && chaControl.objClothes[1] != null && db.transform.IsChildOf(chaControl.objClothes[1].transform)) continue;
-
-                        if (seenDbs.Add(db))
-                        {
-                            candidateDbs.Add(db);
-                        }
-                    }
-                }
-            }
-
+            // 1 パス統合スキャン（系統 A / 系統 B を別コレクションで保持）
+            var catalog = BuildCatalog(chaControl, config, null);
+            var candidateDbs = catalog.CandidateDbs;
             // 3. Standard skirt detection (cf_d_sk_ / cf_j_sk_) grouped by slot, merging only if bone chains overlap
             var standardSet = new HashSet<DynamicBone>();
             var stdBuckets = new Dictionary<GameObject, List<DynamicBone>>();
@@ -137,7 +62,7 @@ namespace SPCRSkirt.Core
             }
 
             var slotByGo = new Dictionary<GameObject, SkirtSlotInfo>();
-            var scannedSlots = SkirtSlotScanner.ScanSkirtSlots(chaControl);
+            var scannedSlots = new List<SkirtSlotInfo>(catalog.SharedBodySlots);
             for (int i = 0; i < scannedSlots.Count; i++)
             {
                 if (scannedSlots[i].SlotRoot != null)
@@ -358,7 +283,9 @@ namespace SPCRSkirt.Core
                 result.Add(gA);
             }
 
-            // If SPCR drives body cf_j_sk_* via a Shared group, ensure no Exclude/filtered slot's DynamicBone fights it.
+            // If SPCR drives body cf_j_sk_*/cm_j_sk_* directly via a Shared group, ensure no Exclude/filtered slot's
+            // DynamicBone fights it. Only when such a non-cloned group exists: adding the whole standardSet to a
+            // clone-driven group would also stop the vanilla DynamicBone of a slot the user set to Exclude.
             if (firstMergedShared != null)
             {
                 var existingDbs = new HashSet<DynamicBone>(firstMergedShared.SourceDynamicBones);
@@ -371,96 +298,17 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // 4. MOD heuristic grouped by owning container (clothes or accessory slot)
-            if (config.EnableModHeuristic)
+            // 4. System B: independent bone groups (clothes / accessory slots). No bone cloning is required;
+            // Custom (internal Detach) only selects a per-slot preset / physics override. Default Exclude slots
+            // (including EnableModHeuristic=false) can still be opted in explicitly by the user.
             {
-                var claimedModDbs = new HashSet<DynamicBone>();
-                int minRadial = Mathf.Max(2, config.ModMinRadialChains);
-
-                // 4a. Single-root multi-chain MOD skirts (e.g. MMD-ported kk_maid_skirt_root with 00..07 child chains)
-                for (int i = 0; i < candidateDbs.Count; i++)
+                for (int i = 0; i < catalog.IndependentSlots.Count; i++)
                 {
-                    var db = candidateDbs[i];
-                    if (db == null || db.m_Root == null || standardSet.Contains(db)) continue;
-                    if (IsExcludedByKeyword(db.m_Root.name, config.ExcludedBoneKeywords)) continue;
+                    var slot = catalog.IndependentSlots[i];
+                    if (slot == null) continue;
+                    if (config.GetSlotMode(slot.SlotKey, slot.DefaultMode) == SkirtSlotMode.Exclude) continue;
 
-                    var validChildren = new List<Transform>();
-                    for (int c = 0; c < db.m_Root.childCount; c++)
-                    {
-                        var ch = db.m_Root.GetChild(c);
-                        if (ch == null || ch.childCount == 0) continue;
-                        if (IsExcludedByKeyword(ch.name, config.ExcludedBoneKeywords)) continue;
-                        validChildren.Add(ch);
-                    }
-
-                    if (validChildren.Count < minRadial) continue;
-
-                    GameObject owner = ResolveOwningSlotObject(chaControl, db.gameObject);
-                    if (!IsClothSlotObject(chaControl, owner) && !IsNearWaistHeightTransforms(validChildren, rootBone, 0.35f)) continue;
-                    if (!HasRadialSpreadTransforms(validChildren, rootBone)) continue;
-
-                    var modGroup = new DetectedSkirtGroup
-                    {
-                        GroupId = "ModSkirt_" + db.m_Root.name,
-                        ClothObject = owner,
-                        IsStandardSkirt = false
-                    };
-                    modGroup.SourceDynamicBones.Add(db);
-                    modGroup.RootChainTransforms.AddRange(validChildren);
-                    if (db.m_Colliders != null)
-                    {
-                        var seenCols = new HashSet<DynamicBoneCollider>();
-                        for (int c = 0; c < db.m_Colliders.Count; c++)
-                        {
-                            var col = db.m_Colliders[c];
-                            if (col != null && seenCols.Add(col)) modGroup.Colliders.Add(col);
-                        }
-                    }
-
-                    modGroup.RootBone = ResolveGroupRootBone(modGroup.RootChainTransforms, rootBone);
-                    SortChainsRadially(modGroup.RootChainTransforms, modGroup.RootBone, out bool autoLoop, out string sortSummary);
-                    modGroup.AutoIsLoop = autoLoop;
-                    modGroup.RadialSortSummary = sortSummary;
-                    result.Add(modGroup);
-                    claimedModDbs.Add(db);
-                }
-
-                // 4b. Multi-DB MOD skirts grouped by owning container + parent bone
-                var modBuckets = new Dictionary<ModBucketKey, List<DynamicBone>>();
-                var bucketOrder = new List<ModBucketKey>();
-
-                for (int i = 0; i < candidateDbs.Count; i++)
-                {
-                    var db = candidateDbs[i];
-                    if (db == null || db.m_Root == null || standardSet.Contains(db) || claimedModDbs.Contains(db)) continue;
-                    if (db.m_Root.childCount == 0) continue;
-                    if (IsExcludedByKeyword(db.m_Root.name, config.ExcludedBoneKeywords)) continue;
-
-                    GameObject owner = ResolveOwningSlotObject(chaControl, db.gameObject);
-                    Transform groupParent = ResolveModBucketParent(db.m_Root, owner);
-                    var key = new ModBucketKey(owner, groupParent);
-                    if (!modBuckets.TryGetValue(key, out var list))
-                    {
-                        list = new List<DynamicBone>();
-                        modBuckets[key] = list;
-                        bucketOrder.Add(key);
-                    }
-                    list.Add(db);
-                }
-
-                for (int b = 0; b < bucketOrder.Count; b++)
-                {
-                    var bucketKey = bucketOrder[b];
-                    var owner = bucketKey.Owner;
-                    var candidates = modBuckets[bucketKey];
-                    if (candidates.Count < minRadial) continue;
-                    if (!IsClothSlotObject(chaControl, owner) && !IsNearWaistHeight(candidates, rootBone, 0.35f)) continue;
-                    if (!HasRadialSpread(candidates, rootBone)) continue;
-
-                    string groupId = bucketKey.Parent != null
-                        ? $"ModSkirt_{owner.name}_{bucketKey.Parent.name}"
-                        : ("ModSkirt_" + owner.name);
-                    var modGroup = BuildGroup(groupId, owner, rootBone, candidates, false);
+                    var modGroup = BuildIndependentGroup(slot, config, rootBone);
                     if (modGroup != null && modGroup.RootChainTransforms.Count >= 2)
                     {
                         result.Add(modGroup);
@@ -857,116 +705,17 @@ namespace SPCRSkirt.Core
 
         internal static void SortChainsRadially(List<Transform> chains, Transform referenceFrame, out bool autoLoop, out string summary)
         {
-            autoLoop = false;
-            summary = string.Empty;
-            if (chains == null || chains.Count == 0 || referenceFrame == null) return;
-
-            var localPoints = new Vector3[chains.Count];
-            Vector3 centroid = Vector3.zero;
-            for (int i = 0; i < chains.Count; i++)
-            {
-                localPoints[i] = referenceFrame.InverseTransformPoint(chains[i].position);
-                centroid += localPoints[i];
-            }
-            centroid /= chains.Count;
-
-            float maxDistSq = 0f;
-            for (int i = 0; i < chains.Count; i++)
-            {
-                float dSq = (localPoints[i] - centroid).sqrMagnitude;
-                if (dSq > maxDistSq) maxDistSq = dSq;
-            }
-
-            // If all chain roots coincide at a single pivot, fall back to their first child positions.
-            if (maxDistSq < 2.5e-5f)
-            {
-                Vector3 childCentroid = Vector3.zero;
-                int childValid = 0;
-                var childPoints = new Vector3[chains.Count];
-                for (int i = 0; i < chains.Count; i++)
-                {
-                    Transform ch = chains[i];
-                    if (ch != null && ch.childCount > 0 && ch.GetChild(0) != null)
-                    {
-                        childPoints[i] = referenceFrame.InverseTransformPoint(ch.GetChild(0).position);
-                        childCentroid += childPoints[i];
-                        childValid++;
-                    }
-                    else
-                    {
-                        childPoints[i] = localPoints[i];
-                        childCentroid += localPoints[i];
-                    }
-                }
-                if (childValid >= 2)
-                {
-                    localPoints = childPoints;
-                    centroid = childCentroid / chains.Count;
-                }
-            }
-
-            ComputeRadialProjectionBasis(chains, referenceFrame, out Vector3 basisU, out Vector3 basisV);
-
-            var withAngles = new List<KeyValuePair<Transform, float>>(chains.Count);
-            for (int i = 0; i < chains.Count; i++)
-            {
-                Vector3 localPos = localPoints[i] - centroid;
-                float u = Vector3.Dot(localPos, basisU);
-                float v = Vector3.Dot(localPos, basisV);
-                float angle = Mathf.Atan2(v, u) * Mathf.Rad2Deg;
-                if (angle < 0f) angle += 360f;
-                withAngles.Add(new KeyValuePair<Transform, float>(chains[i], angle));
-            }
-
-            withAngles.Sort((a, b) => a.Value.CompareTo(b.Value));
-            chains.Clear();
-            for (int i = 0; i < withAngles.Count; i++)
-            {
-                chains.Add(withAngles[i].Key);
-            }
-
-            float maxGap = 0f;
-            for (int i = 0; i < withAngles.Count; i++)
-            {
-                float current = withAngles[i].Value;
-                float next = (i == withAngles.Count - 1) ? (withAngles[0].Value + 360f) : withAngles[i + 1].Value;
-                float gap = next - current;
-                if (gap > maxGap) maxGap = gap;
-            }
-
-            autoLoop = chains.Count >= 4 && maxGap < 110f;
-
-            var sb = new StringBuilder(128);
-            sb.Append($"count={withAngles.Count} maxGap={maxGap:F1}deg autoLoop={autoLoop} [");
-            for (int i = 0; i < withAngles.Count; i++)
-            {
-                if (i > 0) sb.Append(", ");
-                sb.Append(withAngles[i].Key != null ? withAngles[i].Key.name : "<null>");
-                sb.Append('(');
-                sb.Append(withAngles[i].Value.ToString("F1"));
-                sb.Append("d)");
-            }
-            sb.Append(']');
-            summary = sb.ToString();
-        }
-
-        private static bool IsClothSlotObject(ChaControl chaControl, GameObject owner)
-        {
-            if (chaControl == null || owner == null || chaControl.objClothes == null) return false;
-            for (int i = 0; i < chaControl.objClothes.Length; i++)
-            {
-                var c = chaControl.objClothes[i];
-                if (c != null && (owner == c || owner.transform.IsChildOf(c.transform))) return true;
-            }
-            return false;
+            bool hasSpread;
+            SkirtChainTopology topology;
+            AnalyzeChains(chains, referenceFrame, out autoLoop, out summary, out hasSpread, out topology);
         }
 
         private static Transform UnwrapDummySkirtRoot(Transform tr)
         {
-            if (tr != null && tr.name.StartsWith("cf_d_sk_", StringComparison.OrdinalIgnoreCase) && tr.childCount == 1)
+            if (tr != null && IsDummySkirtName(tr.name) && tr.childCount == 1)
             {
                 Transform child = tr.GetChild(0);
-                if (child != null && child.name.StartsWith("cf_j_sk_", StringComparison.OrdinalIgnoreCase) && child.childCount > 0)
+                if (child != null && IsJointSkirtName(child.name) && child.childCount > 0)
                 {
                     return child;
                 }
@@ -974,112 +723,28 @@ namespace SPCRSkirt.Core
             return tr;
         }
 
-        private static bool IsNearWaistHeight(List<DynamicBone> candidates, Transform rootBone, float maxVerticalOffset)
+        private static bool IsDummySkirtName(string name)
         {
-            if (candidates == null || candidates.Count == 0) return true;
-            var transforms = new List<Transform>(candidates.Count);
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                if (candidates[i] != null && candidates[i].m_Root != null)
-                    transforms.Add(candidates[i].m_Root);
-            }
-            return IsNearWaistHeightTransforms(transforms, rootBone, maxVerticalOffset);
+            return !string.IsNullOrEmpty(name) &&
+                   (name.StartsWith("cf_d_sk_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cm_d_sk_", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static bool IsNearWaistHeightTransforms(List<Transform> transforms, Transform rootBone, float maxVerticalOffset)
+        private static bool IsJointSkirtName(string name)
         {
-            if (rootBone == null || transforms == null || transforms.Count == 0) return true;
-            float sumY = 0f;
-            int count = 0;
-            for (int i = 0; i < transforms.Count; i++)
-            {
-                if (transforms[i] != null)
-                {
-                    sumY += rootBone.InverseTransformPoint(transforms[i].position).y;
-                    count++;
-                }
-            }
-            if (count == 0) return false;
-            return Mathf.Abs(sumY / count) <= maxVerticalOffset;
+            return !string.IsNullOrEmpty(name) &&
+                   (name.StartsWith("cf_j_sk_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cm_j_sk_", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static bool HasRadialSpread(List<DynamicBone> candidates, Transform referenceFrame)
-        {
-            var transforms = new List<Transform>(candidates.Count);
-            for (int i = 0; i < candidates.Count; i++)
-            {
-                if (candidates[i] != null && candidates[i].m_Root != null)
-                    transforms.Add(candidates[i].m_Root);
-            }
-            return HasRadialSpreadTransforms(transforms, referenceFrame);
-        }
-
-        private static bool HasRadialSpreadTransforms(List<Transform> transforms, Transform referenceFrame)
-        {
-            if (transforms == null || transforms.Count == 0 || referenceFrame == null) return false;
-
-            var localPoints = new Vector3[transforms.Count];
-            Vector3 centroid = Vector3.zero;
-            for (int i = 0; i < transforms.Count; i++)
-            {
-                localPoints[i] = referenceFrame.InverseTransformPoint(transforms[i].position);
-                centroid += localPoints[i];
-            }
-            centroid /= transforms.Count;
-
-            float maxDistSq = 0f;
-            for (int i = 0; i < transforms.Count; i++)
-            {
-                float dSq = (localPoints[i] - centroid).sqrMagnitude;
-                if (dSq > maxDistSq) maxDistSq = dSq;
-            }
-
-            if (maxDistSq < 2.5e-5f)
-            {
-                Vector3 childCentroid = Vector3.zero;
-                int childValid = 0;
-                var childPoints = new Vector3[transforms.Count];
-                for (int i = 0; i < transforms.Count; i++)
-                {
-                    Transform ch = transforms[i];
-                    if (ch != null && ch.childCount > 0 && ch.GetChild(0) != null)
-                    {
-                        childPoints[i] = referenceFrame.InverseTransformPoint(ch.GetChild(0).position);
-                        childCentroid += childPoints[i];
-                        childValid++;
-                    }
-                    else
-                    {
-                        childPoints[i] = localPoints[i];
-                        childCentroid += localPoints[i];
-                    }
-                }
-                if (childValid >= 2)
-                {
-                    localPoints = childPoints;
-                    centroid = childCentroid / transforms.Count;
-                }
-            }
-
-            ComputeRadialProjectionBasis(transforms, referenceFrame, out Vector3 basisU, out Vector3 basisV);
-
-            float totalDist = 0f;
-            for (int i = 0; i < transforms.Count; i++)
-            {
-                Vector3 d = localPoints[i] - centroid;
-                float u = Vector3.Dot(d, basisU);
-                float v = Vector3.Dot(d, basisV);
-                totalDist += Mathf.Sqrt(u * u + v * v);
-            }
-
-            return (totalDist / transforms.Count) > 0.01f;
-        }
 
         private static bool IsDirectSkirtBoneName(string name)
         {
             return !string.IsNullOrEmpty(name) &&
                    (name.StartsWith("cf_d_sk_", StringComparison.OrdinalIgnoreCase) ||
-                    name.StartsWith("cf_j_sk_", StringComparison.OrdinalIgnoreCase));
+                    name.StartsWith("cf_j_sk_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cm_d_sk_", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("cm_j_sk_", StringComparison.OrdinalIgnoreCase));
         }
 
         private static bool HasSkirtBoneName(Transform t)
@@ -1116,10 +781,22 @@ namespace SPCRSkirt.Core
             if (chaControl.objBodyBone != null)
             {
                 var waist = FindChildRecursive(chaControl.objBodyBone.transform, "cf_j_waist01");
+                if (waist == null) waist = FindChildRecursive(chaControl.objBodyBone.transform, "cm_j_waist01");
                 if (waist != null) return waist;
                 return chaControl.objBodyBone.transform;
             }
             return chaControl.transform;
+        }
+
+        private static Transform ResolveHeadBone(ChaControl chaControl)
+        {
+            if (chaControl.objBodyBone != null)
+            {
+                var head = FindChildRecursive(chaControl.objBodyBone.transform, "cf_j_head");
+                if (head == null) head = FindChildRecursive(chaControl.objBodyBone.transform, "cm_j_head");
+                return head;
+            }
+            return null;
         }
 
         private static Transform FindChildRecursive(Transform parent, string name)

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SPCRSkirt.Config;
 using UnityEngine;
 
 namespace SPCRSkirt.Core
@@ -9,6 +10,28 @@ namespace SPCRSkirt.Core
         public string SlotKey;
         public string DisplayName;
         public GameObject SlotRoot;
+
+        // ---- 2 系統分離モデル（系統 B のみ有意） ----
+        public SkirtSlotKind Kind = SkirtSlotKind.SharedBodySkirt;
+        public SkirtAttachRegion AttachRegion = SkirtAttachRegion.Unknown;
+        public SkirtChainTopology Topology = SkirtChainTopology.Unknown;
+        public int OwnerSlotIndex = -1;
+        public int ChainCount;
+        public bool HasSpread = true;
+        public bool DbEnabled = true;
+        public bool DefaultExclude;
+        public string DiagnosticReason = string.Empty;
+        public readonly List<DynamicBone> SourceDynamicBones = new List<DynamicBone>();
+        public readonly List<Transform> ChainRoots = new List<Transform>();
+
+        public bool IsIndependent { get { return Kind != SkirtSlotKind.SharedBodySkirt; } }
+
+        /// <summary>ユーザー設定未指定時の初期モード（系統 A は常に Shared）。</summary>
+        public SkirtSlotMode DefaultMode
+        {
+            get { return IsIndependent && DefaultExclude ? SkirtSlotMode.Exclude : SkirtSlotMode.Shared; }
+        }
+
         public readonly List<SkinnedMeshRenderer> SkirtRenderers = new List<SkinnedMeshRenderer>();
         public readonly HashSet<Transform> ReferencedSkirtBones = new HashSet<Transform>();
         public string WeightProfileSummary = string.Empty;

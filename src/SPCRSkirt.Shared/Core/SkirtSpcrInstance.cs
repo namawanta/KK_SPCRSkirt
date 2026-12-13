@@ -22,11 +22,23 @@ namespace SPCRSkirt.Core
             public bool OriginalEnabled;
         }
 
+        /// <summary>1 つの DynamicBone が担当するサブツリーにだけ適用する m_Exclusions / m_notRolls。</summary>
+        private sealed class DbBoneFilter
+        {
+            public readonly HashSet<Transform> Exclusions = new HashSet<Transform>();
+            public readonly HashSet<Transform> NotRolls = new HashSet<Transform>();
+        }
+
         public string GroupId { get; private set; }
         public string SlotKey { get; private set; }
         public IList<string> SlotKeys => _slotKeys;
         public int EffectiveMaxDepth { get; private set; }
-        public bool IsDetached { get; private set; }
+        /// <summary>ボーンクローン（DetachedSlotHandle）を持つインスタンスか。FK 一時復元・Teardown 張り戻し判定用。</summary>
+        public bool HasDetachedBones => _detachedHandle != null;
+        /// <summary>このスロット専用の個別物理（内部 Detach）を使うか。Timeline / GCT 共通物理 setter のスキップ判定用。</summary>
+        public bool UsesCustomSlotPhysics { get; private set; }
+        public SkirtSlotKind Kind { get; private set; }
+        public SkirtAttachRegion AttachRegion { get; private set; }
         public bool AutoIsLoop { get; private set; }
         public bool IsStandardSkirt { get; private set; }
         public string RadialSortSummary { get; private set; } = string.Empty;
@@ -86,14 +98,19 @@ namespace SPCRSkirt.Core
                 _slotKeys.Add(SlotKey);
             EffectiveMaxDepth = group.ExplicitMaxDepth;
             _detachedHandle = group.DetachedHandle;
-            IsDetached = _detachedHandle != null;
             AutoIsLoop = group.AutoIsLoop;
             IsStandardSkirt = group.IsStandardSkirt;
+            Kind = group.Kind;
+            AttachRegion = group.AttachRegion;
             RadialSortSummary = group.RadialSortSummary ?? string.Empty;
             _effectiveConfig = ResolveEffectiveConfig(config, SlotKey);
 
-            // Collect exclusions & notRolls across source DynamicBones
-            var exclusions = new HashSet<Transform>();
+            var slotOverride = string.IsNullOrEmpty(SlotKey) ? null : config.FindSlotOverride(SlotKey);
+            UsesCustomSlotPhysics = slotOverride != null && slotOverride.Mode == SkirtSlotMode.Detach;
+
+            // Collect exclusions & notRolls per source DynamicBone (never union them across the whole group).
+            var unionFilter = new DbBoneFilter();
+            var filterByDb = new Dictionary<DynamicBone, DbBoneFilter>();
             foreach (var db in group.SourceDynamicBones)
             {
                 if (db == null) continue;
@@ -104,25 +121,31 @@ namespace SPCRSkirt.Core
                 });
                 db.enabled = false;
 
+                var filter = new DbBoneFilter();
                 if (db.m_Exclusions != null)
                 {
                     foreach (var ex in db.m_Exclusions)
                     {
-                        if (ex != null) exclusions.Add(ex);
+                        if (ex == null) continue;
+                        filter.Exclusions.Add(ex);
+                        unionFilter.Exclusions.Add(ex);
                     }
                 }
                 if (db.m_notRolls != null)
                 {
                     foreach (var nr in db.m_notRolls)
                     {
-                        if (nr != null) exclusions.Add(nr);
+                        if (nr == null) continue;
+                        filter.NotRolls.Add(nr);
+                        unionFilter.NotRolls.Add(nr);
                     }
                 }
+                filterByDb[db] = filter;
             }
 
             // Restore initial/bind local poses before sorting & capturing SPCR rest lengths so
             // rebuilding mid-animation never bakes swayed bone transforms into rest constraints.
-            RestoreInitialBonePoses(group, exclusions);
+            RestoreInitialBonePoses(group, unionFilter.Exclusions);
             if (group.RootChainTransforms.Count >= 2 && group.RootBone != null)
             {
                 SkirtDetector.SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool refreshedAutoLoop, out string refreshedSummary);
@@ -155,6 +178,9 @@ namespace SPCRSkirt.Core
                 var rootTr = group.RootChainTransforms[i];
                 if (rootTr == null) continue;
 
+                // Apply only the exclusions / notRolls owned by the DynamicBone that drives this chain.
+                var filter = ResolveChainFilter(rootTr, group.SourceDynamicBones, filterByDb, unionFilter);
+
                 int maxAllowedDepth = int.MaxValue;
                 if (EffectiveMaxDepth >= 2)
                 {
@@ -162,18 +188,14 @@ namespace SPCRSkirt.Core
                 }
                 else if (hasMeshWeightInfo && weightedBones != null)
                 {
-                    int deepest = FindDeepestWeightedDepth(rootTr, 0, exclusions, new HashSet<Transform>(), weightedBones);
+                    int deepest = FindDeepestWeightedDepth(rootTr, 0, filter.Exclusions, new HashSet<Transform>(), weightedBones);
                     if (deepest >= 0)
                     {
                         maxAllowedDepth = Mathf.Max(1, deepest + 1);
                     }
                 }
 
-                var rootPt = BuildPointTreeRecursive(rootTr, 0, maxAllowedDepth, exclusions, visitedBones, _effectiveConfig.PointRadius, ref trimmedCount);
-                if (rootPt != null)
-                {
-                    rootPoints.Add(rootPt);
-                }
+                BuildPointTreeRecursive(rootTr, 0, maxAllowedDepth, filter, visitedBones, _effectiveConfig.PointRadius, null, rootPoints, ref trimmedCount);
             }
             TrimmedBoneCount = trimmedCount;
 
@@ -183,7 +205,12 @@ namespace SPCRSkirt.Core
                 return false;
             }
 
-            var colliderProxies = _colliderBridge.Initialize(chaControl, group.Colliders, _effectiveConfig);
+            // Upper-body / head attached independent groups: head, neck and upper-chest colliders do not exist in
+            // BodyMesh mode, so prefer the original DynamicBoneColliders and stop Settle from unburying on thighs.
+            bool isUpperAttach = Kind != SkirtSlotKind.SharedBodySkirt &&
+                                 (AttachRegion == SkirtAttachRegion.Head || AttachRegion == SkirtAttachRegion.UpperBody);
+
+            var colliderProxies = _colliderBridge.Initialize(chaControl, group.Colliders, _effectiveConfig, isUpperAttach);
 
             _controllerGo = new GameObject("SPCR_SkirtCtrl_" + GroupId);
             _controllerGo.SetActive(false);
@@ -195,6 +222,8 @@ namespace SPCRSkirt.Core
             Controller._RootTransform = group.RootBone != null ? group.RootBone : chaControl.transform;
             Controller._RootPointTbl = rootPoints.ToArray();
             Controller._ColliderTbl = colliderProxies;
+            Controller._PassThroughBones = unionFilter.NotRolls.Count > 0 ? unionFilter.NotRolls : null;
+            Controller._DisableSettleUnbury = isUpperAttach;
 
             bool resolvedLoop = _effectiveConfig.ResolveIsLoop(group.AutoIsLoop);
             _effectiveConfig.ApplyTo(Controller, resolvedLoop);
@@ -292,10 +321,16 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// 系統 A Detach (3) &gt; 系統 A Shared (2) &gt; 系統 B Custom / Shared (1)。
+        /// 同一 SMR を系統 A と系統 B が取り合わない安全優先度。
+        /// </summary>
         private static int GetDeformerPriority(DetectedSkirtGroup group)
         {
-            if (group.DetachedHandle != null) return 3;
-            if (group.IsStandardSkirt) return 2;
+            if (group.Kind == SkirtSlotKind.SharedBodySkirt)
+            {
+                return group.DetachedHandle != null ? 3 : 2;
+            }
             return 1;
         }
 
@@ -304,7 +339,8 @@ namespace SPCRSkirt.Core
             if (group == null || group.DetachedHandle != null) return;
 
             // 1. Prefer source DynamicBone's captured initial local transforms (exact prefab/attach pose).
-            // Only fall back to mesh bindposes if any source DynamicBone has not initialized m_Particles yet.
+            // Only fall back to mesh bindposes if no source DynamicBone holds initialized particles.
+            // DBs loaded with enabled=false have no particles yet and must not force the bindpose fallback.
             int validDbCount = 0;
             int restoredDbCount = 0;
             if (DynamicBoneInitTransformsMethod != null && group.SourceDynamicBones != null)
@@ -313,15 +349,14 @@ namespace SPCRSkirt.Core
                 {
                     var db = group.SourceDynamicBones[i];
                     if (db == null) continue;
-                    validDbCount++;
                     try
                     {
                         var particles = DynamicBoneParticlesField?.GetValue(db) as System.Collections.ICollection;
-                        if (particles != null && particles.Count > 0)
-                        {
-                            DynamicBoneInitTransformsMethod.Invoke(db, null);
-                            restoredDbCount++;
-                        }
+                        if (particles == null || particles.Count == 0) continue;
+
+                        validDbCount++;
+                        DynamicBoneInitTransformsMethod.Invoke(db, null);
+                        restoredDbCount++;
                     }
                     catch
                     {
@@ -638,24 +673,62 @@ namespace SPCRSkirt.Core
             return deepest;
         }
 
-        private SPCRJointDynamicsPoint BuildPointTreeRecursive(
+        /// <summary>
+        /// このチェーン根を駆動する DynamicBone のフィルタを返す。該当する DB が無ければグループ和集合へフォールバックする
+        /// （DetachedSlotHandle のクローンボーンは元 DB の Transform と一致しないため）。
+        /// </summary>
+        private static DbBoneFilter ResolveChainFilter(
+            Transform chainRoot,
+            List<DynamicBone> sourceDbs,
+            Dictionary<DynamicBone, DbBoneFilter> filterByDb,
+            DbBoneFilter fallback)
+        {
+            if (chainRoot == null || sourceDbs == null) return fallback;
+            for (int i = 0; i < sourceDbs.Count; i++)
+            {
+                var db = sourceDbs[i];
+                if (db == null || db.m_Root == null) continue;
+                if (chainRoot != db.m_Root && !chainRoot.IsChildOf(db.m_Root)) continue;
+                DbBoneFilter filter;
+                if (filterByDb.TryGetValue(db, out filter)) return filter;
+            }
+            return fallback;
+        }
+
+        /// <summary>
+        /// m_Exclusions はサブツリーごと打ち切り、m_notRolls はそのボーン自体にポイントを作らず子孫を
+        /// 直近の親ポイントへ再ペアレントする（vanilla DynamicBone 互換）。
+        /// </summary>
+        private void BuildPointTreeRecursive(
             Transform bone,
             int depth,
             int maxAllowedDepth,
-            HashSet<Transform> exclusions,
+            DbBoneFilter filter,
             HashSet<Transform> visited,
             float pointRadius,
+            SPCRJointDynamicsPoint parentPoint,
+            List<SPCRJointDynamicsPoint> rootPoints,
             ref int trimmedCount)
         {
-            if (bone == null || exclusions.Contains(bone) || !visited.Add(bone))
+            if (bone == null || filter.Exclusions.Contains(bone) || !visited.Add(bone))
             {
-                return null;
+                return;
             }
 
             if (depth > maxAllowedDepth)
             {
-                trimmedCount += CountSubtree(bone, exclusions);
-                return null;
+                trimmedCount += CountSubtree(bone, filter.Exclusions);
+                return;
+            }
+
+            if (filter.NotRolls.Contains(bone))
+            {
+                // Pass-through: no point on this bone; descendants re-parent to parentPoint.
+                for (int i = 0; i < bone.childCount; i++)
+                {
+                    BuildPointTreeRecursive(bone.GetChild(i), depth + 1, maxAllowedDepth, filter, visited, pointRadius, parentPoint, rootPoints, ref trimmedCount);
+                }
+                return;
             }
 
             var pt = bone.GetComponent<SPCRJointDynamicsPoint>();
@@ -665,16 +738,15 @@ namespace SPCRSkirt.Core
                 _addedPoints.Add(pt);
             }
 
-            pt._IsFixed = (depth == 0);
+            if (parentPoint == null) rootPoints.Add(pt);
+            pt._IsFixed = parentPoint == null;
             pt._PointRadius = Mathf.Max(0f, pointRadius);
             pt._ForceChildPoint = null;
 
             for (int i = 0; i < bone.childCount; i++)
             {
-                BuildPointTreeRecursive(bone.GetChild(i), depth + 1, maxAllowedDepth, exclusions, visited, pointRadius, ref trimmedCount);
+                BuildPointTreeRecursive(bone.GetChild(i), depth + 1, maxAllowedDepth, filter, visited, pointRadius, pt, rootPoints, ref trimmedCount);
             }
-
-            return pt;
         }
 
         private static int CountSubtree(Transform bone, HashSet<Transform> exclusions)
@@ -909,6 +981,17 @@ namespace SPCRSkirt.Core
             Controller.RequestRefreshConstraintLengths();
         }
 
+        /// <summary>SPCR 自身が休止させている DynamicBone を収集する（検出時に「元から無効」と誤認しないため）。</summary>
+        public void CollectManagedDynamicBones(HashSet<DynamicBone> target)
+        {
+            if (target == null) return;
+            for (int i = 0; i < _savedDynamicBones.Count; i++)
+            {
+                var db = _savedDynamicBones[i].Component;
+                if (db != null) target.Add(db);
+            }
+        }
+
         public void CollectWatchedParentBones(List<Transform> target, HashSet<Transform> seen)
         {
             if (_tornDown || Controller == null || target == null || seen == null) return;
@@ -980,6 +1063,8 @@ namespace SPCRSkirt.Core
         public void ApplyConfigInPlace(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null || config == null) return;
+            var slotOverride = string.IsNullOrEmpty(SlotKey) ? null : config.FindSlotOverride(SlotKey);
+            UsesCustomSlotPhysics = slotOverride != null && slotOverride.Mode == SkirtSlotMode.Detach;
             _effectiveConfig = ResolveEffectiveConfig(config, SlotKey);
             var cfg = _effectiveConfig;
             bool resolvedLoop = cfg.ResolveIsLoop(AutoIsLoop);

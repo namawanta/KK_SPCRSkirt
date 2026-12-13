@@ -202,6 +202,14 @@ namespace SPCR
         public SPCRJointDynamicsSurfaceFace[] SurfaceFacePoints { get => _surfaceFacePoints; set => _surfaceFacePoints = value; }
 
         public bool _IsLoopRootPoints = false;
+
+        /// <summary>m_notRolls 由来のポイント無しパススルーボーン（null 可）。子孫ポイントは直近の親ポイントへ再ペアレントされる。</summary>
+        [System.NonSerialized]
+        public HashSet<Transform> _PassThroughBones;
+
+        /// <summary>true の場合 Settle の太もも持ち上げ（unbury）パスを無効化する（頭・上半身アタッチの MOD 用）。</summary>
+        [System.NonSerialized]
+        public bool _DisableSettleUnbury;
         public bool _IsComputeStructuralVertical = true;
         public bool _IsComputeStructuralHorizontal = true;
         public bool _IsComputeShear = false;
@@ -566,6 +574,7 @@ namespace SPCR
             if (!_Job.IsInitialized || _RootTransform == null) return;
 
             _Job.SetGrabPins(_grabPins);
+            _Job.DisableUnbury = _DisableSettleUnbury;
             _Job.Settle(
                 _RootTransform,
                 overrideSteps > 0 ? overrideSteps : _SettleSteps,
@@ -575,7 +584,7 @@ namespace SPCR
                 _IsEnableSurfaceCollision,
                 _CollisionScale,
                 _Relaxation,
-                _RingAntiTwist);
+                _IsLoopRootPoints ? _RingAntiTwist : 0.0f);
 
             _RestDeltaTime = 0.0f;
             _RequireWarp = false;
@@ -786,7 +795,7 @@ namespace SPCR
                 _FakeWavePower * _FakeWavePowerScale,
                 _CollisionScale,
                 _Relaxation,
-                _RingAntiTwist);
+                _IsLoopRootPoints ? _RingAntiTwist : 0.0f);
 
             if (_RequireWarp)
             {
@@ -1051,22 +1060,41 @@ namespace SPCR
         {
             Point._RefChildPoint = null;
 
-            for (int i = 0; i < Point.transform.childCount; ++i)
+            var children = new List<SPCRJointDynamicsPoint>(4);
+            CollectChildPoints(Point.transform, children);
+            for (int i = 0; i < children.Count; ++i)
             {
-                var child = Point.transform.GetChild(i);
-                var child_point = GetSPCRJointDynamicsPoint(child);
-                if (child_point != null)
+                var child_point = children[i];
+                Point._RefChildPoint = Point._ForceChildPoint != null ? Point._ForceChildPoint : child_point;
+                var LocalPosition = Point.transform.InverseTransformPoint(Point._RefChildPoint.transform.position);
+                Point._BoneAxis = LocalPosition.normalized;
+
+                ConstraintList.Add(new SPCRJointDynamicsConstraint(
+                    ConstraintType.Structural_Vertical,
+                    Point,
+                    child_point));
+
+                CreateConstraintStructuralVertical(child_point, ref ConstraintList);
+            }
+        }
+
+        /// <summary>
+        /// Transform 階層上の直下の子ポイントを収集する。_PassThroughBones（m_notRolls 由来）に含まれるポイント無しボーンは
+        /// スキップして、その子孫のポイントを直近の親ポイントの子として扱う（vanilla DynamicBone 互換の再ペアレント）。
+        /// </summary>
+        void CollectChildPoints(Transform node, List<SPCRJointDynamicsPoint> output)
+        {
+            for (int i = 0; i < node.childCount; ++i)
+            {
+                var child = node.GetChild(i);
+                var pt = GetSPCRJointDynamicsPoint(child);
+                if (pt != null)
                 {
-                    Point._RefChildPoint = Point._ForceChildPoint != null ? Point._ForceChildPoint : child_point;
-                    var LocalPosition = Point.transform.InverseTransformPoint(Point._RefChildPoint.transform.position);
-                    Point._BoneAxis = LocalPosition.normalized;
-
-                    ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                        ConstraintType.Structural_Vertical,
-                        Point,
-                        child_point));
-
-                    CreateConstraintStructuralVertical(child_point, ref ConstraintList);
+                    output.Add(pt);
+                }
+                else if (_PassThroughBones != null && _PassThroughBones.Contains(child))
+                {
+                    CollectChildPoints(child, output);
                 }
             }
         }
@@ -1078,13 +1106,11 @@ namespace SPCR
             Point._Depth = (float)Depth;
             Point._IsFixed = Point._Depth == 0;
 
-            for (int i = 0; i < Point.transform.childCount; ++i)
+            var children = new List<SPCRJointDynamicsPoint>(4);
+            CollectChildPoints(Point.transform, children);
+            for (int i = 0; i < children.Count; ++i)
             {
-                var ChildPoint = GetSPCRJointDynamicsPoint(Point.transform.GetChild(i));
-                if (ChildPoint != null)
-                {
-                    ComputePointParameter(ChildPoint, Depth + 1);
-                }
+                ComputePointParameter(children[i], Depth + 1);
             }
         }
 
@@ -1095,9 +1121,11 @@ namespace SPCR
 
             list.Add(pt);
 
-            for (int i = 0; i < target.transform.childCount; ++i)
+            var children = new List<SPCRJointDynamicsPoint>(4);
+            CollectChildPoints(target.transform, children);
+            for (int i = 0; i < children.Count; ++i)
             {
-                SearchPoints(ref list, target.transform.GetChild(i).gameObject);
+                SearchPoints(ref list, children[i].gameObject);
             }
         }
 
@@ -1121,9 +1149,11 @@ namespace SPCR
                 pt.DisableMark = false;
             }
 
-            for (int i = 0; i < target.transform.childCount; ++i)
+            var children = new List<SPCRJointDynamicsPoint>(4);
+            CollectChildPoints(target.transform, children);
+            for (int i = 0; i < children.Count; ++i)
             {
-                SetMarking(target.transform.GetChild(i).gameObject, pt, false, pt.DisableMark);
+                SetMarking(children[i].gameObject, pt, false, pt.DisableMark);
             }
         }
 
@@ -1606,14 +1636,9 @@ namespace SPCR
         {
             if (Parent != null)
             {
-                for (int i = 0; i < Parent.transform.childCount; ++i)
-                {
-                    var child = GetSPCRJointDynamicsPoint(Parent.transform.GetChild(i));
-                    if (child != null)
-                    {
-                        return child;
-                    }
-                }
+                var children = new List<SPCRJointDynamicsPoint>(4);
+                CollectChildPoints(Parent.transform, children);
+                if (children.Count > 0) return children[0];
             }
             return null;
         }
@@ -1719,27 +1744,23 @@ namespace SPCR
             SPCRJointDynamicsPoint Point,
             ref List<SPCRJointDynamicsConstraint> ConstraintList)
         {
-            if (Point.transform.childCount != 1) return;
-            var childA = Point.transform.GetChild(0);
+            // Go through CollectChildPoints so m_notRolls pass-through bones do not break the vertical bending chain.
+            var childrenA = new List<SPCRJointDynamicsPoint>(4);
+            CollectChildPoints(Point.transform, childrenA);
+            if (childrenA.Count != 1) return;
+            var childPointA = childrenA[0];
 
-            if (childA.childCount != 1) return;
-            var childB = childA.transform.GetChild(0);
+            var childrenB = new List<SPCRJointDynamicsPoint>(4);
+            CollectChildPoints(childPointA.transform, childrenB);
+            if (childrenB.Count != 1) return;
+            var childPointB = childrenB[0];
 
-            var childPointA = GetSPCRJointDynamicsPoint(childA);
-            var childPointB = GetSPCRJointDynamicsPoint(childB);
+            ConstraintList.Add(new SPCRJointDynamicsConstraint(
+                ConstraintType.Bending_Vertical,
+                Point,
+                childPointB));
 
-            if (childPointB != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Bending_Vertical,
-                    Point,
-                    childPointB));
-            }
-
-            if (childPointA != null)
-            {
-                CreationConstraintBendingVertical(childPointA, ref ConstraintList);
-            }
+            CreationConstraintBendingVertical(childPointA, ref ConstraintList);
         }
 
         void CreationConstraintBendingHorizontal(

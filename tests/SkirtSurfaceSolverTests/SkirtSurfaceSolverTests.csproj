@@ -24,6 +24,8 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformParallel.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\GctValueGate.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtSlotTopology.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtChainSorter.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineKey.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\CurveDto.cs" />

@@ -10,41 +10,69 @@
 
 ### 1.1 スキャン範囲と髪ボーン除外
 1. **トップス・ボトムス**: `ChaControl.objClothes[0]`（トップス：`Include Top Clothes` ON 時）および `objClothes[1]`（ボトムス：`Include Bot Clothes` ON 時）配下の `DynamicBone` を収集します。
-2. **アクセサリ／拡張衣装**: `Include Accessory Skirts` が ON の場合、`ChaControl` 全体から `MoreAccessories` / `ClothesToAccessories` 等を含む外部 `DynamicBone` も収集します。
+2. **アクセサリ／拡張衣装**: `Include Accessory Skirts` が ON の場合、`ChaControl` 全体から `MoreAccessories` / `ClothesToAccessories` 等を含む外部 `DynamicBone` も収集します。`ChaControl.objAccessory` は 20 枠固定を仮定せず `.Length` で全枠を走査します。
 3. **髪ボーンの自動除外**: 頭・髪ルート配下の `DynamicBone` はスキャン対象から自動的に除外されます。
+4. **非アクティブ除外**: `!gameObject.activeInHierarchy`（非表示スロット／無効化階層）の `DynamicBone` は候補から完全に除外されます。
 
-### 1.2 標準スカート（バニラ `cf_j_sk_*`）の検出
-- `DynamicBone.m_Root`（または直下の子ボーン）に `cf_d_sk_` / `cf_j_sk_` / `cm_d_sk_` / `cm_j_sk_` を含むものを**標準スカート**として分類します。
+### 1.2 2 系統分離モデル（系統 A / 系統 B）
+検出されたスロットは、ボーンの所有形態によって 2 系統に分けて扱われます。
+
+| 系統 | 種別 | 判定 | UI モード表記 | ボーンクローン |
+|---|---|---|---|---|
+| **系統 A** | `SharedBodySkirt` | 体側共用 `cf_j_sk_*` / `cm_j_sk_*` を参照（`ClothesToAccessories` でアクセ枠へ移した通常スカートも含む） | `Shared` / **`Detach`** / `Exclude` | `Detach` 時、および系統 A 内に `Exclude` がある場合の `Shared` 隔離時に生成 |
+| **系統 B** | `IndependentCloth` / `IndependentAccessory` | 衣装／アクセサリ枠配下の独立ボーン群 | `Shared` / **`Custom`** / `Exclude` | **不要**（`Custom` はスロット専用のプリセット／個別物理のみ） |
+
+- 系統 A を最優先で確定し、アタッチ階層フィルタは系統 B にのみ適用します。
+- `hasAnyExcludedSlot`（標準スカートの強制クローン隔離判定）は **系統 A のみ** を参照するため、既定 `Exclude` のアクセが 1 つあるだけで標準スカートが隔離経路へ落ちることはありません。
+- 系統 A が参照する体側 `sk_*` ボーン上の `DynamicBone` はすべて `SourceDynamicBones` に収集して無効化し、バニラ DB との二重駆動を根絶します（男性 `cm_j_sk_*` / `ClothesToAccessories` 複数同時装着を含む）。
+
+### 1.3 標準スカート（バニラ `cf_j_sk_*` / `cm_j_sk_*`）の検出
+- `DynamicBone.m_Root`（または直下の子ボーン）に `cf_d_sk_` / `cf_j_sk_` / `cm_d_sk_` / `cm_j_sk_` を含むものを**標準スカート**として分類します（男性キャラの `cm_` 系にも完全対応）。
 - 同時に `SkirtSlotScanner` が各衣装・アクセサリの `SkinnedMeshRenderer` を検査し、**深さ 1 段目以降のスカートボーンに実際のメッシュウェイトが乗っているスロット**だけを「有効なスカートスロット」として登録します。
   - これにより、`cf_j_sk_*` へ `DynamicBone` を持っていても実際にはスカート頂点を持たない下着パーツ等は自動除外されます。
-- 複数の衣装パーツ（例：トップスとボトムス）が同じ体ボーン `cf_j_sk_*` を共有している場合、後述のスロットモード（`Shared` / `Detach` / `Exclude`）に従って統合または分離されます。
+- 複数の衣装パーツ（例：トップスとボトムス）が同じ体ボーン `cf_j_sk_*` を共有している場合、後述のスロットモードに従って統合または分離されます。
 
-### 1.3 MOD スカート（独自ボーン名）のヒューリスティック検出
-`Enable MOD Skirt Heuristic` が ON のとき、標準ボーン名を持たない MOD スカートを構造から自動検出します。
+### 1.4 系統 B（MOD スカート・独立アクセ）の構造判定と初期状態
+`SkirtDetector.BuildCatalog` が全候補を 1 パスで走査し、`SkirtSlotCatalog`（系統 A / 系統 B を別コレクションで保持）を生成します。誤検出防止はすべて**構造判定**で行い、ボーン名ブラックリストには依存しません。
 
-1. **除外キーワードフィルタ**: `Excluded Bone Keywords`（既定：`ribbon`, `tie`, `belt`, `hair` 等）に一致するボーン・パーツは除外されます。
-2. **親ボーン別バケット分離（`ModBucketKey(Owner, Parent)`）**:
-   - 同じ衣装オブジェクト内に複数の `DynamicBone` が存在する場合、「衣装オブジェクト＋チェーン親ボーン」の組でグルーピングします（単一子のダミーラッパー親がある場合は 1 段上へ透過）。
-   - たとえば同一 `ct_clothesTop` 配下に `dress → スカート_0_0..11`（12 本）と `cf_j_spine03 → rb`（胸リボン・1 本）が同居していても別グループに分離されます。
-3. **放射チェーン本数と広がり判定**:
-   - グループ内の放射チェーン本数が **`MOD Min Radial Chains`**（既定 `4`）以上あり、かつ空間的に放射状の広がりを持つグループだけを MOD スカートとして採用します（これにより 1〜2 本しかない胸リボンや帯はブラックリスト不要で自動除外されます）。
+1. **アタッチ領域分類（`RefObjKey` Transform 集合）**: 文字列プレフィックス照合ではなく、`ChaControl.GetReferenceInfo` で取得した実 `Transform` 集合と `ChaAccessoryDefine.CheckPartsOfHead` を用いて `Head` / `UpperBody` / `WaistLowerBody` を判定します（`ClothesToAccessories` の `CTA_` リネームにも耐性）。
+2. **スケール正規化 3D 腰近傍判定**: `InverseTransformPoint`（ABMX `lossyScale` の歪み）を使わず、ワールド空間＋体幹基準長 $L = \|\mathbf{p}_{\text{head}} - \mathbf{p}_{\text{waist01}}\|$ で正規化します。前屈姿勢・逆立ち・ABMX 拡縮・キャラ全体拡縮でも判定が破綻しません。ウィンドウは非対称（下方 `-0.90L` 〜 上方 `+0.60L`、水平半径 `0.70L`、3D 距離 `0.95L`）で、頭部に近い候補は既定 `Exclude` です。
+3. **トポロジ判別と自動ループ**: 純 2D の `SkirtChainSorter` が 2×2 共分散の固有値から扁平比を算出し、`OpenSheet`（直線・浅い弧・開いたシート）と `Ring`（円周・筒状）を判別します。`Ring` でも最大角度ギャップが `1.6 × 360° / 本数` を超える（260° 弧・60° スリット等）場合は閉じません。非ループ時は `RingAntiTwist` も無効化されます。
+4. **`m_Exclusions` / `m_notRolls` の尊重**: 検出時に各 `DynamicBone` の `m_Exclusions` を適用してからチェーン数・広がり・トポロジを算出します。`m_notRolls` は「そのボーン自体にはポイントを作らず、子孫を直近の親ポイントへ再ペアレントする」vanilla 互換挙動です（サブツリー丸捨てではありません）。
+5. **一意 `SlotKey`**: `Mod:Cloth:<slotIndex>:<relativePath>` / `Mod:Acc:<slotIndex>:<relativePath>`。表示名は末尾ノード名＋チェーン数（例：`Top / dress (12ch)`、`Acc #36 / n_j_ribon_00 (4ch)`）。
 
-### 1.4 軸非依存の周回ソートと自動ループ判定
+**初期状態（`DefaultMode`）判定テーブル** — ユーザーが `SlotOverrides` に明示設定していれば常にユーザー優先。
+
+| # | 条件 | `DefaultMode` | `DiagnosticReason` |
+|---|---|---|---|
+| 1 | `Enable Mod Skirt Heuristic` が OFF | `Exclude` | `ModHeuristicDisabled` |
+| 2 | 元から `db.enabled == false`（自管理休止を除く） | `Exclude` | `DisabledDB(noShake/DBDE)` |
+| 3 | `AttachRegion` が `Head` / `UpperBody` | **`Exclude`** | `Attach(Head)` / `Attach(UpperBody)` |
+| 4 | チェーン数 `< MOD Min Radial Chains` | `Exclude` | `BelowMinChains(n<min)` |
+| 5 | 系統 B-1（衣装）かつ広がりあり | **`Shared`** | `ClothModDefault` |
+| 6 | 系統 B-2（アクセ）で腰近傍 3D 幾何判定に失敗 | **`Exclude`** | `FarFromWaist(...)` |
+| 7 | 系統 B-2 かつ広がりあり | **`Shared`** | `WaistAccessorySkirt` |
+
+### 1.5 軸非依存の周回ソートと自動ループ判定
 - 各チェーンの根元→子ボーン方向の平均軸から投影平面を自動算出するため、親ボーンが Y-up でない MOD 衣装（Z-up や傾いた `dress` ボーン等）でも正しく円周順（`0°..360°`）に並べ替えます。
-- チェーン本数が 4 本以上かつ最大角度ギャップが `110°` 未満の場合、自動的に全周ループ（`AutoIsLoop = true`）と判定し、先頭と末尾のチェーンを横拘束で閉じます（`Loop Mode` で `Loop` / `Open` を手動強制することも可能）。
+- チェーン本数が 4 本以上かつ扁平比が `0.25` 以上で、最大角度ギャップが `1.6 × 360° / 本数` 未満かつ `110°` 未満の場合のみ、自動的に全周ループ（`AutoIsLoop = true`）と判定し、先頭と末尾のチェーンを横拘束で閉じます（`Loop Mode` で `Loop` / `Open` を手動強制することも可能）。
 
-### 1.5 初期姿勢の復元と未ウェイト末端ボーンの自動トリム
-- **初期姿勢復元**: 揺れ途中やアニメーション中に `Rebuild` しても静止長（Rest Length）が歪まないよう、バニラ `DynamicBone` を無効化した直後に `DynamicBone.InitTransforms()` で装着時の正確な初期ローカル姿勢へ戻します（未初期化時のみ `sharedMesh.bindposes` を安全ガード付きでフォールバック使用）。
+### 1.6 初期姿勢の復元と未ウェイト末端ボーンの自動トリム
+- **初期姿勢復元**: 揺れ途中やアニメーション中に `Rebuild` しても静止長（Rest Length）が歪まないよう、バニラ `DynamicBone` を無効化した直後に `DynamicBone.InitTransforms()` で装着時の正確な初期ローカル姿勢へ戻します（`m_Particles` を保持する DB が 1 つも無い場合のみ `sharedMesh.bindposes` を安全ガード付きでフォールバック使用）。
 - **未ウェイト末端トリム（`Auto Trim Unweighted Tail Bones`）**: 衣装メッシュのスキンウェイト（閾値 `>= 0.05`）が乗っていない余剰先端ボーン（ミニスカ下の透明ボーン等）を自動検出し、SPCR の拘束網からカットします。
 
-### 1.6 複数スカートのスロットモード（`Shared` / `Detach` / `Exclude`）
-中央ペイン上部の **`Skirt Slots`** カードでは、検出された各衣装・アクセサリスロットに対して以下の動作を選べます。
+### 1.7 複数スカートのスロットモード（`Shared` / `Detach`（系統 B は `Custom`）/ `Exclude`）
+左ペインの **`Skirt Slots`** カードでは、検出された各衣装・アクセサリスロットに対して以下の動作を選べます。
 
 | モード | 動作と使い分け |
 |---|---|
-| **`Shared`**（既定） | 同じ `cf_j_sk_*` ボーン群を共有するスロット同士を 1 つの SPCR インスタンスとしてまとめて計算します。通常の単一スカートや一体型ドレスに最適。 |
-| **`Detach`** | 対象スロット専用のクローンボーン階層を自動生成し、`SkinnedMeshRenderer.bones` を差し替えることで**完全に独立した物理インスタンス**として動かします。ペチコートとオーバースカートで硬さや `Max Depth` を変えたい場合に使用します。 |
-| **`Exclude`** | そのスロットを SPCR 対象から外し、バニラの `DynamicBone` を維持します。他の `Shared` スロットが存在する場合は、`Shared` 側を自動的に隔離クローンボーンへ退避させて `Exclude` 側へ一切影響が出ないようにします。 |
+| **`Shared`** | 同じ `cf_j_sk_*` ボーン群を共有するスロット同士を 1 つの SPCR インスタンスとしてまとめて計算します。通常の単一スカートや一体型ドレスに最適。 |
+| **`Detach`**（系統 A）/ **`Custom`**（系統 B） | 系統 A では対象スロット専用のクローンボーン階層を自動生成し、`SkinnedMeshRenderer.bones` を差し替えることで**完全に独立した物理インスタンス**として動かします。系統 B ではクローンせず、このスロット専用のプリセット／個別物理のみを適用します。 |
+| **`Exclude`** | そのスロットを SPCR 対象から外し、バニラの `DynamicBone` を維持します。系統 A 内に `Exclude` がある場合は、`Shared` 側を自動的に隔離クローンボーンへ退避させて `Exclude` 側へ一切影響が出ないようにします。 |
+
+- **`Custom` の遅延物理生成**: `Custom` に切り替えただけでは `CustomPhysics` は生成されず（`PresetName` 参照のみ）、ユーザーが実際にスライダー／トグル／プリセットを変更した瞬間だけスナップショットが生成・保存されます。大量オプトイン時の XML 肥大を防ぎます。
+- **上部アクセ（`Head` / `UpperBody`）の手動オプトイン時**: 頭・首・上胸コライダーが存在しない `BodyMesh` モードではなく `OriginalColliders` を優先使用し、Settle の太もも持ち上げ（unbury）パスも無効化して、前屈時に髪先端が太ももコライダーで跳ね上がる現象を防ぎます。
+- **2 層表示**: 既定 `Exclude` の系統 B グループは折りたたみセクション **`Other Accessory / Cloth Groups (N)`** に格納されます。折りたたんでいる間は各行を一切描画しないため、87 枠超のキャラでも UI フレームレートが落ちません。展開時は補助バッジ（`[Head]` / `[Upper]` / `[OpenSheet]` / `[Disabled]`）と共に表示され、1 クリックで `Shared` / `Custom` へオプトインできます。
 
 ---
 
@@ -107,7 +135,7 @@
   - 対象ボーンに対応する溶接グループをバインド空間基準で決定論的に特定し、平滑化の各パス後にアンカー変位を再固定することで、指先がキュッと尖り周囲 2〜3 リングがテント状に吊り上がります。
   - つまみ点から半径 `Grab Exclude Push Radius` 以内はパス 1（手コライダー押し込み）を自動除外し、掴んでいる指と布の押し返し喧嘩を防ぎます。
 - **決定論的アンカー（`Pick`）と衣装変更時の安全抑止**:
-  - **`Pick` ボタン**を押すと、現在位置から最寄りの裾ポイントを `(ChainIndex, DepthRatio)` として保存します。明示指定しておけば Timeline の途中シークや `VideoExport` 再録画でも 100% 同じ位置を掴みます。
+  - **`Pick` ボタン**を押すと、現在位置から最寄りの裾ポイントを `(ChainIndex, DepthRatio, TargetSlotKey)` として保存します。`ChainIndex >= 0` の解決では `TargetSlotKey` が一致するインスタンスを最優先するため、系統 B インスタンスを追加してもシーン再読込で別グループへ誤バインドしません。`Pick` 時のインスタンス選択は**系統 A（体側共用スカート）優先タイブレーク**です。
   - **衣装変更時**: コーデ変更・単品パーツ変更・アクセ変更・リロードのいずれが起きても、コーデ保存値を壊さずにランタイム抑止フラグ（`RearmRequired`）を立てて自動誤掴みを防ぎます。新衣装で `Pick` を押すか、`Weight = 0` / `Enabled = OFF` を経由すると再アームされます（Studio シーンロード直後の自動再適用は 30 フレームのセトリング保護により誤抑止されません）。
 
 ---
@@ -118,7 +146,7 @@
 1. Timeline 導入環境でのみ、対応項目の右端に **`[O]` ボタン** が表示されます。
 2. キーフレーム化したい項目の **`[O]`** を押すと、ボタンが水色にハイライトされ、Timeline の左ペイン（`SPCRSkirt`）に**その 1 項目だけ**が追加候補として現れます。
 3. Timeline 側でトラックを追加・キーフレーム登録します。一度追加したトラックは、別の項目の `[O]` を押した後やシーン保存・再読込後も独立して動作します。
-4. 補間コールバックは型別（`bool` / `int` / `float` / `Vector3`）のゼロ GC 専用セッターで直接反映されます（`phys.*` 系は `Shared` スロットのみへ適用され、`Detach` スロットの個別物理は上書きされません）。
+4. 補間コールバックは型別（`bool` / `int` / `float` / `Vector3`）のゼロ GC 専用セッターで直接反映されます（`phys.*` 系は `Shared` スロットのみへ適用され、個別物理スロット（`Detach` / `Custom`）は上書きされません）。
 
 ### 4.2 VNGE Clip（VNAnime2 / Clip2）連携（GCT 経由）
 VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本体を無改造のまま Clip2 でキーフレーム補間できます。

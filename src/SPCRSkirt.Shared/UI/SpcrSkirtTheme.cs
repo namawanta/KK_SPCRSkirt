@@ -59,6 +59,7 @@ namespace SPCRSkirt.UI
         public GUIStyle SectionTitleStyle { get; private set; }
         public GUIStyle LabelStyle { get; private set; }
         public GUIStyle BoldLabelStyle { get; private set; }
+        public GUIStyle BoldWrappedLabelStyle { get; private set; }
         public GUIStyle MutedLabelStyle { get; private set; }
         public GUIStyle SmallMutedStyle { get; private set; }
         public GUIStyle StatLabelStyle { get; private set; }
@@ -280,6 +281,12 @@ namespace SPCRSkirt.UI
             LabelStyle.normal.textColor = TextPrimary;
 
             BoldLabelStyle = new GUIStyle(LabelStyle) { fontStyle = FontStyle.Bold };
+            BoldWrappedLabelStyle = new GUIStyle(BoldLabelStyle)
+            {
+                wordWrap = true,
+                alignment = TextAnchor.UpperLeft,
+                clipping = TextClipping.Clip
+            };
             AppTitleStyle = new GUIStyle(LabelStyle) { fontSize = 14, fontStyle = FontStyle.Bold };
             VersionStyle = new GUIStyle(LabelStyle) { fontSize = 11 };
             VersionStyle.normal.textColor = TextMuted;
