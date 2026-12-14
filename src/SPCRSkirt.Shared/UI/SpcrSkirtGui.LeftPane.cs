@@ -1,0 +1,640 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using SPCRSkirt.Config;
+using SPCRSkirt.Core;
+using UnityEngine;
+
+namespace SPCRSkirt.UI
+{
+    public partial class SpcrSkirtGui
+    {
+        private void DrawLeftPane(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, string selectedSlotLabel)
+        {
+            var slots = target.DetectedSkirtSlots;
+            int unassignedCount = CountUnassignedSlots(cfg, slots);
+
+            GUILayout.BeginVertical(GUILayout.Width(LeftPaneWidth), GUILayout.ExpandHeight(true));
+
+            // Top 2-tab switch: Edit | Assign (N)
+            GUILayout.BeginHorizontal(_theme.TabContainerStyle);
+            if (GUILayout.Button("Edit", _leftTab == LeftTab.Edit ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
+            {
+                _leftTab = LeftTab.Edit;
+                _dropdown.Close();
+            }
+            if (GUILayout.Button($"Assign ({unassignedCount})", _leftTab == LeftTab.Assign ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
+            {
+                _leftTab = LeftTab.Assign;
+                _dropdown.Close();
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            if (_leftTab == LeftTab.Edit)
+            {
+                DrawLeftEditPanel(target, cfg, slots, selectedSlotLabel);
+            }
+            else
+            {
+                DrawLeftAssignPanel(target, cfg, slots);
+            }
+
+            GUILayout.Space(4f);
+
+            // Bottom fixed 2-column sub-window launchers: Colliders | Grab
+            GUILayout.BeginHorizontal();
+            var colBtnStyle = _showCollidersWindow ? _theme.LauncherActiveStyle : _theme.ButtonStyle;
+            if (GUILayout.Button("Colliders", colBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
+            {
+                ToggleCollidersWindow();
+            }
+            GUILayout.Space(4f);
+            var grabBtnStyle = _showGrabWindow ? _theme.LauncherActiveStyle : _theme.ButtonStyle;
+            if (GUILayout.Button("Grab", grabBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
+            {
+                ToggleGrabWindow();
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.EndVertical();
+        }
+
+        private void DrawLeftEditPanel(
+            SpcrSkirtCharaController target,
+            SPCRSkirtConfig cfg,
+            IList<SkirtSlotInfo> slots,
+            string selectedSlotLabel)
+        {
+            const float innerWidth = LeftPaneWidth - 20f;
+
+            GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
+
+            // 1. Header row: Slots + Editing badge
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Slots", _theme.SectionTitleStyle, GUILayout.ExpandWidth(false));
+            GUILayout.FlexibleSpace();
+            GUILayout.Label($"Editing: {selectedSlotLabel}", _theme.BadgeStyle, GUILayout.MaxWidth(210f));
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(3f);
+
+            // 2. Group selector row (GuiDropdown)
+            cfg.EnsureGroupsNormalized();
+            int currentGroupSlotCount = CountSlotsInGroup(cfg, slots, _selectedGroupId);
+            var currentGrp = cfg.FindGroup(_selectedGroupId);
+            string currentGroupDisplay = FormatGroupOptionLabel(currentGrp, _selectedGroupId, currentGroupSlotCount);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Group", _theme.BoldLabelStyle, GUILayout.Width(48f));
+            _dropdown.DrawButton(
+                "left_group_selector",
+                currentGroupDisplay,
+                () => BuildGroupSelectorOptions(cfg, slots),
+                selectedId =>
+                {
+                    if (!string.Equals(_selectedGroupId, selectedId, StringComparison.Ordinal))
+                    {
+                        _selectedGroupId = selectedId;
+                        _numericBuffers.Clear();
+                        InvalidateScratchPhysics();
+                        SelectFirstSlotInGroup(cfg, slots, _selectedGroupId);
+                    }
+                },
+                width: 0f,
+                buttonStyle: _theme.DropdownButtonStyle);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(3f);
+
+            // 3. Group-level Preset bar (directly below Group selector; works even on empty groups)
+            var presets = PresetManager.GetPresetNames();
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Preset", _theme.SmallMutedStyle, GUILayout.Width(48f));
+            if (presets.Count > 0)
+            {
+                if (_selectedPresetIndex < 0 || _selectedPresetIndex >= presets.Count) _selectedPresetIndex = 0;
+
+                if (GUILayout.Button("<", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
+                {
+                    _selectedPresetIndex = (_selectedPresetIndex - 1 + presets.Count) % presets.Count;
+                }
+                GUILayout.Label(presets[_selectedPresetIndex], _theme.PresetReadoutStyle, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                if (GUILayout.Button(">", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
+                {
+                    _selectedPresetIndex = (_selectedPresetIndex + 1) % presets.Count;
+                }
+                if (GUILayout.Button("Load", _theme.PrimaryButtonStyle, GUILayout.Width(48f), GUILayout.Height(22f)))
+                {
+                    string presetName = presets[_selectedPresetIndex];
+                    var loaded = PresetManager.LoadPreset(presetName);
+                    if (loaded != null)
+                    {
+                        var grp = cfg.GetOrCreateGroup(_selectedGroupId);
+                        grp.PresetName = presetName;
+                        grp.CustomPhysics = null;
+                        InvalidateScratchPhysics();
+                        target.ApplyParametersInPlace();
+                        SyncTextBuffers(target);
+                        _statusMessage = $"Loaded preset '{presetName}' into group [{_selectedGroupId}].";
+                    }
+                }
+            }
+            else
+            {
+                GUILayout.Label("(No presets)", _theme.SmallMutedStyle);
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+            _theme.DrawDivider();
+            GUILayout.Space(4f);
+
+            // 4. Search filter
+            DrawSearchFilterRow(ref _editSlotFilter, "Filter slots...");
+            GUILayout.Space(4f);
+
+            // 5. Assigned slots list (vertical scroll, alwaysShowVertical: true)
+            Event preEditEv = Event.current;
+            if (preEditEv.type != EventType.Layout)
+            {
+                _mouseInLeftScrollView = _leftEditScrollViewRect.width <= 0f || _leftEditScrollViewRect.Contains(preEditEv.mousePosition);
+            }
+            _leftEditScrollPos = GUILayout.BeginScrollView(
+                _leftEditScrollPos,
+                false,
+                true,
+                GUIStyle.none,
+                GUI.skin.verticalScrollbar,
+                GUIStyle.none,
+                GUILayout.ExpandHeight(true));
+
+            GUILayout.BeginVertical(GUILayout.Width(innerWidth - 14f));
+
+            int inGroupTotal = 0;
+            int matchedCount = 0;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                var slot = slots[i];
+                string gid = cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
+                if (!string.Equals(gid, _selectedGroupId, StringComparison.Ordinal)) continue;
+                inGroupTotal++;
+                if (!MatchesSlotFilter(slot, _editSlotFilter)) continue;
+                matchedCount++;
+                DrawAssignedSlotCard(target, cfg, slot, gid);
+            }
+
+            if (inGroupTotal == 0)
+            {
+                GUILayout.Label("No slots assigned to this group.", _theme.MutedLabelStyle);
+                GUILayout.Label("You can still edit physics/colliders for this group, or assign slots from the Assign tab.", _theme.SmallMutedStyle);
+            }
+            else if (matchedCount == 0)
+            {
+                GUILayout.Label("No matching slots in this group.", _theme.MutedLabelStyle);
+            }
+
+            GUILayout.EndVertical();
+            GUILayout.EndScrollView();
+            Rect editScrollViewRect = GUILayoutUtility.GetLastRect();
+            if (Event.current.type == EventType.Repaint)
+            {
+                _leftEditScrollViewRect = editScrollViewRect;
+            }
+
+            GUILayout.EndVertical();
+        }
+
+        private void DrawLeftAssignPanel(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
+        {
+            const float innerWidth = LeftPaneWidth - 20f;
+
+            GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
+
+            // 1. Header row
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Unassigned Slots", _theme.SectionTitleStyle, GUILayout.ExpandWidth(true));
+            GUILayout.Label("OFF -> Assign group", _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            // 2. Search filter
+            DrawSearchFilterRow(ref _assignSlotFilter, "Filter unassigned...");
+            GUILayout.Space(4f);
+
+            int otherCount = 0;
+            int singleChainCount = 0;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                var slot = slots[i];
+                if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
+                if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
+                if (IsSingleChainSlot(slot)) singleChainCount++;
+                else otherCount++;
+            }
+
+            // 3. Two-tier collapsible list
+            Event preAssignEv = Event.current;
+            if (preAssignEv.type != EventType.Layout)
+            {
+                _mouseInLeftScrollView = _leftAssignScrollViewRect.width <= 0f || _leftAssignScrollViewRect.Contains(preAssignEv.mousePosition);
+            }
+            _leftAssignScrollPos = GUILayout.BeginScrollView(
+                _leftAssignScrollPos,
+                false,
+                true,
+                GUIStyle.none,
+                GUI.skin.verticalScrollbar,
+                GUIStyle.none,
+                GUILayout.ExpandHeight(true));
+
+            GUILayout.BeginVertical(GUILayout.Width(innerWidth - 14f));
+
+            if (otherCount == 0 && singleChainCount == 0)
+            {
+                GUILayout.Label(
+                    string.IsNullOrEmpty(_assignSlotFilter)
+                        ? "All detected slots are currently assigned."
+                        : "No unassigned slots match the filter.",
+                    _theme.MutedLabelStyle);
+            }
+            else
+            {
+                if (otherCount > 0)
+                {
+                    if (GUILayout.Button((_showUnassignedOther ? "▼ " : "▶ ") + $"Other Accessory / Cloth Groups ({otherCount})",
+                            _theme.ButtonStyle, GUILayout.ExpandWidth(true)))
+                    {
+                        _showUnassignedOther = !_showUnassignedOther;
+                    }
+
+                    if (_showUnassignedOther)
+                    {
+                        for (int i = 0; i < slots.Count; i++)
+                        {
+                            var slot = slots[i];
+                            if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
+                            if (IsSingleChainSlot(slot)) continue;
+                            if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
+                            DrawUnassignedSlotCard(target, cfg, slot);
+                        }
+                    }
+                }
+
+                if (singleChainCount > 0)
+                {
+                    GUILayout.Space(4f);
+                    if (GUILayout.Button((_showUnassignedSingleChain ? "▼ " : "▶ ") + $"Single-Chain Accessories ({singleChainCount})",
+                            _theme.ButtonStyle, GUILayout.ExpandWidth(true)))
+                    {
+                        _showUnassignedSingleChain = !_showUnassignedSingleChain;
+                    }
+
+                    if (_showUnassignedSingleChain)
+                    {
+                        GUILayout.Label(
+                            "Single-chain slots are OFF by default. Assign one to a group to drive it explicitly.",
+                            _theme.SmallMutedStyle);
+                        for (int i = 0; i < slots.Count; i++)
+                        {
+                            var slot = slots[i];
+                            if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
+                            if (!IsSingleChainSlot(slot)) continue;
+                            if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
+                            DrawUnassignedSlotCard(target, cfg, slot);
+                        }
+                    }
+                }
+            }
+
+            GUILayout.EndVertical();
+            GUILayout.EndScrollView();
+            Rect assignScrollViewRect = GUILayoutUtility.GetLastRect();
+            if (Event.current.type == EventType.Repaint)
+            {
+                _leftAssignScrollViewRect = assignScrollViewRect;
+            }
+
+            GUILayout.EndVertical();
+        }
+
+        private void DrawSearchFilterRow(ref string filterText, string hintLabel)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Filter:", _theme.SmallMutedStyle, GUILayout.Width(38f));
+            filterText = GUILayout.TextField(filterText ?? string.Empty, _theme.TextFieldStyle, GUILayout.ExpandWidth(true));
+            if (!string.IsNullOrEmpty(filterText))
+            {
+                if (GUILayout.Button("×", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(21f)))
+                {
+                    filterText = string.Empty;
+                    GUI.FocusControl(null);
+                }
+            }
+            GUILayout.EndHorizontal();
+        }
+
+        private void DrawAssignedSlotCard(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot, string currentGroupId)
+        {
+            int maxDepth = cfg.GetSlotMaxDepth(slot.SlotKey);
+            bool isSelected = string.Equals(slot.SlotKey, _selectedSlotKey, StringComparison.Ordinal);
+
+            GUILayout.BeginVertical(isSelected ? _theme.SlotSelectedStyle : _theme.SlotNormalStyle);
+
+            // Top row: Slot title + Group dropdown (OFF + all groups)
+            GUILayout.BeginHorizontal();
+            string prefix = isSelected ? "● " : "○ ";
+            if (GUILayout.Button(prefix + slot.DisplayName, _theme.SlotTitleStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true)))
+            {
+                _selectedSlotKey = slot.SlotKey;
+                _numericBuffers.Clear();
+            }
+
+            string groupBtnLabel = ResolveGroupShortName(cfg, currentGroupId);
+            _dropdown.DrawButton(
+                "slot_grp_" + slot.SlotKey,
+                groupBtnLabel,
+                () => BuildSlotAssignmentOptions(cfg, currentGroupId),
+                nextGroupId => AssignSlotGroup(target, cfg, slot, nextGroupId),
+                width: 96f,
+                buttonStyle: _theme.DropdownButtonStyle);
+            GUILayout.EndHorizontal();
+
+            // Optional 1-line clothing/accessory item name
+            if (!string.IsNullOrEmpty(slot.ItemName) &&
+                !string.Equals(slot.ItemName, slot.DisplayName, StringComparison.Ordinal))
+            {
+                GUILayout.Label(slot.ItemName, _theme.SmallMutedClippedStyle, GUILayout.ExpandWidth(true));
+            }
+
+            // Middle row: Max Depth segment buttons (preserves DrawDepthButton fix)
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Max Depth:", _theme.SmallMutedStyle, GUILayout.Width(64f));
+            DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, 0, "Auto", 40f);
+            for (int d = 2; d <= 6; d++)
+            {
+                DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 25f);
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // Bottom row: Badges (if any)
+            string badges = BuildSlotBadges(slot);
+            if (!string.IsNullOrEmpty(badges))
+            {
+                GUILayout.Label(badges, _theme.SmallMutedStyle);
+            }
+
+            GUILayout.EndVertical();
+
+            Rect cardRect = GUILayoutUtility.GetLastRect();
+            Event ev = Event.current;
+            if (ev.type == EventType.MouseDown && ev.button == 0 && !_dropdown.IsOpen && _mouseInLeftScrollView && cardRect.Contains(ev.mousePosition))
+            {
+                _selectedSlotKey = slot.SlotKey;
+                _numericBuffers.Clear();
+                ev.Use();
+            }
+        }
+
+        private void DrawUnassignedSlotCard(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            bool isSelected = string.Equals(slot.SlotKey, _selectedSlotKey, StringComparison.Ordinal);
+
+            GUILayout.BeginVertical(isSelected ? _theme.SlotSelectedStyle : _theme.SlotNormalStyle);
+
+            GUILayout.BeginHorizontal();
+            string prefix = isSelected ? "● " : "○ ";
+            if (GUILayout.Button(prefix + slot.DisplayName, _theme.SlotTitleStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true)))
+            {
+                _selectedSlotKey = slot.SlotKey;
+                _numericBuffers.Clear();
+            }
+            _dropdown.DrawButton(
+                "unassigned_grp_" + slot.SlotKey,
+                "OFF",
+                () => BuildSlotAssignmentOptions(cfg, string.Empty),
+                nextGroupId =>
+                {
+                    if (!string.IsNullOrEmpty(nextGroupId))
+                    {
+                        AssignSlotGroup(target, cfg, slot, nextGroupId);
+                    }
+                },
+                width: 96f,
+                buttonStyle: _theme.DropdownButtonStyle);
+            GUILayout.EndHorizontal();
+
+            if (!string.IsNullOrEmpty(slot.ItemName) &&
+                !string.Equals(slot.ItemName, slot.DisplayName, StringComparison.Ordinal))
+            {
+                GUILayout.Label(slot.ItemName, _theme.SmallMutedClippedStyle, GUILayout.ExpandWidth(true));
+            }
+
+            string badges = BuildSlotBadges(slot);
+            if (!string.IsNullOrEmpty(badges))
+            {
+                GUILayout.Label(badges, _theme.SmallMutedStyle);
+            }
+
+            GUILayout.EndVertical();
+
+            Rect cardRect = GUILayoutUtility.GetLastRect();
+            Event ev = Event.current;
+            if (ev.type == EventType.MouseDown && ev.button == 0 && !_dropdown.IsOpen && _mouseInLeftScrollView && cardRect.Contains(ev.mousePosition))
+            {
+                _selectedSlotKey = slot.SlotKey;
+                _numericBuffers.Clear();
+                ev.Use();
+            }
+        }
+
+        private void AssignSlotGroup(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot, string groupId)
+        {
+            if (slot == null || cfg == null) return;
+            var assignment = cfg.GetOrCreateSlotAssignment(slot.SlotKey);
+            if (assignment == null) return;
+
+            string nextId = groupId ?? string.Empty;
+            assignment.GroupId = nextId;
+            if (!string.IsNullOrEmpty(nextId))
+            {
+                _selectedGroupId = nextId;
+                _selectedSlotKey = slot.SlotKey;
+            }
+            else if (string.Equals(_selectedSlotKey, slot.SlotKey, StringComparison.Ordinal))
+            {
+                _selectedSlotKey = string.Empty;
+            }
+
+            _numericBuffers.Clear();
+            InvalidateScratchPhysics();
+            target.ApplyConfigAndRebuild(cfg);
+            _statusMessage = string.IsNullOrEmpty(nextId)
+                ? $"Unassigned '{slot.DisplayName}' (OFF)."
+                : $"Assigned '{slot.DisplayName}' to group [{nextId}].";
+        }
+
+        private void DrawDepthButton(
+            SpcrSkirtCharaController target,
+            SPCRSkirtConfig cfg,
+            string slotKey,
+            string currentGroupId,
+            int currentDepth,
+            int buttonDepth,
+            string label,
+            float width)
+        {
+            bool active = currentDepth == buttonDepth;
+            bool clicked = GUILayout.Button(label, active ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(width));
+
+            if (clicked && !active)
+            {
+                // Preserve resolved GroupId when SlotAssignments entry is created for the first time
+                // so changing MaxDepth never drops the slot to GroupId = "" (OFF).
+                bool wasUnassignedEntry = cfg.FindSlotAssignment(slotKey) == null;
+                var assignment = cfg.GetOrCreateSlotAssignment(slotKey);
+                if (wasUnassignedEntry)
+                {
+                    assignment.GroupId = currentGroupId ?? string.Empty;
+                }
+                assignment.MaxDepth = buttonDepth;
+                target.ApplyConfigAndRebuild(cfg);
+            }
+        }
+
+        private List<DropdownOption> BuildGroupSelectorOptions(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
+        {
+            cfg.EnsureGroupsNormalized();
+            var list = new List<DropdownOption>(cfg.Groups.Count);
+            for (int i = 0; i < cfg.Groups.Count; i++)
+            {
+                var g = cfg.Groups[i];
+                if (g == null || string.IsNullOrEmpty(g.GroupId)) continue;
+                int count = CountSlotsInGroup(cfg, slots, g.GroupId);
+                string label = FormatGroupOptionLabel(g, g.GroupId, count);
+                bool selected = string.Equals(g.GroupId, _selectedGroupId, StringComparison.Ordinal);
+                list.Add(new DropdownOption(g.GroupId, label, selected));
+            }
+            return list;
+        }
+
+        private static List<DropdownOption> BuildSlotAssignmentOptions(SPCRSkirtConfig cfg, string currentGroupId)
+        {
+            cfg.EnsureGroupsNormalized();
+            var list = new List<DropdownOption>(cfg.Groups.Count + 1);
+            list.Add(new DropdownOption(string.Empty, "OFF (Unassigned)", string.IsNullOrEmpty(currentGroupId)));
+            for (int i = 0; i < cfg.Groups.Count; i++)
+            {
+                var g = cfg.Groups[i];
+                if (g == null || string.IsNullOrEmpty(g.GroupId)) continue;
+                string name = string.IsNullOrEmpty(g.DisplayName) ? g.GroupId : g.DisplayName;
+                string label = string.Equals(name, g.GroupId, StringComparison.Ordinal) ? name : $"{name} [{g.GroupId}]";
+                bool selected = string.Equals(g.GroupId, currentGroupId, StringComparison.Ordinal);
+                list.Add(new DropdownOption(g.GroupId, label, selected));
+            }
+            return list;
+        }
+
+        private static string FormatGroupOptionLabel(PhysicsGroupConfig grp, string groupId, int slotCount)
+        {
+            string name = (grp != null && !string.IsNullOrEmpty(grp.DisplayName)) ? grp.DisplayName : groupId;
+            return $"{name} ({slotCount})";
+        }
+
+        private static string ResolveGroupShortName(SPCRSkirtConfig cfg, string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId)) return "OFF";
+            var grp = cfg != null ? cfg.FindGroup(groupId) : null;
+            if (grp != null && !string.IsNullOrEmpty(grp.DisplayName)) return grp.DisplayName;
+            return groupId;
+        }
+
+        private void SelectFirstSlotInGroup(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots, string groupId)
+        {
+            if (slots != null)
+            {
+                for (int i = 0; i < slots.Count; i++)
+                {
+                    if (string.Equals(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId), groupId, StringComparison.Ordinal))
+                    {
+                        _selectedSlotKey = slots[i].SlotKey;
+                        return;
+                    }
+                }
+            }
+            _selectedSlotKey = string.Empty;
+        }
+
+        private static int CountSlotsInGroup(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots, string groupId)
+        {
+            if (cfg == null || slots == null) return 0;
+            int count = 0;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (string.Equals(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId), groupId, StringComparison.Ordinal))
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static int CountUnassignedSlots(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
+        {
+            if (cfg == null || slots == null) return 0;
+            int count = 0;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                if (string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId)))
+                {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        private static bool MatchesSlotFilter(SkirtSlotInfo slot, string filter)
+        {
+            if (slot == null) return false;
+            if (string.IsNullOrEmpty(filter)) return true;
+            string trimmed = filter.Trim();
+            if (trimmed.Length == 0) return true;
+
+            if (!string.IsNullOrEmpty(slot.DisplayName) &&
+                slot.DisplayName.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            if (!string.IsNullOrEmpty(slot.SlotKey) &&
+                slot.SlotKey.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            if (!string.IsNullOrEmpty(slot.ItemName) &&
+                slot.ItemName.IndexOf(trimmed, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private static bool IsSingleChainSlot(SkirtSlotInfo slot)
+        {
+            return slot != null && slot.ChainCount <= 1;
+        }
+
+        private static string BuildSlotBadges(SkirtSlotInfo slot)
+        {
+            if (slot == null || !slot.IsIndependent) return string.Empty;
+            var parts = new List<string>(4);
+            if (slot.AttachRegion == SkirtAttachRegion.Head) parts.Add("[Head]");
+            else if (slot.AttachRegion == SkirtAttachRegion.UpperBody) parts.Add("[Upper]");
+            if (slot.Topology == SkirtChainTopology.OpenSheet) parts.Add("[OpenSheet]");
+            if (!slot.DbEnabled) parts.Add("[Disabled]");
+            return parts.Count == 0 ? string.Empty : string.Join(" ", parts.ToArray());
+        }
+    }
+}

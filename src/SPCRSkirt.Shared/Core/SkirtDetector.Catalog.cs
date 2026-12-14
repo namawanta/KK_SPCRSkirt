@@ -267,7 +267,10 @@ namespace SPCRSkirt.Core
                 SlotKey = key,
                 SlotRoot = owner.Root,
                 Kind = owner.Kind,
-                OwnerSlotIndex = owner.Index
+                OwnerSlotIndex = owner.Index,
+                ItemName = owner.Kind == SkirtSlotKind.IndependentCloth
+                    ? SkirtSlotScanner.ResolveClothItemName(chaControl, owner.Index)
+                    : SkirtSlotScanner.ResolveAccessoryItemName(chaControl, owner.Index)
             };
             slot.ChainCount = chainRoots.Count;
             slot.ChainRoots.AddRange(chainRoots);

@@ -8,21 +8,20 @@
 ## 主な機能
 
 - **第1層：SPCR ボーン物理**
-  - バニラ標準スカート（`cf_j_sk_*` / 男性の `cm_j_sk_*`）および独自ボーン構成の MOD スカート・独立アクセサリを自動検出し、円周ループ拘束・面衝突（`Surface Collision`）・めくれ防止角度制限・ポーズ急変時の自動整列（`Auto Settle`）で安定シミュレーション。
-  - 体メッシュ表面から太もも・ふくらはぎ・尻・骨盤・腰・腕/手のコライダーを自動フィット生成（`BodyMesh` モード）。
-  - **2 系統分離モデル**: 体側共用ボーンを参照する**系統 A**（`Shared` / `Detach` / `Exclude`）と、衣装・アクセサリ枠配下の独立ボーン群である**系統 B**（`Shared` / `Custom` / `Exclude`）を別管理。頭髪・上部アクセサリの誤検出は、アタッチ領域分類（`RefObjKey` Transform 集合）とスケール正規化 3D 幾何判定で構造的に防ぎます。
-  - 既定 `Exclude` の系統 B グループは折りたたみ欄 `Other Accessory / Cloth Groups (N)` に格納され、1 クリックでオプトイン可能（閉時は行を描画しないため 87 枠超のキャラでも UI 負荷ゼロ）。
+  - バニラ標準スカート（`cf_j_sk_*` / 男性の `cm_j_sk_*`）および独自ボーン構成の MOD スカート・独立アクセサリ（1 本鎖アクセ含む）を自動検出し、円周ループ拘束・面衝突（`Surface Collision`）・めくれ防止角度制限・移動制限半径（`Movable Limit Radius`）・ポーズ急変時の自動整列（`Auto Settle`）で安定シミュレーション。
+  - 体・頭メッシュ表面から全身 23 部位（`Head` / `Neck` / `Chest` / `BustL/R` / `ShoulderL/R` / `UpperArmL/R` / `ForearmL/R` / `HandL/R` / `UpperWaist` / `Waist` / `Pelvis` / `ButtL/R` / `ThighL/R` / `CalfL/R` / `Floor`）の共有コライダープールを自動フィット生成し、14 部位個別チューニング（`Radius` / `Length` / `Offset X,Y,Z`・左右別 `Mute L/R`）に対応。
+  - **物理グループ管理 ＆ 4 ウィンドウ UI**: モード 3 択を廃止し、ユーザー管理の物理グループ（未所属＝OFF）へ一本化。メインウィンドウ（左ペイン `Edit` / `Assign` 2 タブ＋検索フィルタ＋衣装／アクセ名表示＋選択スロット XYZ ギズモ、右ペイン `Basic` / `Advanced` / `Settings` 3 タブ、下部 13 色デバッグバー）と、独立サブウィンドウ 3 枚（`Colliders`〔T-Pose プレビュー付〕 / `Grab` / `Debug & Info`）で快適に操作できます。
   - `MoreAccessories` の非同期スロット生成には最大 2 秒の readiness リトライで追従します。
 - **第2層：Surface Deform（頂点メッシュ変形）**
   - 確定した第1層ボーン姿勢から、厳密テーパードカプセル SDF（`sdRoundCone`）と逆スキニングにより、体幹・脚からの微小貫通押し出しと、手・前腕・他キャラ・Studio アイテムによる局所的な凹みを 0 フレーム遅延で適用。
   - 表裏ゼロ厚みメッシュの法線保護・裏地ペア追従・BlendShape 対応・マルチスレッド並列化・`StudioSoftBody` 競合自動回避。
 - **スカートつまみ上げ（Skirt Grab）**
-  - 第1層ボーン Pin（`Hardness` / `LimitAngle` 緩和＋到達距離クランプ）と第2層頂点つまみ尖りを組み合わせ、自キャラの左手・右手でスカート裾をつまんで持ち上げ可能（4 スロット制、Phase 1 完了）。
-  - `Pick` ボタンで現在の手位置から最寄りの裾位置を確定でき（系統 A 優先タイブレーク＋`Target Slot Key` 記録）、Timeline シークや `VideoExport` 再録画でも同じ位置を再現。衣装変更時は誤掴み防止のため自動抑止。
+  - 第1層ボーン Pin（`Hardness` / `LimitAngle` 緩和＋到達距離クランプ）と第2層頂点つまみ尖りを組み合わせ、自キャラの左手・右手でスカート裾をつまんで持ち上げ可能（4 スロット制、グループ単位で二重スカートも同時掴み対応、Phase 1 完了）。
+  - `Pick` ボタンで現在の手位置から最寄りの裾位置を確定でき、Timeline シークや `VideoExport` 再録画でも同じ位置を再現。衣装変更時は誤掴み防止のため自動抑止。
 - **アニメーション連携・保存**
-  - **Timeline**: `MaterialEditor` / `ComponentUtil` と同じ **`[O]` ボタン** によるオンデマンド送出方式に対応（ゼロ GC 型別補間）。
+  - **Timeline**: `MaterialEditor` / `ComponentUtil` と同じ **`[O]` ボタン** によるオンデマンド送出方式に対応（ゼロ GC 型別補間・`phys.*` グループ単位対応）。
   - **VNGE Clip（VNAnime2 / Clip2）**: VNGE 標準の `Generic Component Tracker (GCT)` 経由でキーフレーム補間に対応。
-  - **自動保存**: Studio シーン保存（最優先）・キャラカード／コーデ保存に自動対応。XML 手動エクスポート／インポートやスロット単位プリセットも搭載。
+  - **自動保存**: Studio シーン保存（最優先）・キャラカード／コーデ保存に自動対応。ネイティブファイルダイアログによる XML エクスポート／インポートやグループ単位プリセットも搭載。
 
 ---
 
@@ -63,15 +62,15 @@
 1. CharaStudio / ゲーム本体を終了します。
 2. 対象ゲームに応じた DLL（KK 向け `KK_SPCRSkirt.dll` または KKS 向け `KKS_SPCRSkirt.dll`）をゲームフォルダ内の `BepInEx\plugins\` に配置します。
 3. ゲームを起動し、キャラを選択した状態で **`LeftAlt + S`**（BepInEx 設定の `Toggle Window Key` で変更可）を押して設定ウィンドウを開きます。
-4. ウィンドウ上部の **`Enable SPCR Skirt`** を ON にすると、対象キャラのスカートが SPCR 物理へ切り替わります。
-   - 左ペインの **`Slot Presets`** から用途に合ったプリセット（`MMDD_PleatedSkirt` 等）を選んで `Apply Preset to Slot` を押すと素早く調整を始められます。
-   - 手・前腕の凹みや脚の微小貫通をさらに抑えたい場合は `Settings (Global)` タブの **`Enable Surface Deform (Layer 2)`** を ON にします。
+4. ウィンドウ左上のトグル（**Enable SPCR Skirt**）を ON にすると、対象キャラのスカートが SPCR 物理へ切り替わります。
+   - 左ペイン `Edit` タブ上部の **`Preset`** から用途に合ったプリセット（`MMDD_PleatedSkirt` 等）を選んで `Load` を押すと素早く調整を始められます。
+   - 手・前腕の凹みや脚の微小貫通をさらに抑えたい場合は `Settings` タブの **`Enable Surface Deform (Layer 2)`**（および各グループの `Surface Deform (L2)`）を ON にします。
 
 ### 設定・プリセットの保存場所（KK / KKS 共通）
 
 - BepInEx 設定ファイル: `BepInEx\config\spcr.skirt.cfg`
 - 内蔵／ユーザープリセット: `BepInEx\config\SPCRSkirt\Presets\`
-- XML 手動エクスポート既定先: `BepInEx\config\SPCRSkirt\Exports\`（UI 上から変更可能）
+- XML 手動エクスポート既定先: `BepInEx\config\SPCRSkirt\Exports\`（ヘッダの `Export` / `Import` ダイアログで前回フォルダを記憶）
 - 診断ログ出力先: `BepInEx\config\SPCRSkirt\diagnostics.txt`
 
 ### ソースからのビルド（.NET SDK）

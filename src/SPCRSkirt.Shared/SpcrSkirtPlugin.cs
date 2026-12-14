@@ -143,11 +143,22 @@ namespace SPCRSkirt
                 _gui.enabled = !_gui.enabled;
             }
 
-            if (_debugDrawer != null && _gui != null && ShowDebugLines != null && ShowDebugLines.Value)
+            if (_debugDrawer != null && _gui != null)
             {
-                _debugDrawer.TargetController = _gui.ResolveTargetController();
-                _debugDrawer.SelectedSlotOnly = _gui.DebugSelectedSlotOnly;
-                _debugDrawer.SelectedSlotKey = _gui.SelectedSlotKey;
+                bool guiOpen = _gui.enabled;
+                bool showLines = ShowDebugLines != null && ShowDebugLines.Value;
+                if (guiOpen || showLines)
+                {
+                    _debugDrawer.TargetController = _gui.ResolveTargetController();
+                    _debugDrawer.SelectedSlotOnly = _gui.DebugSelectedSlotOnly;
+                    _debugDrawer.SelectedGroupId = _gui.SelectedGroupId;
+                    _debugDrawer.SelectedSlotKey = _gui.SelectedSlotKey;
+                    _debugDrawer.DrawSelectedSlotGizmo = guiOpen;
+                }
+                else
+                {
+                    _debugDrawer.DrawSelectedSlotGizmo = false;
+                }
             }
         }
     }

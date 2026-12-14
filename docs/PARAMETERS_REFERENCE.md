@@ -6,14 +6,17 @@
 
 ## 1. UI 操作と共通コントロール
 
-- **タブ構成（5 タブ）**: `Basic` / `Advanced` / `Colliders` / `Grab` / `Settings`。
+- **4 ウィンドウ構成**:
+  - **Main Window**: 左ペイン（`Edit` / `Assign (N)` 2 タブ・検索フィルタ・Group ドロップダウン・グループ単位 Preset・スロット一覧・`Colliders` / `Grab` 起動ボタン）、右ペイン（`Basic` / `Advanced` / `Settings` 3 タブ）、下部 Debug バー（`Debug Lines` / `Selected Only` ＋ 13 色凡例）、フッタ（`Debug` 起動ボタン）。
+  - **独立サブウィンドウ 3 枚**: **`Colliders`** / **`Grab`** / **`Debug & Info`**（それぞれ独立ドラッグ・開閉可能）。
+- **スロット選択 ＆ XYZ 軸ギズモ**: 左ペイン（`Edit` / `Assign` 共通）でスロットカードをクリックすると、モデル上の対象パーツ位置に小さい XYZ 軸ギズモが表示されます（`Debug Lines` OFF でもウィンドウ表示中のみ表示）。
 - **スライダー／直接入力**: スライダーのトラック／ツマミ上をドラッグして連続調整でき、右端の数値欄へ直接キーボード入力（`Enter` で確定）も可能です。
 - **マウスホイール ＆ 左右チルトホイール**:
-  - **左右チルトホイール（Win32 `WM_MOUSEHWHEEL`）**: スライダー／数値欄上で右チルト＝増加、左チルト＝減少（ペインスクロール直後でも即反応）。
+  - **左右チルトホイール（Win32 `WM_MOUSEHWHEEL`）**: Main / `Colliders` / `Grab` 全ウィンドウのスライダー／数値欄上で右チルト＝増加、左チルト＝減少（ペインスクロール直後でも即反応）。
   - **縦ホイール**: 誤爆防止のため、ペイン縦スクロール直後（`0.45s`）や通過中（静止 `0.20s` 未満）はペインスクロールが優先されます。項目上で少し止めるか、`Shift` / `Ctrl` を押しながら回すと数値変更できます。
   - 修飾キー: **`Shift`** = 1/10 微調整、**`Ctrl`** = 5 倍大調整。
 - **`[C]` / `[P]` / `[R]` ボタン**:
-  - セクションヘッダ右端: セクション単位のコピー／ペースト／ベースラインへリセット。
+  - セクションヘッダ／部位アコーディオン右端: セクション単位・部位単位のコピー／ペースト／ベースラインへリセット。
   - 各行右端: 単一値のクリップボードコピー／ペースト（範囲自動クランプ）／リセット。
 - **`[O]` ボタン（Timeline 導入時のみ）**: 押した項目だけを Timeline の候補一覧へ送出（選択中はハイライト、再クリックで解除）。
   物理パラメータ（`phys.*`）は**グループ単位**で送出されます。
@@ -21,21 +24,19 @@
 
 ---
 
-## 2. ヘッダ・左ペイン・スロット管理
+## 2. Main ヘッダ・左ペイン・スロット管理
 
 | 項目名 | 種類 / 選択肢 | スコープ | 内容と想定される動き |
 |---|---|---|---|
-| **Enable SPCR Skirt** | Toggle（既定 `OFF`） | キャラ共通 | ON でバニラ `DynamicBone` を停止し、SPCR スカート物理へ切り替えます。OFF でバニラへ復帰します。 |
-| **Settle** | Button | キャラ共通 | 現在のポーズ（座位・開脚など）でスカートを太ももの上へ強制的に整列・収束させます。座らせた直後のめり込みを一発で解消したいときに使います。 |
-| **Warp** | Button | キャラ共通 | キャラを大きく移動・瞬間移動させた際に、物理の慣性（速度）をリセットして現在位置へ追従させます。 |
-| **Reset** | Button | キャラ共通 | スカートの物理状態と第2層残余変位を初期状態へリセットします（`Auto Settle on Init` ON 時は Settle 実行）。 |
-| **Rebuild** | Button | キャラ共通 | 衣装検出・ボーン構築・コライダー・第2層デフォーマを完全に再構築します。MOD 衣装差し替え直後や構成変更後に使用します。 |
-| **スロット行のグループ割り当て** (`OFF` / `Default` / グループ ドロップダウン) | 選択 | スロット別（要 Rebuild） | スロットを物理グループへ割り当てます。<br>`OFF`: 未所属。SPCR の対象外となりバニラ `DynamicBone` を維持します。<br>`Default`: 既定グループ `skirt` へ所属（系統 A の既定）。<br>ドロップダウン: ユーザー定義グループを巡回選択します。<br>※ スキーマ v13 で旧 3 択モード（`Shared` / `Detach` / `Custom` / `Exclude`）は廃止されました。 |
-| **Other Accessory / Cloth Groups (N)** | 折りたたみセクション（既定 閉） | 表示のみ | 既定 OFF の系統 B（多チェーン）グループを格納します。閉じている間は各行を一切描画しないため、87 枠超のキャラでも UI 負荷はゼロです。展開時は補助バッジ（`[Head]` / `[Upper]` / `[OpenSheet]` / `[Disabled]`）と共に表示され、1 クリックでグループへ登録できます。 |
-| **Single-Chain Accessories (M)** | 折りたたみセクション（既定 閉） | 表示のみ | `ChainCount == 1` のアクセサリを格納します。既定 OFF（`DiagnosticReason = "SingleChain"`）で、明示的にグループへ登録したときのみ動作します。1 本鎖では横拘束・`RingAntiTwist`・`SurfaceFace`・ループが強制 OFF になります。 |
+| **Enable SPCR Skirt**（ヘッダ左上トグル） | Toggle（既定 `OFF`） | キャラ共通 | ON でバニラ `DynamicBone` を停止し、SPCR スカート物理へ切り替えます。OFF でバニラへ復帰します。 |
+| **Export / Import**（ヘッダ右上） | Button（ネイティブダイアログ） | キャラ全体 | キャラ 1 人分の全グループ＋全スロット割り当て＋全共通設定を Windows ファイル保存／開くダイアログで XML 出力・読込します（前回フォルダを自動記憶）。旧 `SchemaVersion <= 12` の XML は読み込まれません。 |
+| **Settle / Warp / Reset / Rebuild**（右ペイン上部） | 4 Buttons | キャラ共通 | `Settle`: 現在ポーズで太もも上へ強制整列。<br>`Warp`: 瞬間移動時の慣性リセット。<br>`Reset`: 第1層・第2層を初期状態へリセット。<br>`Rebuild`: 衣装検出・ボーン構築・コライダー・第2層を完全再構築。 |
+| **Edit / Assign (N)**（左ペイン 2 タブ） | Tab | 表示切替 | `Edit`: 選択中グループに所属するスロットの管理・プリセット適用。<br>`Assign (N)`: 未所属（OFF）スロット（`Other Accessory / Cloth Groups`・`Single-Chain Accessories`）の一覧とグループ割当。両タブとも衣装／アクセサリ名を含む検索フィルタ（`Filter:`）に対応。 |
+| **Group セレクタ**（`Edit` 上部） | Dropdown | 編集対象グループ | 編集対象の物理グループを選択します（スクロール対応で多数グループも選択可能）。所属スロットが 0 件の空グループでも選択して事前設定できます。 |
+| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset 操作 | 選択グループ物理のみ | 選択中グループの `Basic` / `Advanced` 物理値のみを上書きします（`Settings` の共通設定や `Enabled` は変更しません）。`CustomPhysics` は実際に値を変更した瞬間にのみ遅延生成されます。 |
+| **スロット行のグループ割り当て** | Dropdown | スロット別（要 Rebuild） | スロットを `OFF (Unassigned)` または任意の物理グループへ割り当てます。1 本鎖アクセ（`Single-Chain Accessories`）は既定 OFF で、明示登録時のみ動作し横拘束・`RingAntiTwist`・ループが自動 OFF になります。 |
 | **Max Depth** (`Auto` / `2`..`6`) | 6 択（既定 `Auto`） | スロット別（要 Rebuild） | スカートチェーンを何段目のボーンまで物理計算するかの上限。ミニスカや上着の裾だけ浅く動かしたいときに `2`〜`3` へ絞ると安定します。 |
-| **Slot Presets** (`Apply` / `Save` / `Restore Built-in`) | Preset 操作 | 選択グループ物理のみ | 選択中グループの `Basic` / `Advanced` 物理値のみを上書き・保存します（`Settings` の共通設定や `Enabled` は変更しません）。グループに `PresetName` を設定しただけでは `CustomPhysics` は生成されず、実際に値を変更した瞬間にのみスナップショットが生成・保存されます。 |
-| **Full Character Save (XML)** | `Copy`/`Paste`/`Export`/`Import` | キャラ全体 | キャラ 1 人分の全グループ＋全スロット割り当て＋全共通設定を XML でクリップボードまたは指定フォルダへ保存・復元します。旧 `SchemaVersion <= 12` の XML は読み込まれません（`FromXml()` が `null` を返し、既定へ再生成）。 |
+| **Colliders / Grab / Debug** ランチャー | Button（トグル） | ウィンドウ開閉 | それぞれ独立サブウィンドウを開閉します（左ペイン下部に `Colliders` / `Grab`、フッタ右端に `Debug`）。 |
 
 ---
 
@@ -134,41 +135,37 @@
 
 ---
 
-## 5. `Colliders` タブ（グループ別部位マスク ＋ キャラ共通形状）
+## 5. `Colliders` ウィンドウ（グループ別部位マスク ＋ キャラ共通形状）
 
-### Group Colliders（選択中グループ）
+### Group Colliders（選択中グループ・右側に T-Pose カラーワイヤープレビュー付）
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 要 Rebuild | 内容と値を変えたときの想定される動き |
+| パラメータ名 | 範囲 / 選択肢 | 初期値 | 即時反映 | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
-| **Collider Parts (this group)** | 23 部位チェック（3 列グリッド） | `LowerBodyPreset` | ○ | このグループが使用する共有コライダー部位を選びます。`Head` / `Neck` / `Chest` / `BustL/R` / `UpperWaist` / `Waist` / `Pelvis` / `ButtL/R` / `ShoulderL/R` / `UpperArmL/R` / `ForearmL/R` / `HandL/R` / `ThighL/R` / `CalfL/R` / `Floor`。 |
-| **Lower Body / Upper Head / Arms + Hands / Full Body / Clear** | Button | — | ○ | 部位マスクの一括プリセット。`Lower Body` は前屈時の干渉回避のため `UpperWaist` を含みません。 |
-| **Hand / Forearm Outer Push (L2)** | Toggle | `ON` | ○ | ON かつ `Surface Deform (L2)` 有効時、`ForearmL/R`・`HandL/R` は第1層では無効化され第2層の片面押し込み専用になります。`UpperArm` は対象外です。 |
-| **Movable Limit Radius** | `OFF` / `0.01 .. 0.50 m` | `OFF` | ○ | 各物理点を元アニメ姿勢からこの半径以内に拘束します。ダミー GameObject は生成しません（ゼロ GO 方式）。 |
-| **Execution Order** | `Default` / `AfterDefault` | `Default` | ○ | 物理の実行順。干渉する他プラグインがある場合に `AfterDefault` へ送れます。 |
+| **Collider Parts (this group)** | 23 部位 3 列トグルボタン | `LowerBodyPreset` | ○ | このグループが使用する共有コライダー部位を選びます（`Head` / `Neck` / `Chest` / `BustL/R` / `ShoulderL/R` / `UpperArmL/R` / `ForearmL/R` / `HandL/R` / `UpperWaist` / `Waist` / `Pelvis` / `ButtL/R` / `ThighL/R` / `CalfL/R` / `Floor`）。Master Mute 中の部位は `(M)` 表記・赤系で連動表示されます。 |
+| **Lower Body / Upper Head / Arms + Hands / Full Body / Clear** | Button | — | ○ | 部位マスクの一括プリセット。`Lower Body` は前屈時の干渉回避のため `UpperWaist` を含まず、`Floor` を含みます。 |
+| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | ○ | ON かつ `Surface Deform (L2)` 有効時、`ForearmL/R`・`HandL/R` は第1層では無効化され第2層の片面押し込み専用になります。`UpperArm` は対象外です。 |
 
-### Character Global Colliders
+### Colliders [Character Global]（`Global` ＋ 14 部位アコーディオン）
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 要 Rebuild | 内容と値を変えたときの想定される動き |
+| パラメータ名 | 範囲 / 選択肢 | 初期値 | 即時反映 | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
-| **Refit Body & Head Colliders** | Button | — | — | 体型変更後に `BodyMesh` コライダーを現在の体メッシュから再計測・再配置します（プロキシのインデックスは維持）。 |
-| **Radius Scale / Offset** | `0.5..2.0` / `-0.05..0.05` | `1.00` / `0.000` | — | 床を除く全コライダーの半径倍率・加算値 (m)。スカートが浮きすぎるときは Offset を `-0.005 〜 -0.015` へ下げます。 |
-| **Length Scale** | `0.2..1.8` | `1.00` | — | カプセル軸長の倍率。膝への届き具合や腰の横幅を調整します。 |
-| **Friction** | `0.0 .. 1.0` | `0.12` | — | コライダー表面摩擦。低いと太もも上をツルッと滑り落ち、高いと引っ掛かって留まります。 |
-| **Head / Neck / Chest / Bust / Arm / Hand / Waist / Butt / Thigh Radius Scale & Offset** | Scale `0.4..3.0` / Offset `-0.05..0.05` | `1.00` / `0.000` | — | 部位別の半径微調整。該当部位にのみ掛かります。 |
-| **Arm / Waist / Thigh Length Scale** | `0.0..1.8`（Arm/Thigh は `0.2..1.8`） | `1.00` | — | 部位別のカプセル軸長倍率。 |
-| **Master Mute (Disabled Parts)** | 23 部位チェック（4 列グリッド） | すべて OFF | ○ | キャラ共通で部位を完全に無効化します。グループの `Collider Parts` より優先され、全グループに適用されます。 |
-| **Surface Force** | `Off` / `Push` / `Pull` | `Off` | — | `Surface Collision` 時の軸方向強制押し出し方向。基本は `Off`。 |
+| **Refit Colliders**（上部ツールバー） | Button | — | ○ | 体型変更後に `BodyMesh` コライダーを現在の体・頭メッシュから再計測・再配置します（プロキシのインデックスは維持）。 |
+| **Global: Radius Scale / Offset / Length Scale / Friction** | `0.5..2.0` / `-0.05..0.05` / `0.2..1.8` / `0..1` | `1.00` / `0.000` / `1.00` / `0.12` | ○ | 床を除く全コライダーの基準倍率・加算値・軸長倍率・表面摩擦。スカートが浮きすぎるときは Offset を `-0.005 〜 -0.015` へ下げます。 |
+| **Floor Collider (`Mute`)** | Toggle Button (`Global` 内) | `OFF` | ○ | 床コライダー（半径 100 m 球）のキャラ全体マスターミュート。 |
+| **14 部位個別アコーディオン** (`Head`, `Neck`, `Chest`, `Bust`, `Shoulder`, `UpperArm`, `Forearm`, `Hand`, `UpperWaist`, `Waist`, `Pelvis`, `Butt`, `Thigh`, `Calf`) | `Radius Scale` (`0.4..2.0`, `Butt` は `0.5..3.0`) / `Length Scale` (`0..1.8`, `Bust`・`Butt` 除く) / `Radius Offset` (`-0.05..0.05`) / `Offset X,Y,Z` (`-0.15..0.15`) ＋ 部位単位 `[C][P][R]` | `1.0` / `1.0` / `0.0` / `0,0,0` | ○ | 部位ごとの形状・ローカル位置を個別に微調整します（左右対称ペア部位は左側のみ X オフセットが自動ミラーされます）。 |
+| **部位別 Master Mute** (`Mute` / `Mute L`・`Mute R`) | 各部位見出し横の赤トグルボタン | すべて OFF | ○ | キャラ共通で該当部位を完全に無効化します（左右ペア 8 部位は左右独立でミュート可）。グループの `Collider Parts` より優先され、Debug Lines からも非表示になります。 |
+| **Surface Force** | `Off` / `Push` / `Pull` | `Off` | ○ | `Surface Collision` 時の軸方向強制押し出し方向。基本は `Off`。 |
 
 ---
 
-## 6. `Grab` タブ（スカートつまみ上げ）
+## 6. `Grab` ウィンドウ（スカートつまみ上げ）
 
-4 スロット（Slot 0: `Left Hand`, Slot 1: `Right Hand`, Slot 2/3: `None` [Phase 2 予約]）。
+4 スロット（Slot 0: `Left Hand`, Slot 1: `Right Hand`, Slot 2/3: `None` [Phase 2 予約]・アコーディオン式）。
 
 | パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
 | **Pick**（スロットヘッダ右） | Button | — | — | 現在の手位置（`Local Offset` 加算後）に最も近い裾ポイントを自動探索し、`Target Group`・`Chain Index`・`Depth Ratio`・`Anchors` へ書き込みます。衣装変更後の再アームも同時に解除します。 |
-| **Target Group** | `Auto` / 各 `AllowGrab` グループ | `Auto` | — | `Auto` は掴んだ瞬間に最寄りの `AllowGrab` グループを 1 つだけ解決し、ランタイム volatile（`_grabResolvedGroupId`）へ保持します（設定 XML へは書き戻しません）。特定グループを固定したい場合は明示選択します。 |
+| **Target Group** | Dropdown（`Auto` / 各 `AllowGrab` グループ） | `Auto` | — | `Auto` は掴んだ瞬間に最寄りの `AllowGrab` グループを 1 つだけ解決し、ランタイム volatile（`_grabResolvedGroupId`）へ保持します（設定 XML へは書き戻しません）。特定グループを固定したい場合は明示選択します。 |
 | **Bound instances** | 表示のみ | — | — | 現在そのスロットにバインドされているインスタンス数。`AllowGrab == true` のグループに属する全インスタンスが同時に掴まれます。 |
 | **Enabled** | Toggle | `OFF` | ○ | スロットのつまみ ON/OFF。ON で第1層 Pin と第2層頂点つまみが有効になります。 |
 | **Weight** | `0.0 .. 1.0` | `1.00` | ○ | つまみ引き寄せ率。`0` で完全に解放（重力で自然落下）、`0.2 → 0.5 → 1.0` と上げるにつれ手先へ滑らかに追随します。 |
@@ -179,23 +176,29 @@
 | **Grab Release Hardness Scale** | `0.01 .. 1.00` | `0.15` | — | つまみ中に元形状復元力（`Hardness`）へ掛ける倍率。小さいほど硬いスカートでも大きくめくり上がります。 |
 | **Grab Exclude Push Radius** | `0.00 .. 0.30` | `0.06` | — | つまみ点周辺で第2層パス 1（手コライダー押し込み）を除外する半径 (m)。掴んだ指が布を押し返してチラつくのを防ぎます。 |
 | **Grab Max Vertex Offset** | `0.005 .. 0.200` | `0.06` | — | 第2層つまみアンカー頂点の最大移動量 (m)。`Surface Deform Max Offset` より大きく設定でき、指先への追従性を確保します。 |
-| **Timeline Send (Global Vectors)** | `[O]` Button | — | ○ | `Wind Force` / `Gravity` を既定グループ（`skirt`）の Timeline トラックとして送出します。グループ別に送る場合は `Basic` / `Advanced` タブの `[O]` を使います。 |
 
 ---
 
-## 7. `Settings` タブ（キャラクター共通設定）
+## 7. `Settings` タブ（プリセット作成・グループ管理・キャラクター共通設定）
+
+### Create Preset
+
+| 項目名 | 種類 | 内容と想定される動き |
+|---|---|---|
+| **Preset Name ＋ Save Preset** | TextField + Button | 現在選択中グループの有効物理設定を新規 XML プリセットとして保存します。 |
+| **プリセット削除（Dropdown ＋ `Delete` → `YES`/`NO`）** | Dropdown + Button | カスタムプリセットをインライン確認付きで削除します。内蔵 4 種（`MMDD_PleatedSkirt`, `MMDD_FlareSkirt`, `TightSkirt`, `SoftCloth`）は保護され削除不可です。 |
+| **Restore Built-in** | Button | 内蔵 4 プリセットファイルをディスクへ再生成します。 |
 
 ### Physics Groups（グループ管理）
 
 | パラメータ名 | 範囲 / 選択肢 | 初期値 | 要 Rebuild | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
-| **グループ一覧 / 表示名** | Text | — | — | グループの表示名。`GroupId` は `[` `]` 内に表示され、英数字と `_` のみ使用できます。 |
-| **PresetName** | Text（空 = キャラ共通物理） | 空 | ○ | グループの物理プリセット。空のときはキャラ共通物理を参照します。 |
+| **グループ一覧 / Display Name** | Text | — | — | グループの表示名。`GroupId` は `[` `]` 内に表示され、英数字と `_` のみ使用できます。 |
+| **Preset** | 読取専用表示 | `(Default)` | — | 現在グループに適用されているプリセット名（個別編集済みは `(Modified)` / `Custom`）。適用は左ペイン `Edit` の Preset バーで行います。 |
 | **Allow Grab** | Toggle | `OFF` | ○ | このグループを Grab 対象にするか。`OFF` のグループは掴まれません。 |
 | **Surface Deform (L2)** | Toggle | `OFF` | ○ | このグループの第2層変形を有効にします。キャラ共通 `Enable Surface Deform` との **AND** で確定します。 |
-| **Hand/Arm Outer Push** | Toggle | `ON` | ○ | `ForearmL/R`・`HandL/R` を第2層の片面押し込みとして扱うか。 |
-| **Movable Limit Radius / Execution Order** | 上記 `Group Colliders` と同一 | `OFF` / `Default` | ○ | グループ単位の移動制限半径と実行順。 |
-| **Collider Parts / プリセット** | 上記 `Group Colliders` と同一 | `LowerBodyPreset` | ○ | グループ単位の部位マスク。 |
+| **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | —（即時） | 各物理点を元アニメ姿勢からこの半径以内に拘束します（ゼロ GO 方式）。 |
+| **Execution Order** | `Default` / `AfterDefault` | `Default` | ○ | 物理の実行順。干渉する他プラグインがある場合に `AfterDefault` へ送れます。 |
 | **Delete** | Button | — | ○ | グループを削除します（既定グループ `skirt` は削除不可）。所属スロットと Grab スロットの `TargetGroupId` は OFF / 空へ倒されます。 |
 | **Add Group** | Text + Button | — | ○ | 新しいグループを追加します。名前は英数字と `_` に正規化され、重複時はサフィックスが付きます。 |
 
@@ -225,15 +228,16 @@
 
 ---
 
-## 8. `Debug & Info` ペイン（右ペイン・折りたたみ式）
+## 8. Main 下部 Debug バー ＆ `Debug & Info` ウィンドウ
 
 | 項目名 | 内容と用途 |
 |---|---|
-| **Performance (All Active SPCR)** | 全 SPCR コントローラの処理時間（Last / Avg ms）、Tick 数、総ボーン数・コライダー数、`captureFramerate` を表示します。 |
+| **Debug Lines / Selected Only**（Main 下部バー） | 選択キャラの拘束線とコライダーワイヤーを描画します（Mute 中部位は自動非表示）。<br>**白**: 頭 / **ピンク**: 首 / **紫**: 胸郭 / **濃ピンク**: 胸 / **明緑**: 肩 / **緑**: 上腕 / **青緑**: 前腕 / **アクア**: 手 / **シアン**: 腰・骨盤 / **橙**: 尻 / **黄**: 太もも / **マゼンタ**: 反転コライダー / **灰**: ふくらはぎ・その他。<br>`Selected Only` ON 時は選択中グループの拘束線・有効部位のみを描画します。 |
+| **Performance (All Active SPCR)**（`Debug & Info` ウィンドウ） | 全 SPCR コントローラの処理時間（Last / Avg ms）、Tick 数、総ボーン数・コライダー数、`captureFramerate` を表示します。 |
 | **Force Main-Thread (No JobSystem)** | 物理演算本体（`JobExecuteSimulation`）もメインスレッド実行へ切り替えるデバッグスイッチ（通常 OFF のままで問題ありません）。 |
 | **Surface Deform (Layer 2)** | 第2層の処理時間（Last / Avg ms）、アクティブ頂点数、登録デフォーマ数、`Rest / Active / Settled / Suspended` の状態内訳を表示します。 |
-| **Draw Debug Lines / Selected Slot Only** | 選択キャラの拘束線とコライダーワイヤーを描画します。<br>**白**: 頭 / **ピンク**: 首 / **紫**: 胸郭 / **濃ピンク**: 胸 / **明緑**: 肩 / **緑**: 上腕 / **青緑**: 前腕 / **アクア**: 手 / **黄**: 太もも・ふくらはぎ / **橙**: 尻 / **シアン**: 腰・骨盤 / **灰**: その他 / **マゼンタ**: 反転コライダー。<br>`Selected Slot Only` ON 時は選択中グループの有効部位のみを描画します。 |
 | **Dump Skirt & Collider Info to Log** | 検出グループ、チェーン周回ソート結果、テレメトリ、コライダープール（23 部位）、第2層 `maxOffset`、Grab スロット状態、実行パイプライン状態を `BepInEx\config\SPCRSkirt\diagnostics.txt` とログへ書き出します。 |
+| **Active Groups on Target** | 対象キャラで稼働中の全インスタンスの点数・トリム数・拘束数・コライダー数・Depth・ジョブテレメトリをカード表示します。 |
 
 ---
 

@@ -59,9 +59,11 @@ namespace SPCRSkirt.UI
         public GUIStyle SectionTitleStyle { get; private set; }
         public GUIStyle LabelStyle { get; private set; }
         public GUIStyle BoldLabelStyle { get; private set; }
+        public GUIStyle BoldClippedLabelStyle { get; private set; }
         public GUIStyle BoldWrappedLabelStyle { get; private set; }
         public GUIStyle MutedLabelStyle { get; private set; }
         public GUIStyle SmallMutedStyle { get; private set; }
+        public GUIStyle SmallMutedClippedStyle { get; private set; }
         public GUIStyle StatLabelStyle { get; private set; }
         public GUIStyle StatValueStyle { get; private set; }
         public GUIStyle SlotTitleStyle { get; private set; }
@@ -78,6 +80,21 @@ namespace SPCRSkirt.UI
         public GUIStyle TextFieldStyle { get; private set; }
         public GUIStyle ValueFieldStyle { get; private set; }
         public GUIStyle PresetReadoutStyle { get; private set; }
+
+        public GUIStyle DropdownButtonStyle { get; private set; }
+        public GUIStyle DropdownPopupStyle { get; private set; }
+        public GUIStyle DropdownItemStyle { get; private set; }
+        public GUIStyle DropdownItemSelectedStyle { get; private set; }
+        public GUIStyle PartToggleOnStyle { get; private set; }
+        public GUIStyle PartToggleOffStyle { get; private set; }
+        public GUIStyle PartToggleMutedStyle { get; private set; }
+        public GUIStyle MuteActiveStyle { get; private set; }
+        public GUIStyle MuteInactiveStyle { get; private set; }
+        public GUIStyle LauncherActiveStyle { get; private set; }
+        public GUIStyle AccordionHeaderStyle { get; private set; }
+        public GUIStyle CompactHeaderStyle { get; private set; }
+        public GUIStyle DebugBarStyle { get; private set; }
+        public GUIStyle OnBadgeStyle { get; private set; }
 
         private Texture2D _whiteTex;
         private Texture2D _pillTrackTex;
@@ -269,6 +286,8 @@ namespace SPCRSkirt.UI
             BadgeStyle.fontSize = 11;
             BadgeStyle.fontStyle = FontStyle.Bold;
             BadgeStyle.alignment = TextAnchor.MiddleCenter;
+            BadgeStyle.clipping = TextClipping.Clip;
+            BadgeStyle.wordWrap = false;
 
             LabelStyle = new GUIStyle(Skin.label)
             {
@@ -281,6 +300,11 @@ namespace SPCRSkirt.UI
             LabelStyle.normal.textColor = TextPrimary;
 
             BoldLabelStyle = new GUIStyle(LabelStyle) { fontStyle = FontStyle.Bold };
+            BoldClippedLabelStyle = new GUIStyle(BoldLabelStyle)
+            {
+                clipping = TextClipping.Clip,
+                wordWrap = false
+            };
             BoldWrappedLabelStyle = new GUIStyle(BoldLabelStyle)
             {
                 wordWrap = true,
@@ -300,13 +324,25 @@ namespace SPCRSkirt.UI
             SmallMutedStyle = new GUIStyle(LabelStyle) { fontSize = 10, wordWrap = true };
             SmallMutedStyle.normal.textColor = TextMuted;
 
+            SmallMutedClippedStyle = new GUIStyle(SmallMutedStyle)
+            {
+                wordWrap = false,
+                clipping = TextClipping.Clip
+            };
+
             StatLabelStyle = new GUIStyle(LabelStyle) { fontSize = 10, padding = new RectOffset(0, 0, 0, 0), margin = new RectOffset(0, 0, 0, 0) };
             StatLabelStyle.normal.textColor = TextMuted;
 
             StatValueStyle = new GUIStyle(LabelStyle) { fontSize = 12, fontStyle = FontStyle.Bold, padding = new RectOffset(0, 0, 0, 0), margin = new RectOffset(0, 0, 0, 0) };
             StatValueStyle.normal.textColor = TextPrimary;
 
-            SlotTitleStyle = new GUIStyle(LabelStyle) { fontSize = 12, fontStyle = FontStyle.Bold };
+            SlotTitleStyle = new GUIStyle(LabelStyle)
+            {
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+                clipping = TextClipping.Clip,
+                wordWrap = false
+            };
             SlotTitleStyle.normal.textColor = TextPrimary;
             SlotTitleStyle.hover.textColor = Primary;
 
@@ -356,6 +392,83 @@ namespace SPCRSkirt.UI
             PresetReadoutStyle.fontSize = 11;
             PresetReadoutStyle.clipping = TextClipping.Clip;
             PresetReadoutStyle.wordWrap = false;
+
+            var popupTex = MakeRoundedRectTex(24, 6, CardBg, SelectedBorder, 1);
+            var dropItemNormal = MakeSolidTex(Color.clear);
+            var dropItemHover = MakeRoundedRectTex(16, 4, IsLight ? Hex(0xE8F1F6) : Hex(0x283642), Color.clear, 0);
+            var dropItemSel = MakeRoundedRectTex(16, 4, Primary, Primary, 0);
+
+            DropdownButtonStyle = MakeButtonStyle(inputNormal, btnHover, inputFocused, TextPrimary, 11, FontStyle.Normal, new RectOffset(6, 6, 3, 3));
+            DropdownButtonStyle.alignment = TextAnchor.MiddleLeft;
+            DropdownButtonStyle.clipping = TextClipping.Clip;
+            DropdownButtonStyle.wordWrap = false;
+
+            DropdownPopupStyle = new GUIStyle(Skin.window)
+            {
+                border = new RectOffset(7, 7, 7, 7),
+                padding = new RectOffset(4, 4, 4, 4),
+                margin = new RectOffset(0, 0, 0, 0),
+                contentOffset = Vector2.zero
+            };
+            DropdownPopupStyle.normal.background = popupTex;
+            DropdownPopupStyle.onNormal.background = popupTex;
+            DropdownPopupStyle.normal.textColor = Color.clear;
+            DropdownPopupStyle.onNormal.textColor = Color.clear;
+
+            DropdownItemStyle = MakeButtonStyle(dropItemNormal, dropItemHover, dropItemHover, TextPrimary, 11, FontStyle.Normal, new RectOffset(6, 6, 2, 2));
+            DropdownItemStyle.alignment = TextAnchor.MiddleLeft;
+            DropdownItemStyle.margin = new RectOffset(0, 0, 1, 1);
+            DropdownItemStyle.clipping = TextClipping.Clip;
+            DropdownItemStyle.wordWrap = false;
+
+            DropdownItemSelectedStyle = MakeButtonStyle(dropItemSel, primHover, dropItemSel, PrimaryText, 11, FontStyle.Bold, new RectOffset(6, 6, 2, 2));
+            DropdownItemSelectedStyle.alignment = TextAnchor.MiddleLeft;
+            DropdownItemSelectedStyle.margin = new RectOffset(0, 0, 1, 1);
+            DropdownItemSelectedStyle.clipping = TextClipping.Clip;
+            DropdownItemSelectedStyle.wordWrap = false;
+
+            var partMutedNormal = MakeRoundedRectTex(24, 5, DangerBg, DangerBorder, 1);
+            var partMutedHover = MakeRoundedRectTex(24, 5, DangerHover, DangerBorder, 1);
+
+            PartToggleOnStyle = MakeButtonStyle(primNormal, primHover, primNormal, PrimaryText, 10, FontStyle.Bold, new RectOffset(4, 4, 3, 3));
+            PartToggleOnStyle.margin = new RectOffset(1, 1, 1, 1);
+            PartToggleOnStyle.clipping = TextClipping.Clip;
+            PartToggleOnStyle.wordWrap = false;
+
+            PartToggleOffStyle = MakeButtonStyle(btnNormal, btnHover, btnActive, TextSecondary, 10, FontStyle.Normal, new RectOffset(4, 4, 3, 3));
+            PartToggleOffStyle.margin = new RectOffset(1, 1, 1, 1);
+            PartToggleOffStyle.clipping = TextClipping.Clip;
+            PartToggleOffStyle.wordWrap = false;
+
+            PartToggleMutedStyle = MakeButtonStyle(partMutedNormal, partMutedHover, partMutedNormal, DangerText, 10, FontStyle.Normal, new RectOffset(4, 4, 3, 3));
+            PartToggleMutedStyle.margin = new RectOffset(1, 1, 1, 1);
+            PartToggleMutedStyle.clipping = TextClipping.Clip;
+            PartToggleMutedStyle.wordWrap = false;
+
+            var muteRedNormal = MakeRoundedRectTex(24, 5, IsLight ? Hex(0xC62828) : Hex(0xB71C1C), DangerBorder, 1);
+            var muteRedHover = MakeRoundedRectTex(24, 5, IsLight ? Hex(0xD32F2F) : Hex(0xD32F2F), DangerBorder, 1);
+            MuteActiveStyle = MakeButtonStyle(muteRedNormal, muteRedHover, muteRedNormal, Color.white, 10, FontStyle.Bold, new RectOffset(5, 5, 2, 2));
+            MuteActiveStyle.margin = new RectOffset(1, 1, 1, 1);
+
+            MuteInactiveStyle = MakeButtonStyle(btnNormal, btnHover, btnActive, TextMuted, 10, FontStyle.Normal, new RectOffset(5, 5, 2, 2));
+            MuteInactiveStyle.margin = new RectOffset(1, 1, 1, 1);
+
+            var launcherActiveTex = MakeRoundedRectTex(24, 5, SelectedBg, SelectedBorder, 1);
+            LauncherActiveStyle = MakeButtonStyle(launcherActiveTex, primHover, launcherActiveTex, IsLight ? Primary : BadgeText, 11, FontStyle.Bold, new RectOffset(8, 8, 4, 4));
+
+            AccordionHeaderStyle = MakeButtonStyle(dropItemNormal, dropItemHover, dropItemHover, TextPrimary, 11, FontStyle.Bold, new RectOffset(4, 4, 2, 2));
+            AccordionHeaderStyle.alignment = TextAnchor.MiddleLeft;
+            AccordionHeaderStyle.margin = new RectOffset(0, 0, 0, 0);
+
+            CompactHeaderStyle = MakeBoxStyle(headerTex, 9, new RectOffset(8, 8, 4, 4), new RectOffset(0, 0, 0, 4));
+            DebugBarStyle = MakeBoxStyle(subCardTex, 7, new RectOffset(8, 8, 4, 4), new RectOffset(0, 0, 4, 2));
+
+            var onBadgeTex = MakeRoundedRectTex(16, 6, Primary, Primary, 0);
+            OnBadgeStyle = MakeBoxStyle(onBadgeTex, 6, new RectOffset(5, 5, 1, 1), new RectOffset(2, 2, 1, 1));
+            OnBadgeStyle.normal.textColor = PrimaryText;
+            OnBadgeStyle.fontSize = 9;
+            OnBadgeStyle.fontStyle = FontStyle.Bold;
+            OnBadgeStyle.alignment = TextAnchor.MiddleCenter;
 
             _sliderTrackStyle = new GUIStyle
             {
@@ -538,14 +651,25 @@ namespace SPCRSkirt.UI
             return next;
         }
 
-        public void DrawColorDot(Color color, float size = 8f)
+        public void DrawColorDot(Color color, float size = 8f, bool withBorder = false)
         {
-            Rect r = GUILayoutUtility.GetRect(size, size, GUILayout.Width(size), GUILayout.Height(size));
+            Rect r = GUILayoutUtility.GetRect(size + (withBorder ? 2f : 0f), size + 6f, GUILayout.Width(size + (withBorder ? 2f : 0f)), GUILayout.Height(size + 6f));
             if (Event.current.type == EventType.Repaint)
             {
                 Color prev = GUI.color;
-                GUI.color = color;
-                GUI.DrawTexture(new Rect(r.x, r.y + 4f, size, size), _dotTex);
+                float top = r.y + (r.height - size) * 0.5f;
+                if (withBorder)
+                {
+                    GUI.color = CardBorder;
+                    GUI.DrawTexture(new Rect(r.x, top - 1f, size + 2f, size + 2f), _dotTex);
+                    GUI.color = color;
+                    GUI.DrawTexture(new Rect(r.x + 1f, top, size, size), _dotTex);
+                }
+                else
+                {
+                    GUI.color = color;
+                    GUI.DrawTexture(new Rect(r.x, top, size, size), _dotTex);
+                }
                 GUI.color = prev;
             }
         }
