@@ -75,8 +75,10 @@ namespace SPCRSkirt.Timeline
         }
 
         /// <summary>
-        /// 既存（グループ ID 未使用）タイムライン仕様との互換オーバーロード。
-        /// グループ ID は双方とも未指定として扱う。
+        /// GroupId 非対応のレガシー互換オーバーロード。
+        /// 既存（グループ ID 未使用）タイムライン仕様との互換のため、グループ ID は双方とも未指定（null）として扱う。
+        /// 本番のグループ別 Timeline 経路（phys.* / deform.* を GroupId で突き合わせる処理）では
+        /// 8 引数版の Matches を使用すること。この 6 引数版はオフラインテストの互換検証用に限り残置する。
         /// </summary>
         public static bool Matches(
             string slotKeyA, string paramIdA, int slotIndexA,

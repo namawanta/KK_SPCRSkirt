@@ -218,7 +218,7 @@ namespace SPCRSkirt.Core
         public static ChainConstraintFlags ResolveChainConstraintFlags(int chainCount)
         {
             var flags = new ChainConstraintFlags();
-            bool single = chainCount < 2;
+            bool single = ShouldDisableHorizontalConstraints(chainCount);
             flags.DisableHorizontal = single;
             flags.DisableLoop = single;
             flags.DisableRingAntiTwist = single;

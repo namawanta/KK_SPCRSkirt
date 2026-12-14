@@ -42,6 +42,10 @@ internal static partial class Program
         Console.WriteLine("== (g) Parallel dispatcher determinism/speedup ==");
         TestParallelDispatcher();
 
+        Console.WriteLine("== (g2) Audit cleanup: parallel/serial smoothing equivalence + blend-frame boundaries ==");
+        TestParallelSmoothingEquivalence();
+        TestBlendFrameBoundaries();
+
         Console.WriteLine("== (h) Tangent update option ==");
         TestTangentUpdate();
 
@@ -556,6 +560,146 @@ internal static partial class Program
             Vec3f push = SkirtSurfaceSolver.ComputeSurfacePush(world, head, tail, 0.5f, 0.4f, 0.003f, 1f, 0.035f);
             output[i] = local + push;
         }
+    }
+
+    // ---- (g2)-1: RunRange チャンク並列平滑化がシリアル SmoothDisplacements と一致する ----
+    private static void TestParallelSmoothingEquivalence()
+    {
+        const int N = 120;
+        var adjStart = new int[N + 1];
+        var adj = new int[2 * N];
+        var adjW = new float[2 * N];
+        var movable = new bool[N];
+        var disp0 = new Vec3f[N];
+
+        for (int g = 0; g < N; g++)
+        {
+            adjStart[g] = 2 * g;
+            int prev = (g - 1 + N) % N;
+            int next = (g + 1) % N;
+            adj[2 * g] = prev;
+            adjW[2 * g] = 0.7f;
+            adj[2 * g + 1] = next;
+            adjW[2 * g + 1] = 0.3f;
+            movable[g] = true;
+            disp0[g] = new Vec3f(
+                ((g * 37) % 100 - 50) * 0.01f,
+                ((g * 91) % 100 - 50) * 0.01f,
+                ((g * 13) % 100 - 50) * 0.01f);
+        }
+        adjStart[N] = 2 * N;
+
+        // 固定点（movable=false）と非均等重み（0.7/0.3）を混在させる。
+        movable[7] = false;
+        movable[42] = false;
+
+        const float strength = 0.5f;
+        var dispSerial = (Vec3f[])disp0.Clone();
+        var dispParallel = (Vec3f[])disp0.Clone();
+        var scratchSerial = new Vec3f[N];
+        var scratchParallel = new Vec3f[N];
+
+        // シリアルオラクルを 2 パス。
+        for (int pass = 0; pass < 2; pass++)
+        {
+            SkirtSurfaceSolver.SmoothDisplacements(
+                dispSerial, movable, adjStart, adj, adjW, N, strength, scratchSerial);
+        }
+
+        // 並列版: SmoothDisplacements の 3 フェーズのうち隣接平均を書く中央ループを
+        // RunRange でチャンク分割する。各 g は scratchParallel[g] だけへ書き、
+        // dispParallel は読み取り専用なのでチャンク間で競合しない。
+        Action<int, int> middle = (start, end) =>
+        {
+            for (int g = start; g < end; g++)
+            {
+                if (!movable[g]) continue;
+                int st = adjStart[g];
+                int en = adjStart[g + 1];
+                if (en <= st) continue;
+
+                Vec3f average = Vec3f.Zero;
+                for (int e = st; e < en; e++)
+                {
+                    average += dispParallel[adj[e]] * adjW[e];
+                }
+                scratchParallel[g] = dispParallel[g] * (1f - strength) + average * strength;
+            }
+        };
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int g = 0; g < N; g++) scratchParallel[g] = dispParallel[g];
+            SkirtDeformParallel.RunRange(N, 32, middle);
+            for (int g = 0; g < N; g++)
+            {
+                if (movable[g]) dispParallel[g] = scratchParallel[g];
+            }
+        }
+
+        int mismatches = 0;
+        double maxDiff = 0.0;
+        for (int g = 0; g < N; g++)
+        {
+            float dx = Math.Abs(dispSerial[g].X - dispParallel[g].X);
+            float dy = Math.Abs(dispSerial[g].Y - dispParallel[g].Y);
+            float dz = Math.Abs(dispSerial[g].Z - dispParallel[g].Z);
+            float d = dx;
+            if (dy > d) d = dy;
+            if (dz > d) d = dz;
+            if (d > maxDiff) maxDiff = d;
+            if (d > 1e-5f) mismatches++;
+        }
+
+        Check("parallel-smooth-equivalence", mismatches == 0,
+            "mismatches=" + mismatches + " maxDiff=" + maxDiff.ToString("E3") +
+            " workers=" + SkirtDeformParallel.WorkerCount);
+    }
+
+    // ---- (g2)-2: ResolveBlendFrame の仮想フレーム/負値/補外/同一・非単調ウェイト境界 ----
+    private static void TestBlendFrameBoundaries()
+    {
+        var w = new float[] { 25f, 50f, 75f, 100f };
+
+        // (1) ちょうど 0: 仮想フレーム -1 と同値収束し、寄与なしとして false（呼び出し側は continue）。
+        bool r0 = SkirtSurfaceSolver.ResolveBlendFrame(w, 4, 0f, out int l0, out int u0, out float m0);
+        Check("blend-frame-zero-noop", !r0 && l0 == -1,
+            "ret=" + r0 + " lower=" + l0 + " upper=" + u0 + " mix=" + m0.ToString("F3"));
+
+        // (2) 0 < weight < 最初の実フレーム: 仮想 -1(weight0) と frame0(25) の間。mix=10/25=0.4。
+        bool r1 = SkirtSurfaceSolver.ResolveBlendFrame(w, 4, 10f, out int l1, out int u1, out float m1);
+        Check("blend-frame-virtual-lower",
+            r1 && l1 == -1 && u1 == 0 && Math.Abs(m1 - 0.4f) < 1e-4f,
+            "ret=" + r1 + " lower=" + l1 + " upper=" + u1 + " mix=" + m1.ToString("F3"));
+
+        // (3) 負ウェイト: 配列外アクセスせず仮想 0 より前へ補外（mix<0）。lower=-1 は呼び出し側で zero 扱い。
+        bool rNeg = SkirtSurfaceSolver.ResolveBlendFrame(w, 4, -10f, out int ln, out int un, out float mn);
+        bool mnFinite = !float.IsNaN(mn) && !float.IsInfinity(mn);
+        Check("blend-frame-negative-extrapolation",
+            rNeg && ln == -1 && un == 0 && mn < 0f && mnFinite,
+            "ret=" + rNeg + " lower=" + ln + " upper=" + un + " mix=" + mn.ToString("F3"));
+
+        // (4) 最大フレーム超: 末尾 2 フレーム (75,100) の傾きで補外し mix>1。weight=120 -> (120-75)/25=1.8。
+        bool rOver = SkirtSurfaceSolver.ResolveBlendFrame(w, 4, 120f, out int lo, out int uo, out float mo);
+        Check("blend-frame-beyond-max-extrapolate",
+            rOver && lo == 2 && uo == 3 && mo > 1f && Math.Abs(mo - 1.8f) < 1e-4f,
+            "ret=" + rOver + " lower=" + lo + " upper=" + uo + " mix=" + mo.ToString("F3"));
+
+        // (5) 全ウェイト同一 & その値: 同値収束分岐で lower=upper=0、範囲内。
+        var eq = new float[] { 50f, 50f, 50f };
+        bool rEq = SkirtSurfaceSolver.ResolveBlendFrame(eq, 3, 50f, out int le, out int ue, out float me);
+        Check("blend-frame-all-equal",
+            rEq && le == 0 && ue == 0 && le >= 0 && ue < 3,
+            "ret=" + rEq + " lower=" + le + " upper=" + ue + " mix=" + me.ToString("F3"));
+
+        // (6) 非単調ウェイト: ソートを仮定せず weight を挟む最大下/最小上を選ぶ。
+        //     [20,80,40,100], weight=50 -> 下=frame2(40), 上=frame1(80), mix=(50-40)/40=0.25。
+        var nm = new float[] { 20f, 80f, 40f, 100f };
+        bool rNm = SkirtSurfaceSolver.ResolveBlendFrame(nm, 4, 50f, out int ln2, out int un2, out float mn2);
+        Check("blend-frame-non-monotonic",
+            rNm && ln2 == 2 && un2 == 1 && Math.Abs(mn2 - 0.25f) < 1e-4f &&
+            ln2 >= 0 && ln2 < 4 && un2 >= 0 && un2 < 4,
+            "ret=" + rNm + " lower=" + ln2 + " upper=" + un2 + " mix=" + mn2.ToString("F3"));
     }
 
     private static void TestTangentUpdate()

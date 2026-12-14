@@ -992,6 +992,25 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>単一 Grab スロットのロック・解決グループ・全インスタンスのピンを解除する（TargetGroupId 切替時の旧解決キャッシュ残留を防ぐ）。</summary>
+        public void ResetGrabSlotLock(int slot)
+        {
+            if (slot < 0 || slot >= MaxGrabSlots) return;
+
+            _grabInstanceIndex[slot] = -1;
+            _grabPointIndex[slot] = -1;
+            _grabLocked[slot] = false;
+            _grabActive[slot] = false;
+            _grabResolvedGroupId[slot] = null;
+
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                inst.ResetGrabSlotLock(slot);
+            }
+        }
+
         private void ResolveGrabBones()
         {
             _grabLeftThumb = null;
@@ -1264,8 +1283,9 @@ namespace SPCRSkirt.Core
                     : (_grabResolvedGroupId[slot] ?? string.Empty);
 
                 // 記録済みアンカーがあれば決定論的に使う（Timeline シーク耐性 100%・B9 反映）。
-                bool useAnchors = cfg.ChainIndex == cfg.PickChainIndex &&
-                                  Mathf.Abs(cfg.DepthRatio - cfg.PickDepthRatio) < 1e-4f &&
+                bool useAnchors = SkirtGrabMath.IsPickAnchorUnchanged(
+                                      cfg.ChainIndex, cfg.PickChainIndex,
+                                      cfg.DepthRatio, cfg.PickDepthRatio, 1e-4f) &&
                                   cfg.Anchors != null && cfg.Anchors.Count > 0;
 
                 int primaryInstance = -1;
