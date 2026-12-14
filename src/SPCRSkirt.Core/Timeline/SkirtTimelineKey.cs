@@ -4,25 +4,31 @@ namespace SPCRSkirt.Timeline
 {
     public sealed class SkirtTimelineParam : IEquatable<SkirtTimelineParam>
     {
+        /// <summary>対象スロットキー（既存 Timeline XML 仕様・互換のため保持）。</summary>
         public readonly string SlotKey;
+
+        /// <summary>対象グループ ID（スキーマ v13 でグループ単位制御へ拡張）。</summary>
+        public readonly string GroupId;
+
         public readonly string ParamId;
         public readonly int SlotIndex;
         private readonly int _hashCode;
 
-        public SkirtTimelineParam(string slotKey, string paramId, int slotIndex)
+        public SkirtTimelineParam(string slotKey, string paramId, int slotIndex, string groupId = null)
         {
             SlotKey = slotKey ?? string.Empty;
+            GroupId = groupId ?? string.Empty;
             ParamId = paramId ?? string.Empty;
             SlotIndex = slotIndex;
-            _hashCode = SkirtTimelineKey.ComputeHash(SlotKey, ParamId, SlotIndex);
+            _hashCode = SkirtTimelineKey.ComputeHash(SlotKey, ParamId, SlotIndex, GroupId);
         }
 
         public bool Equals(SkirtTimelineParam other)
         {
             if (ReferenceEquals(other, null)) return false;
             return SkirtTimelineKey.Matches(
-                SlotKey, ParamId, SlotIndex,
-                other.SlotKey, other.ParamId, other.SlotIndex);
+                SlotKey, ParamId, SlotIndex, GroupId,
+                other.SlotKey, other.ParamId, other.SlotIndex, other.GroupId);
         }
 
         public override bool Equals(object obj)
@@ -38,24 +44,47 @@ namespace SPCRSkirt.Timeline
 
     public static class SkirtTimelineKey
     {
-        public static int ComputeHash(string slotKey, string paramId, int slotIndex)
+        /// <summary>
+        /// タイムラインキーのハッシュ。既存仕様（slotKey / paramId / slotIndex）を維持しつつ、
+        /// グループ ID が指定されている場合はそれも寄与させる。
+        /// </summary>
+        public static int ComputeHash(string slotKey, string paramId, int slotIndex, string groupId = null)
         {
             unchecked
             {
                 int hash = 17;
                 hash = hash * 31 + (slotKey ?? string.Empty).GetHashCode();
                 hash = hash * 31 + (paramId ?? string.Empty).GetHashCode();
-                return hash * 31 + slotIndex;
+                hash = hash * 31 + slotIndex;
+                if (!string.IsNullOrEmpty(groupId))
+                {
+                    hash = hash * 31 + groupId.GetHashCode();
+                }
+                return hash;
             }
         }
 
         public static bool Matches(
-            string slotKeyA, string paramIdA, int slotIndexA,
-            string slotKeyB, string paramIdB, int slotIndexB)
+            string slotKeyA, string paramIdA, int slotIndexA, string groupIdA,
+            string slotKeyB, string paramIdB, int slotIndexB, string groupIdB)
         {
             return slotIndexA == slotIndexB &&
                    string.Equals(slotKeyA ?? string.Empty, slotKeyB ?? string.Empty, StringComparison.Ordinal) &&
-                   string.Equals(paramIdA ?? string.Empty, paramIdB ?? string.Empty, StringComparison.Ordinal);
+                   string.Equals(paramIdA ?? string.Empty, paramIdB ?? string.Empty, StringComparison.Ordinal) &&
+                   string.Equals(groupIdA ?? string.Empty, groupIdB ?? string.Empty, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// 既存（グループ ID 未使用）タイムライン仕様との互換オーバーロード。
+        /// グループ ID は双方とも未指定として扱う。
+        /// </summary>
+        public static bool Matches(
+            string slotKeyA, string paramIdA, int slotIndexA,
+            string slotKeyB, string paramIdB, int slotIndexB)
+        {
+            return Matches(
+                slotKeyA, paramIdA, slotIndexA, null,
+                slotKeyB, paramIdB, slotIndexB, null);
         }
     }
 }

@@ -866,23 +866,11 @@ namespace SPCR
                                 (src.transform.parent != null && HasNearZeroScale(src.transform.parent.lossyScale));
                 points[i].HasSingularParentScale = singular ? 1 : 0;
 
-                if (movableLimitTargets != null)
-                {
-                    if (src.CreateMovableLimitTarget())
-                    {
-                        points[i].MovableLimitIndex = movableLimitTargets.Count;
-                        points[i].MovableLimitRadius = src._MovableLimitRadius;
-                        movableLimitTargets.Add(src.MovableLimitTarget.transform);
-                    }
-                    else
-                    {
-                        points[i].MovableLimitIndex = -1;
-                    }
-                }
-                else
-                {
-                    points[i].MovableLimitIndex = -1;
-                }
+                // Zero-GameObject方式: MovableLimitTarget の動的生成は行わない。
+                // 移動制限の基準は元アニメ姿勢 (Position_CurrentTransform) とし、
+                // 半径は UpdateRuntimeParameters() で実行時コピーされる。
+                points[i].MovableLimitIndex = -1;
+                points[i].MovableLimitRadius = src._MovableLimitRadius;
 
                 float allShrinkCurve = _AllShrinkScaleCurve.Evaluate(rate);
                 float allStretchCurve = _AllStretchScaleCurve.Evaluate(rate);

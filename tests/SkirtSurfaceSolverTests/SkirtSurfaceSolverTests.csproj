@@ -18,11 +18,13 @@
 
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="ProgramGroupArchitecture.cs" />
     <Compile Include="OfflineTestStubs.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformParallel.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGroupLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\GctValueGate.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtSlotTopology.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtChainSorter.cs" />

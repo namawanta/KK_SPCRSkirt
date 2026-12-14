@@ -248,6 +248,15 @@ namespace SPCR
         NativeArray<ColliderR> _CollidersR;
         NativeArray<ColliderRW> _CollidersRW;
 
+        /// <summary>
+        /// グループ別のコライダー有効判定フラグ（0/1）。
+        /// 共有コライダープool（R2/R3）のため、<c>_RefColliders</c> の <c>isActiveAndEnabled</c>
+        /// だけではグループごとの有効・無効を表現できない。
+        /// <see cref="UpdateColliderParams"/> で設定した値を保持し、
+        /// 同期処理（<c>Initialize</c> / <c>Simulation</c>）では上書きしない。
+        /// </summary>
+        private byte[] _ColliderGroupEnabled = new byte[0];
+
         Transform[] _FlatPlanesTransform;
         NativeArray<Plane> _FlatPlanes;
 
@@ -405,7 +414,13 @@ namespace SPCR
                     if (src != null)
                     {
                         var t = src.transform;
-                        dst.Enabled = src.isActiveAndEnabled ? 1 : 0;
+                        // グループ別の有効判定を優先する（共有コライダープool 対応）。
+                        // UpdateColliderParams で一度も設定されていない場合は
+                        // 従来どおりプロキシの活性で判定する。
+                        bool groupEnabled = i < _ColliderGroupEnabled.Length
+                            ? _ColliderGroupEnabled[i] != 0
+                            : src.isActiveAndEnabled;
+                        dst.Enabled = groupEnabled ? 1 : 0;
                         dst.Position_CurrentTransform = dst.Position_PreviousTransform = t.position;
                         dst.Direction_CurrentTransform = dst.Direction_PreviousTransform = t.rotation;
                         dst.WorldToLocal = t.worldToLocalMatrix;
@@ -717,6 +732,16 @@ namespace SPCR
             var colRW = _CollidersRW[index];
             colRW.Enabled = enabled ? 1 : 0;
             _CollidersRW[index] = colRW;
+
+            // グループ別の有効判定を保持する（共有コライダープool 対応）。
+            // 同期処理ではこの値が上書きされない。
+            if (_ColliderGroupEnabled.Length != _CollidersR.Length)
+            {
+                var resized = new byte[_CollidersR.Length];
+                Array.Copy(_ColliderGroupEnabled, resized, Math.Min(_ColliderGroupEnabled.Length, resized.Length));
+                _ColliderGroupEnabled = resized;
+            }
+            _ColliderGroupEnabled[index] = enabled ? (byte)1 : (byte)0;
         }
 
         public void SetPointDynamicsRatio(int Index, float Ratio)
@@ -948,6 +973,9 @@ namespace SPCR
 
                     _CollidersR = new NativeArray<ColliderR>(Colliders.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
                     _CollidersRW = new NativeArray<ColliderRW>(Colliders.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
+                    // グループ別有効判定の初期値はプロキシ活性（従来挙動）に合わせる。
+                    // 以降は UpdateColliderParams がグループ別の値を設定する。
+                    _ColliderGroupEnabled = new byte[Colliders.Length];
                     for (int i = 0; i < Colliders.Length; ++i)
                     {
                         var src = Colliders[i];
@@ -963,6 +991,7 @@ namespace SPCR
                         colR.ForceType = src._SurfaceColliderForce;
 
                         colRW.Enabled = src.isActiveAndEnabled ? 1 : 0;
+                        _ColliderGroupEnabled[i] = src.isActiveAndEnabled ? (byte)1 : (byte)0;
 
                         colRW.Position_CurrentTransform = src.transform.position;
                         colRW.Position_PreviousTransform = src.transform.position;
@@ -1118,29 +1147,39 @@ namespace SPCR
                 _PointsRW[i] = Dst;
             }
 
-            for (int i = 0; i < _RefColliders.Length; ++i)
+            if (_RefColliders != null)
             {
-                var Src = _RefColliders[i];
-                var SrcT = _RefColliders[i].transform;
+                for (int i = 0; i < _RefColliders.Length; ++i)
+                {
+                    var Src = _RefColliders[i];
+                    if (Src == null) continue;
+                    var SrcT = Src.transform;
+                    if (SrcT == null) continue;
 
-                var Dst = _CollidersRW[i];
+                    var Dst = _CollidersRW[i];
 
-                Dst.Position_CurrentTransform = Dst.Position_PreviousTransform = SrcT.position;
-                Dst.Direction_CurrentTransform = Dst.Direction_PreviousTransform = SrcT.rotation;
+                    Dst.Position_CurrentTransform = Dst.Position_PreviousTransform = SrcT.position;
+                    Dst.Direction_CurrentTransform = Dst.Direction_PreviousTransform = SrcT.rotation;
 
-                ComputeCapsule(
-                    Dst.Position_CurrentTransform,
-                    Dst.Direction_CurrentTransform,
-                    Src.HeightRaw > EPSILON ? Src.HeightRaw : 0.0f,
-                    out Dst.Position_Current,
-                    out Dst.Direction_Current);
+                    ComputeCapsule(
+                        Dst.Position_CurrentTransform,
+                        Dst.Direction_CurrentTransform,
+                        Src.HeightRaw > EPSILON ? Src.HeightRaw : 0.0f,
+                        out Dst.Position_Current,
+                        out Dst.Direction_Current);
 
-                _CollidersRW[i] = Dst;
+                    _CollidersRW[i] = Dst;
+                }
             }
 
-            for (int i = 0; i < _MovableLimitTargetTransforms.Length; ++i)
+            if (_MovableLimitTargetTransforms != null)
             {
-                _MovableLimitTargets[i] = _MovableLimitTargetTransforms[i].position;
+                for (int i = 0; i < _MovableLimitTargetTransforms.Length; ++i)
+                {
+                    var target = _MovableLimitTargetTransforms[i];
+                    if (target == null) continue;
+                    _MovableLimitTargets[i] = target.position;
+                }
             }
 
             _PreviousRootRotation = _RootBone.rotation;
@@ -1179,6 +1218,7 @@ namespace SPCR
                 ptR.BendingStretchVertical = src.BendingStretchVertical * 0.5f;
                 ptR.PointRadius = src.PointRadius;
                 ptR.LimitPower = src.LimitPower;
+                ptR.MovableLimitRadius = src.MovableLimitRadius;
                 ptR.HasSingularParentScale = src.HasSingularParentScale;
                 ptR.Gravity = src.Gravity;
                 ptR.GravityScale = src.GravityScale;
@@ -1339,7 +1379,14 @@ namespace SPCR
                 {
                     var coll = _CollidersRW[i];
                     var colliderRef = _RefColliders[i];
-                    coll.Enabled = colliderRef != null && colliderRef.isActiveAndEnabled ? 1 : 0;
+                    // グループ別の有効判定を優先する（共有コライダープool 対応）。
+                    // UpdateColliderParams で設定済みの値は共有プロキシの活性で
+                    // 上書きしない。ただし「プロキシそのものが無効」の場合は 0 とする。
+                    bool proxyActive = colliderRef != null && colliderRef.isActiveAndEnabled;
+                    bool groupEnabled = i < _ColliderGroupEnabled.Length
+                        ? _ColliderGroupEnabled[i] != 0
+                        : proxyActive;
+                    coll.Enabled = (groupEnabled && proxyActive) ? 1 : 0;
                     _CollidersRW[i] = coll;
                 }
 
@@ -1590,6 +1637,8 @@ namespace SPCR
 
                         JobPointColliderUpdate();
                     }
+
+                    ApplyMovableLimitClamp();
 
                     JobPointUpdatePass2(StepDelta, FakeWaveFreq);
                 }
@@ -2044,14 +2093,16 @@ namespace SPCR
                             }
                             }
 
-                            if (ptR.MovableLimitIndex != -1)
+                            // 移動制限: 元アニメ姿勢 (Position_CurrentTransform) からの逸脱量を
+                            // MovableLimitRadius 以内に直接クランプする（ゼロ GO 方式）。
+                            if (ptR.MovableLimitRadius >= 0f)
                             {
-                                var Target = MovableLimitTargets[ptR.MovableLimitIndex];
-                                var Move = ptRW.Position_Current - Target;
+                                var Reference = ptRW.Position_CurrentTransform;
+                                var Move = ptRW.Position_Current - Reference;
                                 var MoveLength = Move.magnitude;
                                 if (MoveLength > ptR.MovableLimitRadius)
                                 {
-                                    ptRW.Position_Current = Target + Move / MoveLength * ptR.MovableLimitRadius;
+                                    ptRW.Position_Current = Reference + Move / MoveLength * ptR.MovableLimitRadius;
                                 }
                             }
                         }
@@ -2390,6 +2441,29 @@ namespace SPCR
 
                     PointsRW[constraint.IndexA] = RWptA;
                     PointsRW[constraint.IndexB] = RWptB;
+                }
+            }
+
+            /// <summary>
+            /// 最終拘束後、元アニメ姿勢 (Position_CurrentTransform) からの逸脱を
+            /// MovableLimitRadius 以内に収める。ゼロ GO 方式のためターゲット Transform を参照しない。
+            /// </summary>
+            void ApplyMovableLimitClamp()
+            {
+                for (int index = 0; index < PointsR.Length; ++index)
+                {
+                    var ptR = PointsR[index];
+                    if (ptR.MovableLimitRadius < 0f) continue;
+
+                    var ptRW = PointsRW[index];
+                    var Reference = ptRW.Position_CurrentTransform;
+                    var Move = ptRW.Position_Current - Reference;
+                    var MoveLength = Move.magnitude;
+                    if (MoveLength > ptR.MovableLimitRadius)
+                    {
+                        ptRW.Position_Current = Reference + Move / MoveLength * ptR.MovableLimitRadius;
+                        PointsRW[index] = ptRW;
+                    }
                 }
             }
 

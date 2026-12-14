@@ -26,10 +26,12 @@ namespace SPCRSkirt.Core
 
         public bool IsIndependent { get { return Kind != SkirtSlotKind.SharedBodySkirt; } }
 
-        /// <summary>ユーザー設定未指定時の初期モード（系統 A は常に Shared）。</summary>
-        public SkirtSlotMode DefaultMode
+        /// <summary>
+        /// ユーザー設定未指定時の所属先グループ ID（系統 A は常に "skirt"、系統 B は自動振り分け結果に従う）。
+        /// </summary>
+        public string DefaultGroupId
         {
-            get { return IsIndependent && DefaultExclude ? SkirtSlotMode.Exclude : SkirtSlotMode.Shared; }
+            get { return DefaultExclude ? string.Empty : PhysicsGroupIds.Default; }
         }
 
         public readonly List<SkinnedMeshRenderer> SkirtRenderers = new List<SkinnedMeshRenderer>();

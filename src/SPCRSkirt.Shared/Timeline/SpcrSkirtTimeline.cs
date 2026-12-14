@@ -37,6 +37,7 @@ namespace SPCRSkirt.Timeline
         {
             public OCIChar Oci;
             public string SlotKey;
+            public string GroupId;
             public string ParamId;
             public int SlotIndex;
             public string DisplayName;
@@ -70,15 +71,24 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>
+        /// 選択中の Timeline 送信対象か。
+        /// <paramref name="slotKey"/> はグループ ID として運用されるため（6.3 節）、
+        /// <see cref="SelectedTargetInfo.GroupId"/> とも突き合わせる。
+        /// これにより groupId 付き選択でもハイライトと再クリック解除が一致する。
+        /// </summary>
         public static bool IsSelected(OCIChar oci, string slotKey, string paramId, int slotIndex)
         {
             var target = _selectedTarget;
-            return target != null &&
-                   ReferenceEquals(target.Oci, oci) &&
-                   SkirtTimelineKey.Matches(target.SlotKey, target.ParamId, target.SlotIndex, slotKey, paramId, slotIndex);
+            if (target == null || !ReferenceEquals(target.Oci, oci)) return false;
+
+            string key = slotKey ?? string.Empty;
+            return SkirtTimelineKey.Matches(
+                target.SlotKey, target.ParamId, target.SlotIndex, target.GroupId,
+                key, paramId, slotIndex, key);
         }
 
-        public static void SelectTarget(OCIChar oci, string slotKey, string paramId, int slotIndex, string displayName, Type valueType)
+        public static void SelectTarget(OCIChar oci, string slotKey, string paramId, int slotIndex, string displayName, Type valueType, string groupId = null)
         {
             if (oci == null || string.IsNullOrEmpty(paramId) || valueType == null) return;
 
@@ -86,6 +96,7 @@ namespace SPCRSkirt.Timeline
             {
                 Oci = oci,
                 SlotKey = slotKey ?? string.Empty,
+                GroupId = groupId ?? string.Empty,
                 ParamId = paramId,
                 SlotIndex = slotIndex,
                 DisplayName = displayName ?? string.Empty,
@@ -216,12 +227,13 @@ namespace SPCRSkirt.Timeline
         {
             var target = _selectedTarget;
             if (target == null) return null;
-            return new SkirtTimelineParam(target.SlotKey, target.ParamId, target.SlotIndex);
+            return new SkirtTimelineParam(target.SlotKey, target.ParamId, target.SlotIndex, target.GroupId);
         }
 
         private static SkirtTimelineParam ReadParameterFromXml(ObjectCtrlInfo oci, XmlNode node)
         {
             string slotKey = string.Empty;
+            string groupId = string.Empty;
             string paramId = string.Empty;
             int slotIndex = 0;
 
@@ -229,6 +241,9 @@ namespace SPCRSkirt.Timeline
             {
                 var slotAttr = node.Attributes["slotKey"];
                 if (slotAttr != null) slotKey = slotAttr.Value ?? string.Empty;
+
+                var groupAttr = node.Attributes["groupId"];
+                if (groupAttr != null) groupId = groupAttr.Value ?? string.Empty;
 
                 var paramAttr = node.Attributes["paramId"];
                 if (paramAttr != null) paramId = paramAttr.Value ?? string.Empty;
@@ -242,13 +257,14 @@ namespace SPCRSkirt.Timeline
                 }
             }
 
-            return new SkirtTimelineParam(slotKey, paramId, slotIndex);
+            return new SkirtTimelineParam(slotKey, paramId, slotIndex, groupId);
         }
 
         private static void WriteParameterToXml(ObjectCtrlInfo oci, XmlTextWriter writer, SkirtTimelineParam parameter)
         {
             if (writer == null || parameter == null) return;
             writer.WriteAttributeString("slotKey", parameter.SlotKey ?? string.Empty);
+            writer.WriteAttributeString("groupId", parameter.GroupId ?? string.Empty);
             writer.WriteAttributeString("paramId", parameter.ParamId ?? string.Empty);
             writer.WriteAttributeString("slotIndex", parameter.SlotIndex.ToString(CultureInfo.InvariantCulture));
         }
@@ -328,25 +344,15 @@ namespace SPCRSkirt.Timeline
                 if (depthSlot != null) depthSlot.DepthRatio = Mathf.Clamp(value, 0.00f, 1.00f);
                 break;
             case ParamPhysBlendRatio:
-                controller.TimelineBlendRatio = value;
-                break;
             case ParamPhysAllShrink:
-                controller.TimelineAllShrink = value;
-                break;
             case ParamPhysAllStretch:
-                controller.TimelineAllStretch = value;
-                break;
             case ParamPhysFakeWavePower:
-                controller.TimelineFakeWavePower = value;
-                break;
             case ParamPhysFakeWaveSpeed:
-                controller.TimelineFakeWaveSpeed = value;
-                break;
             case ParamDeformMaxOffset:
-                controller.TimelineSurfaceDeformMaxOffset = value;
-                break;
             case ParamDeformMargin:
-                controller.TimelineSurfaceDeformMargin = value;
+                // ISSUE-004: グループ単位で反映する。
+                // SlotKey はグループ ID として運用する（6.3 節）。
+                controller.ApplyTimelineGroupFloat(parameter.SlotKey, parameter.ParamId, value);
                 break;
             }
         }
@@ -369,10 +375,9 @@ namespace SPCRSkirt.Timeline
                 }
                 break;
             case ParamPhysWind:
-                controller.TimelineWindForce = value;
-                break;
             case ParamPhysGravity:
-                controller.TimelineGravity = value;
+                // ISSUE-004: グループ単位で反映する（6.3 節）。
+                controller.ApplyTimelineGroupVector(parameter.SlotKey, parameter.ParamId, value);
                 break;
             }
         }
@@ -421,19 +426,17 @@ namespace SPCRSkirt.Timeline
                 var depthSlot = GetGrabSlot(controller, parameter);
                 return depthSlot != null ? depthSlot.DepthRatio : 0.85f;
             case ParamPhysBlendRatio:
-                return controller.Config.BlendRatio;
             case ParamPhysAllShrink:
-                return controller.Config.AllShrink;
             case ParamPhysAllStretch:
-                return controller.Config.AllStretch;
             case ParamPhysFakeWavePower:
-                return controller.Config.FakeWavePower;
             case ParamPhysFakeWaveSpeed:
-                return controller.Config.FakeWaveSpeed;
             case ParamDeformMaxOffset:
-                return controller.Config.SurfaceDeformMaxOffset;
             case ParamDeformMargin:
-                return controller.Config.SurfaceDeformMargin;
+                // ISSUE-004: グループ単位で読み出す（F3: 稼働インスタンスのランタイム実値を優先）。
+                float groupValue;
+                if (controller.TryGetTimelineGroupFloat(parameter.SlotKey, parameter.ParamId, out groupValue))
+                    return groupValue;
+                return 0f;
             }
             return 0f;
         }
@@ -449,9 +452,12 @@ namespace SPCRSkirt.Timeline
                 var grabSlot = GetGrabSlot(controller, parameter);
                 return grabSlot != null && grabSlot.LocalOffset != null ? grabSlot.LocalOffset.ToVector3() : Vector3.zero;
             case ParamPhysWind:
-                return controller.Config.WindForce != null ? controller.Config.WindForce.ToVector3() : Vector3.zero;
             case ParamPhysGravity:
-                return controller.Config.Gravity != null ? controller.Config.Gravity.ToVector3() : Vector3.zero;
+                // ISSUE-004: グループ単位で読み出す（F3: 稼働インスタンスのランタイム実値を優先）。
+                Vector3 groupValue;
+                if (controller.TryGetTimelineGroupVector(parameter.SlotKey, parameter.ParamId, out groupValue))
+                    return groupValue;
+                return Vector3.zero;
             }
             return Vector3.zero;
         }

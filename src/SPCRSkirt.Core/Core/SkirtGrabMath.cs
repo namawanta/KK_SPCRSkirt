@@ -143,5 +143,80 @@ namespace SPCRSkirt.Core
             if ((mask & MaskBendingVertical) != 0) bendingVertical = value;
             if ((mask & MaskBendingHorizontal) != 0) bendingHorizontal = value;
         }
+
+        // ---- トポロジ別チェーン追従（グループ内インスタンス間） --------------------------------
+
+        /// <summary>
+        /// プライマリインスタンスのチェーン index を、別トポロジ／別チェーン数の
+        /// インスタンスのチェーン index へ決定論的にマップする。
+        /// </summary>
+        /// <param name="topology">対象インスタンスのトポロジ。</param>
+        /// <param name="primaryChainIndex">プライマリインスタンス側のチェーン index。</param>
+        /// <param name="primaryChainCount">プライマリインスタンスのチェーン本数。</param>
+        /// <param name="targetChainCount">対象インスタンスのチェーン本数。</param>
+        /// <param name="targetInitialAnglesRad">対象インスタンスの各チェーンの初期重心偏角（rad）。</param>
+        /// <param name="primaryInitialAngleRad">プライマリインスタンスの対象チェーンの初期重心偏角（rad）。</param>
+        /// <returns>対象インスタンスのチェーン index。解決不能時は -1。</returns>
+        public static int MapChainAcrossTopology(
+            SkirtChainTopology topology,
+            int primaryChainIndex,
+            int primaryChainCount,
+            int targetChainCount,
+            float[] targetInitialAnglesRad,
+            float primaryInitialAngleRad)
+        {
+            if (targetChainCount <= 0) return -1;
+            if (primaryChainIndex < 0) return -1;
+
+            // OpenSheet（および 1 本鎖）は正規化比率で写像する。
+            if (topology != SkirtChainTopology.Ring)
+            {
+                if (primaryChainCount <= 1) return 0;
+                float ratio = (float)primaryChainIndex / (primaryChainCount - 1);
+                if (ratio < 0f) ratio = 0f;
+                else if (ratio > 1f) ratio = 1f;
+                int mapped = (int)Math.Round(ratio * (targetChainCount - 1));
+                if (mapped < 0) mapped = 0;
+                else if (mapped >= targetChainCount) mapped = targetChainCount - 1;
+                return mapped;
+            }
+
+            // Ring は初期重心偏角が最も近いチェーンへマップする。
+            if (targetInitialAnglesRad == null || targetInitialAnglesRad.Length < targetChainCount) return -1;
+
+            int best = -1;
+            float bestDelta = float.MaxValue;
+            for (int i = 0; i < targetChainCount; i++)
+            {
+                float delta = Math.Abs(NormalizeAngleDelta(targetInitialAnglesRad[i] - primaryInitialAngleRad));
+                if (delta < bestDelta)
+                {
+                    bestDelta = delta;
+                    best = i;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>角度差を (-pi, pi] へ正規化する。</summary>
+        private static float NormalizeAngleDelta(float delta)
+        {
+            const float twoPi = (float)(Math.PI * 2.0);
+            while (delta > Math.PI) delta -= twoPi;
+            while (delta <= -Math.PI) delta += twoPi;
+            return delta;
+        }
+
+        /// <summary>
+        /// Pick 基準値と現在値が一致するか（Timeline シーク耐性の決定論アンカー判定）。
+        /// </summary>
+        public static bool IsPickAnchorUnchanged(
+            int chainIndex, int pickChainIndex,
+            float depthRatio, float pickDepthRatio,
+            float epsilon)
+        {
+            if (chainIndex != pickChainIndex) return false;
+            return Math.Abs(depthRatio - pickDepthRatio) < epsilon;
+        }
     }
 }

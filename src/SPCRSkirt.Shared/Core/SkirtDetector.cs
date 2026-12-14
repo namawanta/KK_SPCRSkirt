@@ -10,6 +10,10 @@ namespace SPCRSkirt.Core
     {
         public string GroupId;
         public string SlotKey;
+
+        /// <summary>所属する物理グループの安定識別子（"skirt" / "grp_1" 等）。</summary>
+        public string PhysicsGroupId = PhysicsGroupIds.Default;
+
         public List<string> SlotKeys = new List<string>();
         public int ExplicitMaxDepth;
         public GameObject ClothObject;
@@ -72,7 +76,18 @@ namespace SPCRSkirt.Core
             var stdGroups = new List<DetectedSkirtGroup>();
             var handledDetachedSlots = new HashSet<string>(StringComparer.Ordinal);
             var handledSharedSlots = new HashSet<string>(StringComparer.Ordinal);
-            bool hasAnyExcludedSlot = scannedSlots.Exists(s => s != null && config.GetSlotMode(s.SlotKey) == SkirtSlotMode.Exclude);
+
+            // 系統 A の全スロットが同じグループに属し、かつ未所属（OFF）が 1 つも無い場合のみ
+            // クローン分離不要（体側 sk_* を直接 1 つの共有インスタンスとして駆動）できる。
+            var sharedSlotGroupIds = new List<string>(scannedSlots.Count);
+            for (int i = 0; i < scannedSlots.Count; i++)
+            {
+                var s = scannedSlots[i];
+                sharedSlotGroupIds.Add(s != null ? config.ResolveSlotGroupId(s.SlotKey, s.DefaultGroupId) : string.Empty);
+            }
+            var sharedPlan = SkirtGroupLogic.ResolveSharedBodyPlan(sharedSlotGroupIds);
+            bool requiresCloneSeparation = sharedPlan.RequiresCloneSeparation;
+            string sharedPrimaryGroupId = sharedPlan.PrimaryGroupId;
 
             for (int i = 0; i < stdOrder.Count; i++)
             {
@@ -83,104 +98,105 @@ namespace SPCRSkirt.Core
                     // Owner has DynamicBone on cf_j_sk_* but no active renderer with weighted skirt bones at depth >= 1 (e.g. underwear).
                     continue;
                 }
-                var slotMode = config.GetSlotMode(slotInfo.SlotKey);
 
-                if (slotMode == SkirtSlotMode.Exclude)
-                {
-                    continue;
-                }
+                // 未所属（OFF）スロットは SPCR の対象外。
+                string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
+                if (string.IsNullOrEmpty(slotGroupId)) continue;
 
-                if (slotMode == SkirtSlotMode.Detach)
+                if (requiresCloneSeparation)
                 {
-                    var origTop = ResolveSkirtTopTransform(slotInfo, dbs);
-                    var detached = DetachedSlotHandle.Create(slotInfo, origTop);
-                    if (detached != null)
-                    {
-                        var dg = BuildDetachedGroup(slotInfo, detached, origTop, rootBone, dbs);
-                        if (dg != null && dg.RootChainTransforms.Count >= 2)
-                        {
-                            dg.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
-                            result.Add(dg);
-                            handledDetachedSlots.Add(slotInfo.SlotKey);
-                            continue;
-                        }
-                        detached.Dispose();
-                    }
-                }
-
-                if (hasAnyExcludedSlot)
-                {
-                    // Shared slots will be isolated together on a combined cloned bone set below so Exclude slots remain untouched.
+                    // クローン分離生成は直後の CreateCombined ブロックへ一本化する。
+                    // ここで DetachedSlotHandle.Create を呼ぶと二重生成になるため行わない。
                     continue;
                 }
 
                 string gId = stdOrder.Count == 1 ? "StandardSkirt" : ("StandardSkirt_" + owner.name);
                 var g = BuildGroup(gId, owner, rootBone, dbs, true);
-                if (g != null && g.RootChainTransforms.Count >= 2)
+                if (g != null && g.RootChainTransforms.Count >= 1)
                 {
                     g.SlotKey = slotInfo.SlotKey;
                     if (!g.SlotKeys.Contains(slotInfo.SlotKey)) g.SlotKeys.Add(slotInfo.SlotKey);
                     g.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
+                    g.PhysicsGroupId = slotGroupId;
                     if (owner != null && !g.ClothObjects.Contains(owner)) g.ClothObjects.Add(owner);
                     stdGroups.Add(g);
                     handledSharedSlots.Add(slotInfo.SlotKey);
                 }
             }
 
-            if (hasAnyExcludedSlot)
+            if (requiresCloneSeparation)
             {
-                // Isolate all Shared slots onto one combined cloned bone set so Exclude slots stay 100% untouched on body cf_j_sk_*.
-                var sharedSlots = new List<SkirtSlotInfo>();
-                var sharedDbs = new List<DynamicBone>();
-                var seenSharedDb = new HashSet<DynamicBone>();
-                int sharedMaxDepth = 0;
+                // グループごとに所属系統 A スロット群をまとめて 1 つの DetachedSlotHandle.CreateCombined へまとめる。
+                // これにより未所属スロットは 100% バニラ DynamicBone のまま保護される。
+                var groupsBySlot = new Dictionary<string, List<SkirtSlotInfo>>(StringComparer.Ordinal);
+                var groupOrder = new List<string>();
+                var groupDbs = new Dictionary<string, List<DynamicBone>>(StringComparer.Ordinal);
+                var groupDepth = new Dictionary<string, int>(StringComparer.Ordinal);
 
                 for (int i = 0; i < scannedSlots.Count; i++)
                 {
                     var s = scannedSlots[i];
-                    if (s == null || config.GetSlotMode(s.SlotKey) != SkirtSlotMode.Shared) continue;
-                    sharedSlots.Add(s);
+                    if (s == null) continue;
+                    string gid = config.ResolveSlotGroupId(s.SlotKey, s.DefaultGroupId);
+                    if (string.IsNullOrEmpty(gid)) continue;
+
+                    List<SkirtSlotInfo> slotList;
+                    if (!groupsBySlot.TryGetValue(gid, out slotList))
+                    {
+                        slotList = new List<SkirtSlotInfo>();
+                        groupsBySlot[gid] = slotList;
+                        groupOrder.Add(gid);
+                        groupDbs[gid] = new List<DynamicBone>();
+                        groupDepth[gid] = 0;
+                    }
+                    slotList.Add(s);
+
                     int d = config.GetSlotMaxDepth(s.SlotKey);
-                    if (d >= 2 && d > sharedMaxDepth) sharedMaxDepth = d;
+                    if (d >= 2 && d > groupDepth[gid]) groupDepth[gid] = d;
+
                     if (s.SlotRoot != null && stdBuckets.TryGetValue(s.SlotRoot, out var ownerDbs))
                     {
+                        var dbList = groupDbs[gid];
                         for (int k = 0; k < ownerDbs.Count; k++)
                         {
-                            if (ownerDbs[k] != null && seenSharedDb.Add(ownerDbs[k]))
-                                sharedDbs.Add(ownerDbs[k]);
+                            if (ownerDbs[k] != null && !dbList.Contains(ownerDbs[k])) dbList.Add(ownerDbs[k]);
                         }
                     }
                 }
 
-                if (sharedSlots.Count > 0)
+                for (int gi = 0; gi < groupOrder.Count; gi++)
                 {
-                    var origTop = ResolveSkirtTopTransform(sharedSlots[0], sharedDbs);
-                    var combinedHandle = DetachedSlotHandle.CreateCombined("Shared", sharedSlots, origTop);
-                    if (combinedHandle != null)
+                    string gid = groupOrder[gi];
+                    var slotList = groupsBySlot[gid];
+                    if (slotList.Count == 0) continue;
+
+                    var origTop = ResolveSkirtTopTransform(slotList[0], groupDbs[gid]);
+                    var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, origTop);
+                    if (combinedHandle == null) continue;
+
+                    var sg = BuildDetachedGroup(slotList[0], combinedHandle, origTop, rootBone, groupDbs[gid]);
+                    if (sg != null && sg.RootChainTransforms.Count >= 1)
                     {
-                        var sg = BuildDetachedGroup(sharedSlots[0], combinedHandle, origTop, rootBone, sharedDbs);
-                        if (sg != null && sg.RootChainTransforms.Count >= 2)
+                        sg.GroupId = "SharedSkirt_" + gid;
+                        sg.PhysicsGroupId = gid;
+                        sg.ExplicitMaxDepth = groupDepth[gid];
+                        for (int i = 0; i < slotList.Count; i++)
                         {
-                            sg.GroupId = sharedSlots.Count == 1 ? ("SharedSkirt_" + sharedSlots[0].SlotKey) : "SharedSkirt_Combined";
-                            sg.ExplicitMaxDepth = sharedMaxDepth;
-                            for (int i = 0; i < sharedSlots.Count; i++)
-                            {
-                                var s = sharedSlots[i];
-                                if (!sg.SlotKeys.Contains(s.SlotKey)) sg.SlotKeys.Add(s.SlotKey);
-                                if (s.SlotRoot != null && !sg.ClothObjects.Contains(s.SlotRoot)) sg.ClothObjects.Add(s.SlotRoot);
-                                handledSharedSlots.Add(s.SlotKey);
-                            }
-                            if (sg.Colliders.Count == 0 && chaControl.objBodyBone != null)
-                            {
-                                var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
-                                if (bodyCols != null) sg.Colliders.AddRange(bodyCols);
-                            }
-                            result.Add(sg);
+                            var s = slotList[i];
+                            if (!sg.SlotKeys.Contains(s.SlotKey)) sg.SlotKeys.Add(s.SlotKey);
+                            if (s.SlotRoot != null && !sg.ClothObjects.Contains(s.SlotRoot)) sg.ClothObjects.Add(s.SlotRoot);
+                            handledSharedSlots.Add(s.SlotKey);
                         }
-                        else
+                        if (sg.Colliders.Count == 0 && chaControl.objBodyBone != null)
                         {
-                            combinedHandle.Dispose();
+                            var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
+                            if (bodyCols != null) sg.Colliders.AddRange(bodyCols);
                         }
+                        result.Add(sg);
+                    }
+                    else
+                    {
+                        combinedHandle.Dispose();
                     }
                 }
             }
@@ -191,9 +207,10 @@ namespace SPCRSkirt.Core
                 {
                     var slotInfo = scannedSlots[i];
                     if (slotInfo == null || handledSharedSlots.Contains(slotInfo.SlotKey)) continue;
-                    if (config.GetSlotMode(slotInfo.SlotKey) != SkirtSlotMode.Shared) continue;
+                    string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
+                    if (string.IsNullOrEmpty(slotGroupId)) continue;
 
-                    if (stdGroups.Count > 0 && stdGroups[0] != null)
+                    if (stdGroups.Count > 0 && stdGroups[0] != null && stdGroups[0].PhysicsGroupId == slotGroupId)
                     {
                         if (slotInfo.SlotRoot != null && !stdGroups[0].ClothObjects.Contains(slotInfo.SlotRoot))
                             stdGroups[0].ClothObjects.Add(slotInfo.SlotRoot);
@@ -207,9 +224,10 @@ namespace SPCRSkirt.Core
                     else
                     {
                         var sg = BuildSharedSlotGroupWithoutDb(chaControl, slotInfo, rootBone);
-                        if (sg != null && sg.RootChainTransforms.Count >= 2)
+                        if (sg != null && sg.RootChainTransforms.Count >= 1)
                         {
                             sg.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
+                            sg.PhysicsGroupId = slotGroupId;
                             stdGroups.Add(sg);
                             handledSharedSlots.Add(slotInfo.SlotKey);
                         }
@@ -217,21 +235,24 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // Also handle any slot configured as Detach that references cf_j_sk_* without owning its own DynamicBone
+            // Also handle slots without their own DynamicBone that belong to a group (clone-separated).
             for (int i = 0; i < scannedSlots.Count; i++)
             {
                 var slotInfo = scannedSlots[i];
                 if (slotInfo == null || handledDetachedSlots.Contains(slotInfo.SlotKey)) continue;
-                if (config.GetSlotMode(slotInfo.SlotKey) != SkirtSlotMode.Detach) continue;
+                if (handledSharedSlots.Contains(slotInfo.SlotKey)) continue;
+                string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
+                if (string.IsNullOrEmpty(slotGroupId)) continue;
 
                 var origTop = ResolveSkirtTopTransform(slotInfo, null);
                 var detached = DetachedSlotHandle.Create(slotInfo, origTop);
                 if (detached == null) continue;
 
                 var dg = BuildDetachedGroup(slotInfo, detached, origTop, rootBone, null);
-                if (dg != null && dg.RootChainTransforms.Count >= 2)
+                if (dg != null && dg.RootChainTransforms.Count >= 1)
                 {
                     dg.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
+                    dg.PhysicsGroupId = slotGroupId;
                     if (stdGroups.Count > 0 && stdGroups[0] != null && stdGroups[0].Colliders.Count > 0)
                     {
                         dg.Colliders.AddRange(stdGroups[0].Colliders);
@@ -306,10 +327,10 @@ namespace SPCRSkirt.Core
                 {
                     var slot = catalog.IndependentSlots[i];
                     if (slot == null) continue;
-                    if (config.GetSlotMode(slot.SlotKey, slot.DefaultMode) == SkirtSlotMode.Exclude) continue;
-
+                    string slotGroupId = config.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
+                    if (string.IsNullOrEmpty(slotGroupId)) continue;
                     var modGroup = BuildIndependentGroup(slot, config, rootBone);
-                    if (modGroup != null && modGroup.RootChainTransforms.Count >= 2)
+                    if (modGroup != null && modGroup.RootChainTransforms.Count >= 1)
                     {
                         result.Add(modGroup);
                     }
@@ -435,7 +456,19 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (group.RootChainTransforms.Count < 2) return group;
+            if (group.RootChainTransforms.Count < 2)
+            {
+                // 1 本鎖（ChainCount == 1）は手動登録解禁のため RootBone を必ず解決する。
+                // 横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints は SkirtSpcrInstance 側で強制 OFF。
+                if (group.RootChainTransforms.Count == 1)
+                {
+                    var chainRoot = group.RootChainTransforms[0];
+                    var parent = chainRoot != null ? chainRoot.parent : null;
+                    group.RootBone = parent ?? rootBone;
+                    group.AutoIsLoop = false;
+                }
+                return group;
+            }
 
             group.RootBone = ResolveGroupRootBone(group.RootChainTransforms, rootBone);
             SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);
@@ -534,7 +567,18 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (group.RootChainTransforms.Count < 2) return group;
+            if (group.RootChainTransforms.Count < 2)
+            {
+                // 1 本鎖は手動登録解禁のため RootBone を必ず解決する（N4）。
+                if (group.RootChainTransforms.Count == 1)
+                {
+                    var chainRoot = group.RootChainTransforms[0];
+                    var parent = chainRoot != null ? chainRoot.parent : null;
+                    group.RootBone = origTop ?? parent ?? fallbackRootBone;
+                    group.AutoIsLoop = false;
+                }
+                return group;
+            }
 
             group.RootBone = origTop != null ? origTop : ResolveGroupRootBone(group.RootChainTransforms, fallbackRootBone);
             SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);
@@ -572,7 +616,18 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (group.RootChainTransforms.Count < 2) return group;
+            if (group.RootChainTransforms.Count < 2)
+            {
+                // 1 本鎖は手動登録解禁のため RootBone を必ず解決する（N4）。
+                if (group.RootChainTransforms.Count == 1)
+                {
+                    var chainRoot = group.RootChainTransforms[0];
+                    var parent = chainRoot != null ? chainRoot.parent : null;
+                    group.RootBone = ResolveSkirtTopTransform(slotInfo, null) ?? parent ?? fallbackRootBone;
+                    group.AutoIsLoop = false;
+                }
+                return group;
+            }
 
             if (chaControl != null && chaControl.objBodyBone != null)
             {

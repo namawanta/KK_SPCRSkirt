@@ -6,6 +6,7 @@ using System.Xml;
 using System.Xml.Serialization;
 using SPCR;
 using SPCRSkirt.Compat;
+using SPCRSkirt.Core;
 using UnityEngine;
 
 namespace SPCRSkirt.Config
@@ -15,19 +16,6 @@ namespace SPCRSkirt.Config
         Auto,
         ForceLoop,
         ForceOpen
-    }
-
-    public enum ColliderSourceMode
-    {
-        BodyMesh,
-        OriginalColliders
-    }
-
-    public enum SkirtSlotMode
-    {
-        Shared,
-        Detach,
-        Exclude
     }
 
     public enum SkirtGrabTargetType
@@ -40,6 +28,37 @@ namespace SPCRSkirt.Config
         StudioItem = 5
     }
 
+    /// <summary>グループ内インスタンスの物理実行順。</summary>
+    public enum SkirtExecutionOrder
+    {
+        Default = 0,
+        AfterDefault = 1
+    }
+
+    /// <summary>物理グループの安定識別子（既定 "skirt"）。</summary>
+    public static class PhysicsGroupIds
+    {
+        public const string Default = "skirt";
+    }
+
+    [Serializable]
+    public class GrabInstanceAnchor
+    {
+        public string SlotKey = string.Empty;
+        public int ChainIndex = -1;
+        public float DepthRatio = 0.85f;
+
+        public GrabInstanceAnchor Clone()
+        {
+            return new GrabInstanceAnchor
+            {
+                SlotKey = SlotKey ?? string.Empty,
+                ChainIndex = ChainIndex,
+                DepthRatio = DepthRatio
+            };
+        }
+    }
+
     [Serializable]
     public class SkirtGrabSlotConfig
     {
@@ -47,13 +66,29 @@ namespace SPCRSkirt.Config
         public SkirtGrabTargetType TargetType = SkirtGrabTargetType.None;
         public int TargetObjectKey = -1;
         public string TargetSubPath = string.Empty;
+
+        /// <summary>
+        /// Grab 対象グループの安定識別子。空文字 "" = Auto（AllowGrab == true の全グループから探索）。
+        /// Auto 解決結果はこのフィールドへ書き戻さず、ランタイム volatile 配列でのみ保持する。
+        /// </summary>
+        public string TargetGroupId = string.Empty;
+
         public int ChainIndex = -1;
-        // ChainIndex >= 0 を解決する際の優先インスタンス SlotKey（空文字＝従来のフォールバック検索）。
-        public string TargetSlotKey = string.Empty;
+        /// <summary>Pick 実行時の代表チェーン index（Pick 基準値）。</summary>
+        public int PickChainIndex = -1;
+        /// <summary>Pick 実行時の代表深度比（Pick 基準値）。</summary>
+        public float PickDepthRatio = 0.85f;
         public float DepthRatio = 0.85f;
         public float Weight = 1.00f;
         public Vector3Dto LocalOffset = new Vector3Dto(0f, 0f, 0f);
         public float PinchSharpness = 0.70f;
+
+        // NOTE: Do not initialize this list inline. XmlSerializer appends deserialized
+        // items to a non-null collection field, which would duplicate the defaults.
+        // Build it lazily in Normalize() instead.
+        [XmlArray("Anchors")]
+        [XmlArrayItem("Anchor")]
+        public List<GrabInstanceAnchor> Anchors;
 
         public static SkirtGrabSlotConfig CreateDefault(int slotIndex)
         {
@@ -73,20 +108,36 @@ namespace SPCRSkirt.Config
                 TargetType = TargetType,
                 TargetObjectKey = TargetObjectKey,
                 TargetSubPath = TargetSubPath ?? string.Empty,
+                TargetGroupId = TargetGroupId ?? string.Empty,
                 ChainIndex = ChainIndex,
-                TargetSlotKey = TargetSlotKey ?? string.Empty,
+                PickChainIndex = PickChainIndex,
+                PickDepthRatio = PickDepthRatio,
                 DepthRatio = DepthRatio,
                 Weight = Weight,
                 LocalOffset = LocalOffset != null ? LocalOffset.Clone() : new Vector3Dto(0f, 0f, 0f),
-                PinchSharpness = PinchSharpness
+                PinchSharpness = PinchSharpness,
+                Anchors = CloneAnchors(Anchors)
             };
+        }
+
+        private static List<GrabInstanceAnchor> CloneAnchors(List<GrabInstanceAnchor> src)
+        {
+            var list = new List<GrabInstanceAnchor>();
+            if (src == null) return list;
+            for (int i = 0; i < src.Count; i++)
+            {
+                if (src[i] != null) list.Add(src[i].Clone());
+            }
+            return list;
         }
 
         public void Normalize()
         {
             if (TargetSubPath == null) TargetSubPath = string.Empty;
-            if (TargetSlotKey == null) TargetSlotKey = string.Empty;
+            if (TargetGroupId == null) TargetGroupId = string.Empty;
             ChainIndex = Mathf.Clamp(ChainIndex, -1, 63);
+            PickChainIndex = Mathf.Clamp(PickChainIndex, -1, 63);
+            PickDepthRatio = Mathf.Clamp(PickDepthRatio, 0.00f, 1.00f);
             DepthRatio = Mathf.Clamp(DepthRatio, 0.00f, 1.00f);
             Weight = Mathf.Clamp01(Weight);
             PinchSharpness = Mathf.Clamp01(PinchSharpness);
@@ -94,28 +145,254 @@ namespace SPCRSkirt.Config
             LocalOffset.X = Mathf.Clamp(LocalOffset.X, -0.30f, 0.30f);
             LocalOffset.Y = Mathf.Clamp(LocalOffset.Y, -0.30f, 0.30f);
             LocalOffset.Z = Mathf.Clamp(LocalOffset.Z, -0.30f, 0.30f);
+            if (Anchors == null) Anchors = new List<GrabInstanceAnchor>();
+            else
+            {
+                for (int i = Anchors.Count - 1; i >= 0; i--)
+                {
+                    if (Anchors[i] == null) Anchors.RemoveAt(i);
+                    else
+                    {
+                        if (Anchors[i].SlotKey == null) Anchors[i].SlotKey = string.Empty;
+                        Anchors[i].ChainIndex = Mathf.Clamp(Anchors[i].ChainIndex, -1, 63);
+                        Anchors[i].DepthRatio = Mathf.Clamp(Anchors[i].DepthRatio, 0.00f, 1.00f);
+                    }
+                }
+            }
         }
     }
 
+    /// <summary>
+    /// ユーザー管理の物理グループ（統合単位）。未所属スロットは OFF として扱われる。
+    /// </summary>
     [Serializable]
-    public class SkirtSlotOverride
+    public class PhysicsGroupConfig
     {
-        public string SlotKey = string.Empty;
-        public SkirtSlotMode Mode = SkirtSlotMode.Shared;
+        public string GroupId = PhysicsGroupIds.Default;
+        public string DisplayName = string.Empty;
         public string PresetName = string.Empty;
-        public int MaxDepth = 0;
+
+        /// <summary>
+        /// 遅延生成のグループ固有物理スナップショット。null の間は <see cref="PresetName"/> か
+        /// キャラ共通物理を参照し、ユーザーが実編集した瞬間のみ生成する。
+        /// </summary>
         public SPCRSkirtConfig CustomPhysics = null;
 
-        public SkirtSlotOverride Clone()
+        public bool AllowGrab = false;
+        public bool EnableSurfaceDeform = false;
+        public BodyColliderPartMask ColliderMask = BodyColliderPartMask.None;
+        public bool UseHandArmOuterPusher = true;
+        public float MovableLimitRadius = -1f;
+        public int ExecutionOrder = 0;
+
+        public PhysicsGroupConfig Clone()
         {
-            return new SkirtSlotOverride
+            return new PhysicsGroupConfig
+            {
+                GroupId = GroupId ?? string.Empty,
+                DisplayName = DisplayName ?? string.Empty,
+                PresetName = PresetName ?? string.Empty,
+                CustomPhysics = CustomPhysics != null ? CustomPhysics.ClonePhysicsSnapshot() : null,
+                AllowGrab = AllowGrab,
+                EnableSurfaceDeform = EnableSurfaceDeform,
+                ColliderMask = ColliderMask,
+                UseHandArmOuterPusher = UseHandArmOuterPusher,
+                MovableLimitRadius = MovableLimitRadius,
+                ExecutionOrder = ExecutionOrder
+            };
+        }
+
+        public void Normalize()
+        {
+            if (GroupId == null) GroupId = string.Empty;
+            if (DisplayName == null) DisplayName = string.Empty;
+            if (PresetName == null) PresetName = string.Empty;
+            if (MovableLimitRadius < 0f) MovableLimitRadius = -1f;
+            else if (MovableLimitRadius > 0.50f) MovableLimitRadius = 0.50f;
+            else if (MovableLimitRadius < 0.01f) MovableLimitRadius = 0.01f;
+            if (ExecutionOrder != 1) ExecutionOrder = 0;
+        }
+    }
+
+    /// <summary>スロット（経路ベース一意キー）の所属グループと深度上限。</summary>
+    [Serializable]
+    public class SlotGroupAssignment
+    {
+        public string SlotKey = string.Empty;
+        /// <summary>所属先グループ ID。空文字 "" = 明示的 OFF（未所属）。</summary>
+        public string GroupId = string.Empty;
+        public int MaxDepth = 0;
+
+        public SlotGroupAssignment Clone()
+        {
+            return new SlotGroupAssignment
             {
                 SlotKey = SlotKey ?? string.Empty,
-                Mode = Mode,
-                PresetName = PresetName ?? string.Empty,
-                MaxDepth = MaxDepth,
-                CustomPhysics = CustomPhysics != null ? CustomPhysics.ClonePhysicsSnapshot() : null
+                GroupId = GroupId ?? string.Empty,
+                MaxDepth = MaxDepth
             };
+        }
+
+        public void Normalize()
+        {
+            if (SlotKey == null) SlotKey = string.Empty;
+            if (GroupId == null) GroupId = string.Empty;
+            if (MaxDepth < 0) MaxDepth = 0;
+            else if (MaxDepth > 6) MaxDepth = 6;
+        }
+    }
+
+    /// <summary>1 部位（または左右対称ペア）分のコライダー形状・位置微調整パラメータ。</summary>
+    [Serializable]
+    public class ColliderPartTuning
+    {
+        public float RadiusScale = 1.0f;
+        public float RadiusOffset = 0.0f;
+        public float LengthScale = 1.0f;
+        public Vector3Dto PositionOffset = new Vector3Dto(0f, 0f, 0f);
+
+        public ColliderPartTuning Clone()
+        {
+            return new ColliderPartTuning
+            {
+                RadiusScale = RadiusScale,
+                RadiusOffset = RadiusOffset,
+                LengthScale = LengthScale,
+                PositionOffset = PositionOffset != null ? PositionOffset.Clone() : new Vector3Dto(0f, 0f, 0f)
+            };
+        }
+
+        public void Normalize()
+        {
+            RadiusScale = Mathf.Clamp(RadiusScale, 0.1f, 3.0f);
+            RadiusOffset = Mathf.Clamp(RadiusOffset, -0.20f, 0.20f);
+            LengthScale = Mathf.Clamp(LengthScale, 0.0f, 3.0f);
+            if (PositionOffset == null) PositionOffset = new Vector3Dto(0f, 0f, 0f);
+            PositionOffset.X = Mathf.Clamp(PositionOffset.X, -0.15f, 0.15f);
+            PositionOffset.Y = Mathf.Clamp(PositionOffset.Y, -0.15f, 0.15f);
+            PositionOffset.Z = Mathf.Clamp(PositionOffset.Z, -0.15f, 0.15f);
+        }
+    }
+
+    /// <summary>キャラ共通 BodyMesh コライダーの形状パラメータ（部位別 14 系統・左右対称ミラー）。</summary>
+    [Serializable]
+    public class CharacterColliderConfig
+    {
+        public float GlobalRadiusScale = 1.0f;
+        public float GlobalRadiusOffset = 0.0f;
+        public float GlobalLengthScale = 1.0f;
+        public float ColliderFriction = 0.12f;
+        public SPCRJointDynamicsCollider.ColliderForce SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Off;
+
+        public ColliderPartTuning Head = new ColliderPartTuning();
+        public ColliderPartTuning Neck = new ColliderPartTuning();
+        public ColliderPartTuning Chest = new ColliderPartTuning();
+        public ColliderPartTuning Bust = new ColliderPartTuning();
+        public ColliderPartTuning UpperWaist = new ColliderPartTuning();
+        public ColliderPartTuning Waist = new ColliderPartTuning();
+        public ColliderPartTuning Pelvis = new ColliderPartTuning();
+        public ColliderPartTuning Butt = new ColliderPartTuning();
+        public ColliderPartTuning Shoulder = new ColliderPartTuning();
+        public ColliderPartTuning UpperArm = new ColliderPartTuning();
+        public ColliderPartTuning Forearm = new ColliderPartTuning();
+        public ColliderPartTuning Hand = new ColliderPartTuning();
+        public ColliderPartTuning Thigh = new ColliderPartTuning();
+        public ColliderPartTuning Calf = new ColliderPartTuning();
+
+        /// <summary>マスターミュート（キャラ全体の部位一括 OFF）。</summary>
+        public BodyColliderPartMask DisabledParts = BodyColliderPartMask.None;
+
+        public ColliderPartTuning GetPartTuning(BodyColliderPartMask part, out bool mirrorLeftX)
+        {
+            mirrorLeftX = false;
+            switch (part)
+            {
+                case BodyColliderPartMask.Head: return Head;
+                case BodyColliderPartMask.Neck: return Neck;
+                case BodyColliderPartMask.Chest: return Chest;
+                case BodyColliderPartMask.BustL: mirrorLeftX = true; return Bust;
+                case BodyColliderPartMask.BustR: return Bust;
+                case BodyColliderPartMask.UpperWaist: return UpperWaist;
+                case BodyColliderPartMask.Waist: return Waist;
+                case BodyColliderPartMask.Pelvis: return Pelvis;
+                case BodyColliderPartMask.ButtL: mirrorLeftX = true; return Butt;
+                case BodyColliderPartMask.ButtR: return Butt;
+                case BodyColliderPartMask.ShoulderL: mirrorLeftX = true; return Shoulder;
+                case BodyColliderPartMask.ShoulderR: return Shoulder;
+                case BodyColliderPartMask.UpperArmL: mirrorLeftX = true; return UpperArm;
+                case BodyColliderPartMask.UpperArmR: return UpperArm;
+                case BodyColliderPartMask.ForearmL: mirrorLeftX = true; return Forearm;
+                case BodyColliderPartMask.ForearmR: return Forearm;
+                case BodyColliderPartMask.HandL: mirrorLeftX = true; return Hand;
+                case BodyColliderPartMask.HandR: return Hand;
+                case BodyColliderPartMask.ThighL: mirrorLeftX = true; return Thigh;
+                case BodyColliderPartMask.ThighR: return Thigh;
+                case BodyColliderPartMask.CalfL: mirrorLeftX = true; return Calf;
+                case BodyColliderPartMask.CalfR: return Calf;
+                default: return null;
+            }
+        }
+
+        private static ColliderPartTuning ClonePart(ColliderPartTuning p)
+        {
+            return p != null ? p.Clone() : new ColliderPartTuning();
+        }
+
+        private static ColliderPartTuning NormalizePart(ColliderPartTuning p)
+        {
+            if (p == null) p = new ColliderPartTuning();
+            p.Normalize();
+            return p;
+        }
+
+        public CharacterColliderConfig Clone()
+        {
+            return new CharacterColliderConfig
+            {
+                GlobalRadiusScale = GlobalRadiusScale,
+                GlobalRadiusOffset = GlobalRadiusOffset,
+                GlobalLengthScale = GlobalLengthScale,
+                ColliderFriction = ColliderFriction,
+                SurfaceColliderForce = SurfaceColliderForce,
+                Head = ClonePart(Head),
+                Neck = ClonePart(Neck),
+                Chest = ClonePart(Chest),
+                Bust = ClonePart(Bust),
+                UpperWaist = ClonePart(UpperWaist),
+                Waist = ClonePart(Waist),
+                Pelvis = ClonePart(Pelvis),
+                Butt = ClonePart(Butt),
+                Shoulder = ClonePart(Shoulder),
+                UpperArm = ClonePart(UpperArm),
+                Forearm = ClonePart(Forearm),
+                Hand = ClonePart(Hand),
+                Thigh = ClonePart(Thigh),
+                Calf = ClonePart(Calf),
+                DisabledParts = DisabledParts
+            };
+        }
+
+        public void Normalize()
+        {
+            GlobalRadiusScale = Mathf.Clamp(GlobalRadiusScale, 0.1f, 3.0f);
+            GlobalRadiusOffset = Mathf.Clamp(GlobalRadiusOffset, -0.20f, 0.20f);
+            GlobalLengthScale = Mathf.Clamp(GlobalLengthScale, 0.1f, 3.0f);
+            ColliderFriction = Mathf.Clamp(ColliderFriction, 0f, 1f);
+
+            Head = NormalizePart(Head);
+            Neck = NormalizePart(Neck);
+            Chest = NormalizePart(Chest);
+            Bust = NormalizePart(Bust);
+            UpperWaist = NormalizePart(UpperWaist);
+            Waist = NormalizePart(Waist);
+            Pelvis = NormalizePart(Pelvis);
+            Butt = NormalizePart(Butt);
+            Shoulder = NormalizePart(Shoulder);
+            UpperArm = NormalizePart(UpperArm);
+            Forearm = NormalizePart(Forearm);
+            Hand = NormalizePart(Hand);
+            Thigh = NormalizePart(Thigh);
+            Calf = NormalizePart(Calf);
         }
     }
 
@@ -123,7 +400,7 @@ namespace SPCRSkirt.Config
     [XmlRoot("SPCRSkirtConfig")]
     public class SPCRSkirtConfig
     {
-        public const int CurrentSchemaVersion = 12;
+        public const int CurrentSchemaVersion = 13;
         public const int MaxGrabSlots = 4;
 
         public int SchemaVersion = CurrentSchemaVersion;
@@ -250,29 +527,12 @@ namespace SPCRSkirt.Config
         public CurveDto FakeWavePowerCurve = CurveDto.Linear(0.0f, 1.0f);
         public CurveDto FakeWaveFreqCurve = CurveDto.Linear(0.0f, 2.0f);
 
-        // Collider Bridge
-        public ColliderSourceMode ColliderSource = ColliderSourceMode.BodyMesh;
-        public bool IncludeCalfColliders = true;
-        public bool LowerBodyCollidersOnly = true;
-        public bool IncludeHandArmColliders = false;
-        public bool IncludeWaistUpperColliders = false;
-        public float ColliderRadiusScale = 1.0f;
-        public float ColliderRadiusOffset = 0.0f;
-        public float ColliderLengthScale = 1.0f;
-        public float ThighColliderRadiusScale = 1.0f;
-        public float ThighColliderRadiusOffset = 0.0f;
-        public float ThighColliderLengthScale = 1.0f;
-        public float ButtColliderRadiusScale = 1.0f;
-        public float ButtColliderRadiusOffset = 0.0f;
-        public float WaistColliderRadiusScale = 1.0f;
-        public float WaistColliderRadiusOffset = 0.0f;
-        public float WaistColliderLengthScale = 1.0f;
-        public float ColliderFriction = 0.12f;
-        public SPCRJointDynamicsCollider.ColliderForce SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Off;
-        public bool IncludeFloorCollider = true;
-        [XmlArray("ExcludedColliderNames")]
-        [XmlArrayItem("Name")]
-        public List<string> ExcludedColliderNames = new List<string>();
+        // Collider Bridge (キャラ共通 BodyMesh 形状)
+        // NOTE: 旧 ColliderSourceMode / LowerBodyCollidersOnly / IncludeCalfColliders /
+        // IncludeWaistUpperColliders / IncludeHandArmColliders / IncludeFloorCollider /
+        // ExcludedColliderNames は SchemaVersion 13 クリーンスタートで完全廃止。
+        // 部位ごとの有効・無効は Colliders.DisabledParts と各グループの ColliderMask で表現する。
+        public CharacterColliderConfig Colliders = new CharacterColliderConfig();
 
         // Surface Deform (second-layer mesh correction)
         public bool EnableSurfaceDeform = false;
@@ -295,9 +555,18 @@ namespace SPCRSkirt.Config
         public float GrabExcludePushRadius = 0.06f;
         public float GrabMaxVertexOffset = 0.06f;
 
-        [XmlArray("SlotOverrides")]
-        [XmlArrayItem("Slot")]
-        public List<SkirtSlotOverride> SlotOverrides = new List<SkirtSlotOverride>();
+        // ユーザー管理の物理グループ。
+        // NOTE: Do not initialize these lists inline. XmlSerializer appends deserialized
+        // items to a non-null collection field, which would duplicate the defaults and
+        // make EnsureGroupsNormalized() discard the loaded values. Build them lazily instead.
+        [XmlArray("Groups")]
+        [XmlArrayItem("Group")]
+        public List<PhysicsGroupConfig> Groups;
+
+        // スロット → グループの明示割当（エントリが無いスロットのみ初回自動振り分け）。
+        [XmlArray("SlotAssignments")]
+        [XmlArrayItem("Assignment")]
+        public List<SlotGroupAssignment> SlotAssignments;
 
         public static List<SkirtGrabSlotConfig> CreateDefaultGrabSlots()
         {
@@ -324,124 +593,252 @@ namespace SPCRSkirt.Config
             GrabMaxVertexOffset = Mathf.Clamp(GrabMaxVertexOffset, 0.005f, 0.20f);
         }
 
-        public SkirtSlotOverride FindSlotOverride(string slotKey)
+        /// <summary>
+        /// グループコレクションを遅延構築する（null 初期値規約の維持）。
+        /// 既定グループ "skirt" は常に先頭で 1 つだけ存在する。
+        /// </summary>
+        public void EnsureGroupsNormalized()
         {
-            if (string.IsNullOrEmpty(slotKey) || SlotOverrides == null) return null;
-            for (int i = 0; i < SlotOverrides.Count; i++)
+            if (Groups == null) Groups = new List<PhysicsGroupConfig>();
+
+            for (int i = Groups.Count - 1; i >= 0; i--)
             {
-                if (SlotOverrides[i] != null && string.Equals(SlotOverrides[i].SlotKey, slotKey, StringComparison.Ordinal))
-                    return SlotOverrides[i];
+                if (Groups[i] == null) Groups.RemoveAt(i);
+            }
+
+            // 既定グループを先頭へ寄せる（削除不可のアンカー）。
+            int defaultIndex = -1;
+            for (int i = 0; i < Groups.Count; i++)
+            {
+                if (Groups[i].GroupId == PhysicsGroupIds.Default)
+                {
+                    defaultIndex = i;
+                    break;
+                }
+            }
+            if (defaultIndex < 0)
+            {
+                Groups.Insert(0, CreateDefaultPhysicsGroup());
+            }
+            else if (defaultIndex > 0)
+            {
+                var def = Groups[defaultIndex];
+                Groups.RemoveAt(defaultIndex);
+                Groups.Insert(0, def);
+            }
+
+            // GroupId の重複を除去（後勝ちを保持）。
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = Groups.Count - 1; i >= 1; i--)
+            {
+                var g = Groups[i];
+                if (g.GroupId == null) g.GroupId = string.Empty;
+                if (g.GroupId.Length == 0 || !seen.Add(g.GroupId))
+                {
+                    Groups.RemoveAt(i);
+                }
+            }
+
+            for (int i = 0; i < Groups.Count; i++)
+            {
+                var g = Groups[i];
+                g.Normalize();
+                if (g.CustomPhysics != null)
+                {
+                    g.CustomPhysics.EnsureNonNullFields();
+                }
+            }
+
+            if (SlotAssignments == null) SlotAssignments = new List<SlotGroupAssignment>();
+            var seenSlots = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = SlotAssignments.Count - 1; i >= 0; i--)
+            {
+                var a = SlotAssignments[i];
+                if (a == null)
+                {
+                    SlotAssignments.RemoveAt(i);
+                    continue;
+                }
+                a.Normalize();
+                if (a.SlotKey.Length == 0 || !seenSlots.Add(a.SlotKey))
+                {
+                    SlotAssignments.RemoveAt(i);
+                }
+            }
+
+            if (Colliders == null) Colliders = new CharacterColliderConfig();
+            Colliders.Normalize();
+        }
+
+        public static PhysicsGroupConfig CreateDefaultPhysicsGroup()
+        {
+            return new PhysicsGroupConfig
+            {
+                GroupId = PhysicsGroupIds.Default,
+                DisplayName = "Skirt",
+                PresetName = string.Empty,
+                AllowGrab = true,
+                EnableSurfaceDeform = true,
+                ColliderMask = BodyColliderPartMask.LowerBodyPreset,
+                UseHandArmOuterPusher = true,
+                MovableLimitRadius = -1f,
+                ExecutionOrder = 0
+            };
+        }
+
+        public PhysicsGroupConfig FindGroup(string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId) || Groups == null) return null;
+            for (int i = 0; i < Groups.Count; i++)
+            {
+                var g = Groups[i];
+                if (g != null && string.Equals(g.GroupId, groupId, StringComparison.Ordinal))
+                    return g;
             }
             return null;
         }
 
-        public SkirtSlotOverride GetOrCreateSlotOverride(string slotKey)
+        public PhysicsGroupConfig GetOrCreateGroup(string groupId)
         {
-            if (string.IsNullOrEmpty(slotKey)) return null;
-            if (SlotOverrides == null) SlotOverrides = new List<SkirtSlotOverride>();
-            for (int i = 0; i < SlotOverrides.Count; i++)
-            {
-                var ov = SlotOverrides[i];
-                if (ov != null && ov.CustomPhysics != null)
-                {
-                    ov.CustomPhysics.SlotOverrides = null;
-                    ov.CustomPhysics.EnsureNonNullFields();
-                }
-            }
-            var existing = FindSlotOverride(slotKey);
+            EnsureGroupsNormalized();
+            var existing = FindGroup(groupId);
             if (existing != null) return existing;
-            var created = new SkirtSlotOverride { SlotKey = slotKey };
-            SlotOverrides.Add(created);
+            var created = new PhysicsGroupConfig
+            {
+                GroupId = groupId ?? string.Empty,
+                DisplayName = groupId ?? string.Empty
+            };
+            Groups.Add(created);
             return created;
         }
 
-        public SkirtSlotMode GetSlotMode(string slotKey)
+        public SlotGroupAssignment FindSlotAssignment(string slotKey)
         {
-            return GetSlotMode(slotKey, SkirtSlotMode.Shared);
+            if (string.IsNullOrEmpty(slotKey) || SlotAssignments == null) return null;
+            for (int i = 0; i < SlotAssignments.Count; i++)
+            {
+                var a = SlotAssignments[i];
+                if (a != null && string.Equals(a.SlotKey, slotKey, StringComparison.Ordinal))
+                    return a;
+            }
+            return null;
         }
 
-        /// <summary>SlotOverrides にエントリがあればその Mode、無ければ defaultMode を返す。</summary>
-        public SkirtSlotMode GetSlotMode(string slotKey, SkirtSlotMode defaultMode)
+        public SlotGroupAssignment GetOrCreateSlotAssignment(string slotKey)
         {
-            var ov = FindSlotOverride(slotKey);
-            return ov != null ? ov.Mode : defaultMode;
+            if (string.IsNullOrEmpty(slotKey)) return null;
+            EnsureGroupsNormalized();
+            var existing = FindSlotAssignment(slotKey);
+            if (existing != null) return existing;
+            var created = new SlotGroupAssignment { SlotKey = slotKey };
+            SlotAssignments.Add(created);
+            return created;
         }
 
-        public string GetSlotPresetName(string slotKey)
+        /// <summary>スロットの所属グループ ID（未所属なら空文字）。</summary>
+        public string GetSlotGroupId(string slotKey)
         {
-            var ov = FindSlotOverride(slotKey);
-            if (ov != null && !string.IsNullOrEmpty(ov.PresetName))
-                return ov.PresetName;
-            return PresetName;
+            var a = FindSlotAssignment(slotKey);
+            return a != null ? a.GroupId : string.Empty;
+        }
+
+        /// <summary>
+        /// スロットに割当エントリがあるか（＝ユーザーが所属を変更したか）。
+        /// エントリが無いスロットのみ既定グループへの自動振り分けを行う。
+        /// </summary>
+        public bool HasSlotAssignment(string slotKey)
+        {
+            return FindSlotAssignment(slotKey) != null;
+        }
+
+        /// <summary>
+        /// スロットの所属グループ ID を、既定の自動振り分けを含めて解決する。
+        /// 割当エントリが無い場合のみ <paramref name="defaultGroupId"/> を採用する。
+        /// </summary>
+        public string ResolveSlotGroupId(string slotKey, string defaultGroupId)
+        {
+            var a = FindSlotAssignment(slotKey);
+            if (a != null) return a.GroupId ?? string.Empty;
+            return defaultGroupId ?? string.Empty;
         }
 
         public int GetSlotMaxDepth(string slotKey)
         {
-            return FindSlotOverride(slotKey)?.MaxDepth ?? 0;
+            var a = FindSlotAssignment(slotKey);
+            return a != null ? a.MaxDepth : 0;
         }
 
+        /// <summary>割当済みだが現在のキャラに存在しないスロットキーを列挙する（掃除ボタン用）。</summary>
+        public int RemoveUnusedSlotAssignments(HashSet<string> liveSlotKeys)
+        {
+            if (SlotAssignments == null || liveSlotKeys == null) return 0;
+            int removed = 0;
+            for (int i = SlotAssignments.Count - 1; i >= 0; i--)
+            {
+                var a = SlotAssignments[i];
+                if (a == null || !liveSlotKeys.Contains(a.SlotKey))
+                {
+                    SlotAssignments.RemoveAt(i);
+                    removed++;
+                }
+            }
+            return removed;
+        }
+
+        /// <summary>
+        /// グループ固有物理の遅延生成用スナップショット。グループ割当・Grab 設定は含めない。
+        /// </summary>
         public SPCRSkirtConfig ClonePhysicsSnapshot()
         {
-            var prevOverrides = SlotOverrides;
-            SlotOverrides = null;
+            var prevGroups = Groups;
+            var prevAssignments = SlotAssignments;
+            Groups = null;
+            SlotAssignments = null;
             try
             {
                 var snap = Clone();
                 snap.SchemaVersion = CurrentSchemaVersion;
-                snap.SlotOverrides = null;
+                snap.Groups = null;
+                snap.SlotAssignments = null;
                 return snap;
             }
             finally
             {
-                SlotOverrides = prevOverrides;
+                Groups = prevGroups;
+                SlotAssignments = prevAssignments;
             }
         }
 
 #if !SPCRSKIRT_OFFLINE_TEST
-        public SPCRSkirtConfig GetOrCreateEditablePhysics(string slotKey)
-        {
-            return GetOrCreateEditablePhysics(slotKey, SkirtSlotMode.Shared);
-        }
-
         /// <summary>
-        /// 読み取り専用表示用。CustomPhysics の実体が無ければプリセットまたはキャラ共通を返す（実体は生成しない）。
+        /// 読み取り専用表示用。グループの CustomPhysics が無ければプリセットまたはキャラ共通を返す
+        /// （実体は生成しない）。
         /// </summary>
-        public SPCRSkirtConfig GetEditablePhysicsReadOnly(string slotKey, SkirtSlotMode defaultMode)
+        public SPCRSkirtConfig GetEditablePhysicsReadOnly(string groupId)
         {
-            if (string.IsNullOrEmpty(slotKey)) return this;
-            var ov = FindSlotOverride(slotKey);
-            SkirtSlotMode mode = ov != null ? ov.Mode : defaultMode;
-            if (mode == SkirtSlotMode.Shared) return this;
-            if (mode == SkirtSlotMode.Exclude) return null;
-            if (ov != null && ov.CustomPhysics != null) return ov.CustomPhysics;
-            var preset = (ov != null && !string.IsNullOrEmpty(ov.PresetName)) ? PresetManager.LoadPreset(ov.PresetName) : null;
+            if (string.IsNullOrEmpty(groupId)) return this;
+            var group = FindGroup(groupId);
+            if (group == null) return this;
+            if (group.CustomPhysics != null) return group.CustomPhysics;
+            var preset = !string.IsNullOrEmpty(group.PresetName) ? PresetManager.LoadPreset(group.PresetName) : null;
             return preset ?? this;
         }
 
         /// <summary>
-        /// ユーザーが実際に物理値を編集する瞬間にだけ呼ぶこと。Custom(Detach) の CustomPhysics スナップショットを遅延生成する。
+        /// ユーザーが実際に物理値を編集する瞬間にだけ呼ぶこと。グループ固有 CustomPhysics を遅延生成する。
         /// </summary>
-        public SPCRSkirtConfig GetOrCreateEditablePhysics(string slotKey, SkirtSlotMode defaultMode)
+        public SPCRSkirtConfig GetOrCreateEditablePhysics(string groupId)
         {
-            if (string.IsNullOrEmpty(slotKey)) return this;
-            var ov = FindSlotOverride(slotKey);
-            SkirtSlotMode mode = ov != null ? ov.Mode : defaultMode;
-            if (mode == SkirtSlotMode.Shared) return this;
-            if (mode == SkirtSlotMode.Exclude) return null;
-            if (ov == null)
+            if (string.IsNullOrEmpty(groupId)) return this;
+            EnsureGroupsNormalized();
+            var group = GetOrCreateGroup(groupId);
+            if (group.CustomPhysics == null)
             {
-                ov = GetOrCreateSlotOverride(slotKey);
-                ov.Mode = mode;
+                var preset = !string.IsNullOrEmpty(group.PresetName) ? PresetManager.LoadPreset(group.PresetName) : null;
+                group.CustomPhysics = (preset ?? this).ClonePhysicsSnapshot();
             }
-
-            if (ov.CustomPhysics == null)
-            {
-                var preset = !string.IsNullOrEmpty(ov.PresetName) ? PresetManager.LoadPreset(ov.PresetName) : null;
-                ov.CustomPhysics = (preset ?? this).ClonePhysicsSnapshot();
-            }
-            ov.CustomPhysics.SlotOverrides = null;
-            ov.CustomPhysics.EnsureNonNullFields();
-            return ov.CustomPhysics;
+            group.CustomPhysics.EnsureNonNullFields();
+            return group.CustomPhysics;
         }
 #endif
 
@@ -552,28 +949,7 @@ namespace SPCRSkirt.Config
         public void CopyCharacterGlobalFrom(SPCRSkirtConfig src)
         {
             if (src == null) return;
-            ColliderSource = src.ColliderSource;
-            IncludeCalfColliders = src.IncludeCalfColliders;
-            LowerBodyCollidersOnly = src.LowerBodyCollidersOnly;
-            IncludeHandArmColliders = src.IncludeHandArmColliders;
-            IncludeWaistUpperColliders = src.IncludeWaistUpperColliders;
-            ColliderRadiusScale = src.ColliderRadiusScale;
-            ColliderRadiusOffset = src.ColliderRadiusOffset;
-            ColliderLengthScale = src.ColliderLengthScale;
-            ThighColliderRadiusScale = src.ThighColliderRadiusScale;
-            ThighColliderRadiusOffset = src.ThighColliderRadiusOffset;
-            ThighColliderLengthScale = src.ThighColliderLengthScale;
-            ButtColliderRadiusScale = src.ButtColliderRadiusScale;
-            ButtColliderRadiusOffset = src.ButtColliderRadiusOffset;
-            WaistColliderRadiusScale = src.WaistColliderRadiusScale;
-            WaistColliderRadiusOffset = src.WaistColliderRadiusOffset;
-            WaistColliderLengthScale = src.WaistColliderLengthScale;
-            ColliderFriction = src.ColliderFriction;
-            SurfaceColliderForce = src.SurfaceColliderForce;
-            IncludeFloorCollider = src.IncludeFloorCollider;
-            ExcludedColliderNames = src.ExcludedColliderNames != null
-                ? new List<string>(src.ExcludedColliderNames)
-                : new List<string>();
+            Colliders = src.Colliders != null ? src.Colliders.Clone() : new CharacterColliderConfig();
             AutoTrimUnweightedTail = src.AutoTrimUnweightedTail;
             AutoTrackParentBoneEdits = src.AutoTrackParentBoneEdits;
             UseExactCaptureStep = src.UseExactCaptureStep;
@@ -625,7 +1001,7 @@ namespace SPCRSkirt.Config
         }
 
 #if !SPCRSKIRT_OFFLINE_TEST
-        public void ApplyTo(SPCRJointDynamicsController ctrl, bool resolvedLoop)
+        public void ApplyTo(SPCRJointDynamicsController ctrl, bool resolvedLoop, float movableLimitRadius = -1f)
         {
             if (ctrl == null) return;
 
@@ -728,11 +1104,13 @@ namespace SPCRSkirt.Config
 
             if (ctrl.PointTbl != null)
             {
+                float limitRadius = movableLimitRadius < 0f ? -1f : movableLimitRadius;
                 for (int i = 0; i < ctrl.PointTbl.Length; i++)
                 {
                     if (ctrl.PointTbl[i] != null)
                     {
                         ctrl.PointTbl[i]._PointRadius = Mathf.Max(0f, PointRadius);
+                        ctrl.PointTbl[i]._MovableLimitRadius = limitRadius;
                     }
                 }
             }
@@ -742,6 +1120,7 @@ namespace SPCRSkirt.Config
         public string ToXml()
         {
             EnsureGrabSlotsNormalized();
+            EnsureGroupsNormalized();
 
             var settings = new XmlWriterSettings
             {
@@ -761,13 +1140,21 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>
+        /// XML から設定を読む。スキーマが古い（<see cref="CurrentSchemaVersion"/> 未満）場合は
+        /// 既定オブジェクトではなく <c>null</c> を返す。クリーンスタート規約により旧 XML は破棄し、
+        /// <c>PresetManager.Initialize()</c> の「旧スキーマの組み込みプリセットを再生成する」条件を
+        /// 壊さない。
+        /// </summary>
         public static SPCRSkirtConfig FromXml(string xml)
         {
             if (string.IsNullOrEmpty(xml)) return null;
             using (var sr = new StringReader(xml))
             {
                 var cfg = Serializer.Deserialize(sr) as SPCRSkirtConfig;
-                cfg?.EnsureNonNullFields();
+                if (cfg == null) return null;
+                if (cfg.SchemaVersion < CurrentSchemaVersion) return null;
+                cfg.EnsureNonNullFields();
                 return cfg;
             }
         }
@@ -775,20 +1162,9 @@ namespace SPCRSkirt.Config
         public void EnsureNonNullFields()
         {
             if (ExcludedBoneKeywords == null) ExcludedBoneKeywords = new List<string>();
-            if (ExcludedColliderNames == null) ExcludedColliderNames = new List<string>();
-            if (SlotOverrides == null) SlotOverrides = new List<SkirtSlotOverride>();
             EnsureGrabSlotsNormalized();
-            for (int i = 0; i < SlotOverrides.Count; i++)
-            {
-                var ov = SlotOverrides[i];
-                if (ov != null && ov.CustomPhysics != null)
-                {
-                    ov.CustomPhysics.SlotOverrides = null;
-                    ov.CustomPhysics.EnsureNonNullFields();
-                }
-            }
+            EnsureGroupsNormalized();
             DeduplicateIgnoreCase(ExcludedBoneKeywords);
-            DeduplicateIgnoreCase(ExcludedColliderNames);
             if (Gravity == null) Gravity = new Vector3Dto(0f, -9.8f, 0f);
             if (WindForce == null) WindForce = new Vector3Dto(0f, 0f, 0f);
             if (WindForcePowerToAnimationBlendRatioCurve == null) WindForcePowerToAnimationBlendRatioCurve = CurveDto.Constant(0f);
@@ -842,7 +1218,17 @@ namespace SPCRSkirt.Config
 
         public SPCRSkirtConfig Clone()
         {
-            return FromXml(ToXml()) ?? new SPCRSkirtConfig();
+            // 旧スキーマの値が残っていても Clone は現行スキーマとして往復させる。
+            int prevVersion = SchemaVersion;
+            try
+            {
+                SchemaVersion = CurrentSchemaVersion;
+                return FromXml(ToXml()) ?? new SPCRSkirtConfig();
+            }
+            finally
+            {
+                SchemaVersion = prevVersion;
+            }
         }
     }
 }

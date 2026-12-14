@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
 using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
@@ -23,6 +24,8 @@ namespace SPCRSkirt.UI
         {
             Basic,
             Advanced,
+            Colliders,
+            Grab,
             Settings
         }
 
@@ -55,7 +58,7 @@ namespace SPCRSkirt.UI
         private string _xmlFileName = "skirt_config.xml";
         private string _statusMessage = "";
         private string _excludedBonesInput = "";
-        private string _excludedCollidersInput = "";
+        private string _newGroupName = "";
         private SpcrSkirtCharaController _lastTarget;
         private SpcrSkirtCharaController _lastSlotRefreshTarget;
         private OCIChar _timelineOci;
@@ -72,6 +75,7 @@ namespace SPCRSkirt.UI
         private SPCRSkirtConfig _scratchPhysics;
         private string _scratchPhysicsKey = string.Empty;
         private bool _showOtherGroups = false;
+        private bool _showSingleChain = false;
 
         private SpcrSkirtTheme _theme;
 
@@ -322,7 +326,7 @@ namespace SPCRSkirt.UI
 
             for (int i = 0; i < slots.Count; i++)
             {
-                if (cfg.GetSlotMode(slots[i].SlotKey, slots[i].DefaultMode) != SkirtSlotMode.Exclude)
+                if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId)))
                 {
                     _selectedSlotKey = slots[i].SlotKey;
                     return;
@@ -352,18 +356,19 @@ namespace SPCRSkirt.UI
             }
 
             string label = found != null ? found.DisplayName : _selectedSlotKey;
-            var mode = target.Config.GetSlotMode(_selectedSlotKey, found != null ? found.DefaultMode : SkirtSlotMode.Shared);
-            switch (mode)
+            var groupId = target.Config.ResolveSlotGroupId(_selectedSlotKey,
+                found != null ? found.DefaultGroupId : PhysicsGroupIds.Default);
+            if (string.IsNullOrEmpty(groupId))
             {
-                case SkirtSlotMode.Detach:
-                    scopeTag = $"[Slot: {label}]";
-                    break;
-                case SkirtSlotMode.Exclude:
-                    scopeTag = $"[Exclude / OFF: {label}]";
-                    break;
-                default:
-                    scopeTag = slots.Count >= 2 ? "[Shared Group]" : $"[Slot: {label}]";
-                    break;
+                scopeTag = $"[Exclude / OFF: {label}]";
+            }
+            else if (target.Config.GetSlotGroupId(_selectedSlotKey) == groupId && slots.Count >= 2)
+            {
+                scopeTag = $"[Group: {groupId}]";
+            }
+            else
+            {
+                scopeTag = $"[Slot: {label}]";
             }
             return label;
         }
@@ -374,7 +379,6 @@ namespace SPCRSkirt.UI
             InvalidateScratchPhysics();
             if (target == null) return;
             _excludedBonesInput = string.Join(", ", target.Config.ExcludedBoneKeywords.ToArray());
-            _excludedCollidersInput = string.Join(", ", target.Config.ExcludedColliderNames.ToArray());
         }
 
         private void DrawTopHeader(SpcrSkirtCharaController target)
@@ -505,12 +509,15 @@ namespace SPCRSkirt.UI
                     var loaded = PresetManager.LoadPreset(presets[_selectedPresetIndex]);
                     if (loaded != null && editablePhysics != null)
                     {
-                        var leftOv = leftSlot != null ? cfg.FindSlotOverride(leftSlot.SlotKey) : null;
-                        if (leftOv != null && leftOv.Mode == SkirtSlotMode.Detach)
+                        var leftGroupId = leftSlot != null
+                            ? cfg.ResolveSlotGroupId(leftSlot.SlotKey, leftSlot.DefaultGroupId)
+                            : string.Empty;
+                        if (!string.IsNullOrEmpty(leftGroupId))
                         {
-                            // Custom slots only reference the preset; CustomPhysics stays unmaterialized until a manual edit.
-                            leftOv.PresetName = presets[_selectedPresetIndex];
-                            leftOv.CustomPhysics = null;
+                            // Group-owned physics: the preset is applied to the group.
+                            var grp = cfg.GetOrCreateGroup(leftGroupId);
+                            grp.PresetName = presets[_selectedPresetIndex];
+                            grp.CustomPhysics = null;
                             InvalidateScratchPhysics();
                         }
                         else
@@ -677,7 +684,9 @@ namespace SPCRSkirt.UI
             GUILayout.BeginHorizontal(_theme.TabContainerStyle);
             if (GUILayout.Button("Basic", _currentTab == Tab.Basic ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = Tab.Basic;
             if (GUILayout.Button("Advanced", _currentTab == Tab.Advanced ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = Tab.Advanced;
-            if (GUILayout.Button("Settings (Global)", _currentTab == Tab.Settings ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = Tab.Settings;
+            if (GUILayout.Button("Colliders", _currentTab == Tab.Colliders ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = Tab.Colliders;
+            if (GUILayout.Button("Grab", _currentTab == Tab.Grab ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = Tab.Grab;
+            if (GUILayout.Button("Settings", _currentTab == Tab.Settings ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = Tab.Settings;
             GUILayout.EndHorizontal();
             if (_currentTab != prevTab)
             {
@@ -713,6 +722,12 @@ namespace SPCRSkirt.UI
                 case Tab.Advanced:
                     DrawAdvancedTab(target, cfg, scopeTag);
                     break;
+                case Tab.Colliders:
+                    DrawCollidersTab(target, cfg);
+                    break;
+                case Tab.Grab:
+                    DrawGrabTab(target, cfg);
+                    break;
                 case Tab.Settings:
                     DrawSettingsTab(target, cfg);
                     break;
@@ -747,11 +762,11 @@ namespace SPCRSkirt.UI
 
         private void DrawSkirtSlotsCard(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, string selectedSlotLabel)
         {
-            bool hasNonSharedOverride = cfg.SlotOverrides != null &&
-                cfg.SlotOverrides.Exists(o => o != null && (o.Mode != SkirtSlotMode.Shared || o.MaxDepth >= 2));
+            bool hasNonDefaultAssignment = cfg.SlotAssignments != null &&
+                cfg.SlotAssignments.Exists(o => o != null && (!string.IsNullOrEmpty(o.GroupId) || o.MaxDepth >= 2));
 
             var slots = target.DetectedSkirtSlots;
-            if (slots.Count == 0 && !hasNonSharedOverride) return;
+            if (slots.Count == 0 && !hasNonDefaultAssignment) return;
 
             GUILayout.BeginVertical(_theme.CardStyle);
             GUILayout.BeginHorizontal();
@@ -763,9 +778,12 @@ namespace SPCRSkirt.UI
 
             // Primary Slots: all system A slots, plus system B slots that are not sitting in the folded Exclude list.
             int otherCount = 0;
+            int singleChainCount = 0;
             for (int s = 0; s < slots.Count; s++)
             {
-                if (IsFoldedGroup(cfg, slots[s])) otherCount++;
+                if (!IsFoldedGroup(cfg, slots[s])) continue;
+                if (IsSingleChainSlot(slots[s])) singleChainCount++;
+                else otherCount++;
             }
 
             for (int s = 0; s < slots.Count; s++)
@@ -793,6 +811,33 @@ namespace SPCRSkirt.UI
                     {
                         var slot = slots[s];
                         if (!IsFoldedGroup(cfg, slot)) continue;
+                        if (IsSingleChainSlot(slot)) continue;
+                        DrawSlotRow(target, cfg, slot);
+                    }
+                }
+            }
+
+            if (singleChainCount > 0)
+            {
+                GUILayout.Space(4f);
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button((_showSingleChain ? "▼ " : "▶ ") + $"Single-Chain Accessories ({singleChainCount})",
+                        _theme.ButtonStyle, GUILayout.ExpandWidth(true)))
+                {
+                    _showSingleChain = !_showSingleChain;
+                }
+                GUILayout.EndHorizontal();
+
+                if (_showSingleChain)
+                {
+                    GUILayout.Label(
+                        "Single-chain slots are OFF by default. Assign one to a group to drive it explicitly.",
+                        _theme.SmallMutedStyle);
+                    for (int s = 0; s < slots.Count; s++)
+                    {
+                        var slot = slots[s];
+                        if (!IsFoldedGroup(cfg, slot)) continue;
+                        if (!IsSingleChainSlot(slot)) continue;
                         DrawSlotRow(target, cfg, slot);
                     }
                 }
@@ -801,19 +846,24 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>1 本鎖スロットか（多チェーン候補と分けて表示するため）。</summary>
+        private static bool IsSingleChainSlot(SkirtSlotInfo slot)
+        {
+            return slot != null && slot.ChainCount <= 1;
+        }
+
         /// <summary>System B groups that default to Exclude and are still Exclude live in the folded section.</summary>
         private static bool IsFoldedGroup(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
         {
             if (slot == null || !slot.IsIndependent) return false;
-            if (slot.DefaultMode != SkirtSlotMode.Exclude) return false;
-            return cfg.GetSlotMode(slot.SlotKey, slot.DefaultMode) == SkirtSlotMode.Exclude;
+            if (!slot.DefaultExclude) return false;
+            return string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId));
         }
 
         private void DrawSlotRow(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot)
         {
-            var ov = cfg.FindSlotOverride(slot.SlotKey);
-            var mode = ov != null ? ov.Mode : slot.DefaultMode;
-            int maxDepth = ov?.MaxDepth ?? 0;
+            string currentGroupId = cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
+            int maxDepth = cfg.GetSlotMaxDepth(slot.SlotKey);
             bool isSelected = string.Equals(slot.SlotKey, _selectedSlotKey, StringComparison.Ordinal);
             bool isIndependent = slot.IsIndependent;
 
@@ -827,19 +877,19 @@ namespace SPCRSkirt.UI
                 _numericBuffers.Clear();
             }
 
-            DrawModeButton(target, cfg, slot, mode, SkirtSlotMode.Shared, "Shared", 56f);
-            DrawModeButton(target, cfg, slot, mode, SkirtSlotMode.Detach, isIndependent ? "Custom" : "Detach", 56f);
-            DrawModeButton(target, cfg, slot, mode, SkirtSlotMode.Exclude, "Exclude", 60f);
+            DrawGroupButton(target, cfg, slot, currentGroupId, string.Empty, "OFF", 48f);
+            DrawGroupButton(target, cfg, slot, currentGroupId, PhysicsGroupIds.Default, "Default", 62f);
+            DrawGroupDropdown(target, cfg, slot, currentGroupId);
             GUILayout.EndHorizontal();
 
-            if (mode != SkirtSlotMode.Exclude)
+            if (!string.IsNullOrEmpty(currentGroupId))
             {
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Max Depth:", _theme.SmallMutedStyle, GUILayout.Width(68f));
-                DrawDepthButton(target, cfg, slot.SlotKey, maxDepth, 0, "Auto", 42f);
+                DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, 0, "Auto", 42f);
                 for (int d = 2; d <= 6; d++)
                 {
-                    DrawDepthButton(target, cfg, slot.SlotKey, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 26f);
+                    DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 26f);
                 }
                 GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
@@ -869,33 +919,70 @@ namespace SPCRSkirt.UI
             return parts.Count == 0 ? string.Empty : string.Join(" ", parts.ToArray());
         }
 
-        private void DrawModeButton(
+        private void DrawGroupButton(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
             SkirtSlotInfo slot,
-            SkirtSlotMode currentMode,
-            SkirtSlotMode buttonMode,
+            string currentGroupId,
+            string buttonGroupId,
             string label,
             float width)
         {
-            bool active = currentMode == buttonMode;
+            bool active = string.Equals(currentGroupId, buttonGroupId, StringComparison.Ordinal);
             bool clicked = GUILayout.Button(label, active ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(width));
 
             if (clicked && !active)
             {
-                // Do not materialize CustomPhysics here; it is created lazily on the first real edit.
-                cfg.GetOrCreateSlotOverride(slot.SlotKey).Mode = buttonMode;
-                _selectedSlotKey = slot.SlotKey;
-                _numericBuffers.Clear();
-                InvalidateScratchPhysics();
-                target.ApplyConfigAndRebuild(cfg);
+                AssignSlotGroup(target, cfg, slot, buttonGroupId);
             }
+        }
+
+        /// <summary>グループ一覧からの選択（既定グループ以外のユーザー定義グループも選べる）。</summary>
+        private void DrawGroupDropdown(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot, string currentGroupId)
+        {
+            cfg.EnsureGroupsNormalized();
+            var groupIds = new List<string>();
+            for (int i = 0; i < cfg.Groups.Count; i++)
+            {
+                var g = cfg.Groups[i];
+                if (g == null || string.IsNullOrEmpty(g.GroupId)) continue;
+                if (g.GroupId == PhysicsGroupIds.Default) continue;
+                groupIds.Add(g.GroupId);
+            }
+
+            if (groupIds.Count == 0) return;
+
+            int selected = groupIds.IndexOf(currentGroupId);
+            var options = new string[groupIds.Count + 1];
+            options[0] = "--";
+            for (int i = 0; i < groupIds.Count; i++) options[i + 1] = groupIds[i];
+
+            // ランタイム DLL では EditorGUILayout を使えないため、GUILayout ベースの巡回ボタンで代替する。
+            string buttonLabel = selected >= 0 ? options[selected + 1] : options[0];
+            if (GUILayout.Button(buttonLabel, _theme.TextFieldStyle, GUILayout.Width(96f)))
+            {
+                int next = selected + 1;
+                if (next >= groupIds.Count) next = -1;
+                if (next >= 0) AssignSlotGroup(target, cfg, slot, groupIds[next]);
+            }
+        }
+
+        private void AssignSlotGroup(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot, string groupId)
+        {
+            var assignment = cfg.GetOrCreateSlotAssignment(slot.SlotKey);
+            if (assignment == null) return;
+            assignment.GroupId = groupId ?? string.Empty;
+            _selectedSlotKey = slot.SlotKey;
+            _numericBuffers.Clear();
+            InvalidateScratchPhysics();
+            target.ApplyConfigAndRebuild(cfg);
         }
 
         private void DrawDepthButton(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
             string slotKey,
+            string currentGroupId,
             int currentDepth,
             int buttonDepth,
             string label,
@@ -906,7 +993,15 @@ namespace SPCRSkirt.UI
 
             if (clicked && !active)
             {
-                cfg.GetOrCreateSlotOverride(slotKey).MaxDepth = buttonDepth;
+                // 初回自動振り分け状態（SlotAssignments 未登録）のまま MaxDepth を変更したときに
+                // 新規作成されたエントリが GroupId = "" (OFF) にならないよう、現在所属中のグループを引き継ぐ。
+                bool wasUnassignedEntry = cfg.FindSlotAssignment(slotKey) == null;
+                var assignment = cfg.GetOrCreateSlotAssignment(slotKey);
+                if (wasUnassignedEntry)
+                {
+                    assignment.GroupId = currentGroupId ?? string.Empty;
+                }
+                assignment.MaxDepth = buttonDepth;
                 target.ApplyConfigAndRebuild(cfg);
             }
         }
@@ -978,6 +1073,19 @@ namespace SPCRSkirt.UI
             return null;
         }
 
+        /// <summary>
+        /// 選択中スロットの所属グループ ID を返す（Timeline 送信先 / ISSUE-004 対応）。
+        /// 未所属（OFF）の場合は既定グループ（"skirt"）へフォールバックする（6.3 節）。
+        /// </summary>
+        private string ResolveSelectedGroupId(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            if (cfg == null) return PhysicsGroupIds.Default;
+            string groupId = slot != null
+                ? cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId)
+                : cfg.ResolveSlotGroupId(_selectedSlotKey, PhysicsGroupIds.Default);
+            return string.IsNullOrEmpty(groupId) ? PhysicsGroupIds.Default : groupId;
+        }
+
         /// <summary>使い捨て物理スナップショットを破棄する（別キャラ・モード切替・設定貼り替え時のキャッシュ残留防止）。</summary>
         private void InvalidateScratchPhysics()
         {
@@ -986,38 +1094,42 @@ namespace SPCRSkirt.UI
         }
 
         /// <summary>
-        /// 表示用の物理コンフィグ。Custom(Detach) でまだ CustomPhysics が実体化していない場合は
+        /// 表示用の物理コンフィグ。グループにまだ個別物理（CustomPhysics）が実体化していない場合は
         /// 使い捨てのスナップショットを返す（グローバル設定を汚さない）。
         /// </summary>
         private SPCRSkirtConfig GetDisplayPhysics(SPCRSkirtConfig cfg, SkirtSlotInfo slot, out bool isScratch)
         {
             isScratch = false;
-            if (slot == null) return cfg.GetEditablePhysicsReadOnly(_selectedSlotKey, SkirtSlotMode.Shared);
+            string groupId = slot != null
+                ? cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId)
+                : cfg.ResolveSlotGroupId(_selectedSlotKey, PhysicsGroupIds.Default);
+            if (string.IsNullOrEmpty(groupId)) return cfg.GetEditablePhysicsReadOnly(PhysicsGroupIds.Default);
 
-            var ov = cfg.FindSlotOverride(slot.SlotKey);
-            SkirtSlotMode mode = ov != null ? ov.Mode : slot.DefaultMode;
-            if (mode != SkirtSlotMode.Detach || (ov != null && ov.CustomPhysics != null))
+            var grp = cfg.FindGroup(groupId);
+            if (grp != null && grp.CustomPhysics != null)
             {
-                return cfg.GetEditablePhysicsReadOnly(slot.SlotKey, slot.DefaultMode);
+                return cfg.GetEditablePhysicsReadOnly(groupId);
             }
 
-            var preset = (ov != null && !string.IsNullOrEmpty(ov.PresetName)) ? PresetManager.LoadPreset(ov.PresetName) : null;
-            if (_scratchPhysics == null || !string.Equals(_scratchPhysicsKey, slot.SlotKey, StringComparison.Ordinal))
+            var preset = (grp != null && !string.IsNullOrEmpty(grp.PresetName)) ? PresetManager.LoadPreset(grp.PresetName) : null;
+            if (_scratchPhysics == null || !string.Equals(_scratchPhysicsKey, groupId, StringComparison.Ordinal))
             {
-                _scratchPhysicsKey = slot.SlotKey;
+                _scratchPhysicsKey = groupId;
                 _scratchPhysics = (preset ?? cfg).ClonePhysicsSnapshot();
             }
             isScratch = true;
             return _scratchPhysics;
         }
 
-        /// <summary>ユーザーが実際に値を変更した瞬間にだけ CustomPhysics を実体化する。</summary>
+        /// <summary>ユーザーが実際に値を変更した瞬間にだけ グループ固有物理を実体化する。</summary>
         private void CommitScratchPhysics(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
         {
             if (slot == null || _scratchPhysics == null) return;
-            if (!string.Equals(_scratchPhysicsKey, slot.SlotKey, StringComparison.Ordinal)) return;
+            string groupId = cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
+            if (string.IsNullOrEmpty(groupId)) return;
+            if (!string.Equals(_scratchPhysicsKey, groupId, StringComparison.Ordinal)) return;
 
-            var real = cfg.GetOrCreateEditablePhysics(slot.SlotKey, slot.DefaultMode);
+            var real = cfg.GetOrCreateEditablePhysics(groupId);
             if (real != null) real.CopyPhysicsFrom(_scratchPhysics);
             _scratchPhysics = null;
             _scratchPhysicsKey = string.Empty;
@@ -1039,7 +1151,8 @@ namespace SPCRSkirt.UI
             var baseline = GetPhysicsBaseline(physics);
             bool changed = false;
             bool unusedRebuild = false;
-            bool globalPhysics = ReferenceEquals(physics, cfg);
+            // ISSUE-004: Timeline 送信はグループ単位。選択中スロットのグループ ID を渡す。
+            string timelineGroupId = ResolveSelectedGroupId(cfg, slot);
 
             DrawSectionCard("CorePhysics", $"Core Physics {scopeTag}", physics, baseline, CopySection_CorePhysics, () =>
             {
@@ -1050,9 +1163,9 @@ namespace SPCRSkirt.UI
                 c |= DrawCurveEndpoints("Resistance (Root->Tip)", physics.ResistanceCurve, baseline.ResistanceCurve, 0f, 20f);
                 c |= DrawFloatSlider("Gravity Y", ref physics.Gravity.Y, -25f, 25f, baseline.Gravity.Y);
                 c |= DrawFloatSlider("All Shrink (Flare Lim)", ref physics.AllShrink, 0f, 1.5f, baseline.AllShrink, null,
-                    globalPhysics ? SpcrSkirtTimeline.ParamPhysAllShrink : null);
+                    SpcrSkirtTimeline.ParamPhysAllShrink, -1, timelineGroupId);
                 c |= DrawFloatSlider("All Stretch (Volume)", ref physics.AllStretch, 0f, 1.5f, baseline.AllStretch, null,
-                    globalPhysics ? SpcrSkirtTimeline.ParamPhysAllStretch : null);
+                    SpcrSkirtTimeline.ParamPhysAllStretch, -1, timelineGroupId);
                 c |= DrawFloatSlider("Point Radius", ref physics.PointRadius, 0f, 0.05f, baseline.PointRadius);
                 c |= DrawToggle("Surface Collision (Pushout)", ref physics.IsEnableSurfaceCollision, baseline.IsEnableSurfaceCollision);
 
@@ -1081,7 +1194,7 @@ namespace SPCRSkirt.UI
                 c |= DrawFloatSlider("Wind X", ref physics.WindForce.X, -20f, 20f, baseline.WindForce.X);
                 c |= DrawFloatSlider("Wind Y", ref physics.WindForce.Y, -20f, 20f, baseline.WindForce.Y);
                 c |= DrawFloatSlider("Wind Z", ref physics.WindForce.Z, -20f, 20f, baseline.WindForce.Z);
-                if (globalPhysics) DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysWind, "Wind Force");
+                DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysWind, "Wind Force", -1, timelineGroupId);
                 return c;
             }, ref changed, ref unusedRebuild);
 
@@ -1108,7 +1221,8 @@ namespace SPCRSkirt.UI
             var baseline = GetPhysicsBaseline(physics);
             bool changed = false;
             bool unusedRebuild = false;
-            bool globalPhysics = ReferenceEquals(physics, cfg);
+            // ISSUE-004: Timeline 送信はグループ単位。選択中スロットのグループ ID を渡す。
+            string timelineGroupId = ResolveSelectedGroupId(cfg, slot);
 
             DrawSectionCard("SolverLimits", $"Solver & Limits {scopeTag}", physics, baseline, CopySection_SolverLimits, () =>
             {
@@ -1117,14 +1231,14 @@ namespace SPCRSkirt.UI
                 c |= DrawIntSlider("Max Loop Count", ref physics.MaxLoopCount, 1, 6, baseline.MaxLoopCount);
                 c |= DrawFloatSlider("Max DeltaTime", ref physics.MaxDeltaTime, 0.016f, 0.1f, baseline.MaxDeltaTime);
                 c |= DrawFloatSlider("Animation BlendRatio", ref physics.BlendRatio, 0f, 1f, baseline.BlendRatio, null,
-                    globalPhysics ? SpcrSkirtTimeline.ParamPhysBlendRatio : null);
+                    SpcrSkirtTimeline.ParamPhysBlendRatio, -1, timelineGroupId);
                 c |= DrawFloatSlider("Root Slide Limit", ref physics.RootSlideLimit, -1f, 10f, baseline.RootSlideLimit);
                 c |= DrawFloatSlider("Root Rotate Limit", ref physics.RootRotateLimit, -1f, 720f, baseline.RootRotateLimit);
                 c |= DrawFloatSlider("Constraint Shrink Limit", ref physics.ConstraintShrinkLimit, -1f, 5f, baseline.ConstraintShrinkLimit);
                 c |= DrawFloatSlider("Reset Delay (sec)", ref physics.ResetDelaySeconds, 0f, 2f, baseline.ResetDelaySeconds);
                 c |= DrawFloatSlider("Gravity X", ref physics.Gravity.X, -20f, 20f, baseline.Gravity.X);
                 c |= DrawFloatSlider("Gravity Z", ref physics.Gravity.Z, -20f, 20f, baseline.Gravity.Z);
-                if (globalPhysics) DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysGravity, "Gravity");
+                DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysGravity, "Gravity", -1, timelineGroupId);
                 c |= DrawToggle("Wind -> Anim Blend", ref physics.EnableWindForcePowerToAnimationBlendRatio, baseline.EnableWindForcePowerToAnimationBlendRatio);
                 return c;
             }, ref changed, ref unusedRebuild);
@@ -1219,9 +1333,9 @@ namespace SPCRSkirt.UI
                 if (physics.IsFakeWave)
                 {
                     c |= DrawFloatSlider("Fake Wave Speed", ref physics.FakeWaveSpeed, 0f, 30f, baseline.FakeWaveSpeed, null,
-                        globalPhysics ? SpcrSkirtTimeline.ParamPhysFakeWaveSpeed : null);
+                        SpcrSkirtTimeline.ParamPhysFakeWaveSpeed, -1, timelineGroupId);
                     c |= DrawFloatSlider("Fake Wave Power", ref physics.FakeWavePower, 0f, 0.5f, baseline.FakeWavePower, null,
-                        globalPhysics ? SpcrSkirtTimeline.ParamPhysFakeWavePower : null);
+                        SpcrSkirtTimeline.ParamPhysFakeWavePower, -1, timelineGroupId);
                 }
                 return c;
             }, ref changed, ref unusedRebuild);
@@ -1233,98 +1347,528 @@ namespace SPCRSkirt.UI
             }
         }
 
-        private void DrawSettingsTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
+        /// <summary>
+        /// Physics Groups 管理カード（Task 5 要件）。
+        /// グループの追加・削除・編集（表示名・プリセット・Grab 許可・第 2 層・Collider マスク・外押し）。
+        /// </summary>
+        private void DrawGroupsSection(
+            SpcrSkirtCharaController target, SPCRSkirtConfig cfg,
+            ref bool changed, ref bool rebuildNeeded)
+        {
+            cfg.EnsureGroupsNormalized();
+
+            GUILayout.BeginVertical(_theme.CardStyle);
+            GUILayout.Label("Physics Groups", _theme.SectionTitleStyle);
+
+            GUILayout.Label(
+                "Groups unify skirt physics. Slots with no group assignment are OFF.",
+                _theme.SmallMutedStyle);
+
+            // --- 既存グループの一覧 ---
+            for (int i = 0; i < cfg.Groups.Count; i++)
+            {
+                var grp = cfg.Groups[i];
+                if (grp == null) continue;
+                bool isDefault = grp.GroupId == PhysicsGroupIds.Default;
+
+                GUILayout.BeginVertical(_theme.SubCardStyle);
+                GUILayout.BeginHorizontal();
+
+                string title = string.IsNullOrEmpty(grp.DisplayName) ? grp.GroupId : grp.DisplayName;
+                GUILayout.Label(title, _theme.BoldLabelStyle, GUILayout.ExpandWidth(true));
+                GUILayout.Label($"[{grp.GroupId}]", _theme.SmallMutedStyle);
+
+                if (!isDefault && GUILayout.Button("Delete", _theme.DangerButtonStyle, GUILayout.Width(60f)))
+                {
+                    if (DeleteGroup(cfg, grp.GroupId))
+                    {
+                        _statusMessage = $"Deleted group '{grp.GroupId}'.";
+                        changed = true;
+                        rebuildNeeded = true;
+                    }
+                    GUILayout.EndHorizontal();
+                    GUILayout.EndVertical();
+                    break;
+                }
+
+                GUILayout.EndHorizontal();
+
+                // 表示名
+                string nextName = GUILayout.TextField(grp.DisplayName ?? string.Empty, _theme.TextFieldStyle);
+                if (!string.Equals(nextName, grp.DisplayName, StringComparison.Ordinal))
+                {
+                    grp.DisplayName = nextName ?? string.Empty;
+                    changed = true;
+                }
+
+                // プリセット名（空文字 = キャラ共通物理）
+                string nextPreset = GUILayout.TextField(grp.PresetName ?? string.Empty, _theme.TextFieldStyle);
+                if (!string.Equals(nextPreset, grp.PresetName, StringComparison.Ordinal))
+                {
+                    grp.PresetName = nextPreset ?? string.Empty;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+
+                // Grab 許可 / 第 2 層变形の有効・無効
+                bool nextAllowGrab = GUILayout.Toggle(grp.AllowGrab, "Allow Grab", _theme.MiniButtonStyle, GUILayout.Width(110f));
+                bool nextSurfaceDeform = GUILayout.Toggle(grp.EnableSurfaceDeform, "Surface Deform (L2)", _theme.MiniButtonStyle, GUILayout.Width(140f));
+                bool nextOuterPusher = GUILayout.Toggle(grp.UseHandArmOuterPusher, "Hand/Arm Outer Push", _theme.MiniButtonStyle, GUILayout.Width(160f));
+                if (nextAllowGrab != grp.AllowGrab)
+                {
+                    grp.AllowGrab = nextAllowGrab;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                if (nextSurfaceDeform != grp.EnableSurfaceDeform)
+                {
+                    grp.EnableSurfaceDeform = nextSurfaceDeform;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                if (nextOuterPusher != grp.UseHandArmOuterPusher)
+                {
+                    grp.UseHandArmOuterPusher = nextOuterPusher;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+
+                // Movable Limit Radius（-1 = OFF / 0.01..0.50 m、リアルタイム反映）
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Movable Limit Radius", _theme.LabelStyle, GUILayout.Width(148f));
+                bool limitOff = grp.MovableLimitRadius < 0f;
+                if (GUILayout.Button(limitOff ? "OFF" : "ON", limitOff ? _theme.SegInactiveStyle : _theme.SegActiveStyle, GUILayout.Width(48f)))
+                {
+                    grp.MovableLimitRadius = limitOff ? 0.15f : -1f;
+                    changed = true;
+                }
+                float sliderVal = limitOff ? 0.15f : Mathf.Clamp(grp.MovableLimitRadius, 0.01f, 0.50f);
+                float nextRadius = GUILayout.HorizontalSlider(sliderVal, 0.01f, 0.50f, GUILayout.Width(150f));
+                if (Mathf.Abs(nextRadius - sliderVal) > 1e-4f)
+                {
+                    grp.MovableLimitRadius = Mathf.Clamp(nextRadius, 0.01f, 0.50f);
+                    changed = true;
+                }
+                GUILayout.Label(
+                    grp.MovableLimitRadius < 0f ? "OFF" : grp.MovableLimitRadius.ToString("F2", CultureInfo.InvariantCulture) + " m",
+                    _theme.SmallMutedStyle, GUILayout.Width(56f));
+                GUILayout.EndHorizontal();
+
+                // Execution Order（Default / AfterDefault）
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Execution Order", _theme.LabelStyle, GUILayout.Width(148f));
+                if (GUILayout.Button("Default", grp.ExecutionOrder == 0 ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(72f)))
+                {
+                    if (grp.ExecutionOrder != 0)
+                    {
+                        grp.ExecutionOrder = 0;
+                        changed = true;
+                        rebuildNeeded = true;
+                    }
+                }
+                if (GUILayout.Button("AfterDefault", grp.ExecutionOrder == 1 ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(104f)))
+                {
+                    if (grp.ExecutionOrder != 1)
+                    {
+                        grp.ExecutionOrder = 1;
+                        changed = true;
+                        rebuildNeeded = true;
+                    }
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+
+                // Collider マスク（23 部位のトグル）
+                GUILayout.Label("Collider Parts", _theme.SmallMutedStyle);
+                var mask = grp.ColliderMask;
+                var nextMask = mask;
+                for (int p = 0; p < SkirtGroupLogic.BodyPartCount; p++)
+                {
+                    var part = SkirtGroupLogic.GetPartAtIndex(p);
+                    bool on = (mask & part) != 0;
+                    bool next = GUILayout.Toggle(on, part.ToString(), _theme.MiniButtonStyle, GUILayout.Width(112f));
+                    if (next != on) nextMask = next ? (nextMask | part) : (nextMask & ~part);
+                }
+                if (nextMask != mask)
+                {
+                    grp.ColliderMask = nextMask;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+
+                // プリセットの一括適用
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Lower Body Preset", _theme.MiniButtonStyle))
+                {
+                    grp.ColliderMask = BodyColliderPartMask.LowerBodyPreset;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                if (GUILayout.Button("Upper Head Preset", _theme.MiniButtonStyle))
+                {
+                    grp.ColliderMask = BodyColliderPartMask.UpperHeadPreset;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                if (GUILayout.Button("Arms + Hands", _theme.MiniButtonStyle))
+                {
+                    grp.ColliderMask = BodyColliderPartMask.ArmsHandsPreset;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                if (GUILayout.Button("Full Body", _theme.MiniButtonStyle))
+                {
+                    grp.ColliderMask = BodyColliderPartMask.FullBodyPreset;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                if (GUILayout.Button("Clear", _theme.MiniButtonStyle))
+                {
+                    grp.ColliderMask = BodyColliderPartMask.None;
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                GUILayout.EndHorizontal();
+
+                GUILayout.EndVertical();
+            }
+
+            // --- 新規グループ追加 ---
+            GUILayout.BeginHorizontal();
+            _newGroupName = GUILayout.TextField(_newGroupName ?? string.Empty, _theme.TextFieldStyle);
+            if (GUILayout.Button("Add Group", _theme.MiniButtonStyle, GUILayout.Width(90f)))
+            {
+                string id = CreateGroupId(cfg, _newGroupName);
+                if (id != null)
+                {
+                    var grp = new PhysicsGroupConfig
+                    {
+                        GroupId = id,
+                        DisplayName = _newGroupName ?? string.Empty,
+                        ColliderMask = BodyColliderPartMask.LowerBodyPreset,
+                        AllowGrab = false,
+                        EnableSurfaceDeform = false,
+                        UseHandArmOuterPusher = true
+                    };
+                    cfg.Groups.Add(grp);
+                    _newGroupName = string.Empty;
+                    _statusMessage = $"Added group '{id}'.";
+                    changed = true;
+                    rebuildNeeded = true;
+                }
+                else
+                {
+                    _statusMessage = "Group name is empty or already in use.";
+                }
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.EndVertical();
+        }
+
+        /// <summary>グループ ID を生成する（重複・不正文字を弾く）。失敗時は null。</summary>
+        private static string CreateGroupId(SPCRSkirtConfig cfg, string displayName)
+        {
+            if (cfg == null) return null;
+            string baseId = SanitizeGroupId(displayName);
+            if (string.IsNullOrEmpty(baseId)) return null;
+
+            if (cfg.FindGroup(baseId) == null) return baseId;
+            for (int i = 1; i < 1000; i++)
+            {
+                string candidate = baseId + "_" + i;
+                if (cfg.FindGroup(candidate) == null) return candidate;
+            }
+            return null;
+        }
+
+        /// <summary>グループ ID 用の識別子へ正規化する（英数字と '_' のみ）。</summary>
+        private static string SanitizeGroupId(string displayName)
+        {
+            if (string.IsNullOrEmpty(displayName)) return string.Empty;
+            var sb = new StringBuilder(displayName.Length);
+            for (int i = 0; i < displayName.Length; i++)
+            {
+                char c = displayName[i];
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')
+                {
+                    sb.Append(c);
+                }
+            }
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// グループを削除する。所属スロットは OFF へ倒し、既定グループへ戻さない。
+        /// 既定グループ（"skirt"）は削除不可。
+        /// </summary>
+        private static bool DeleteGroup(SPCRSkirtConfig cfg, string groupId)
+        {
+            if (cfg == null || string.IsNullOrEmpty(groupId)) return false;
+            if (groupId == PhysicsGroupIds.Default) return false;
+
+            for (int i = cfg.Groups.Count - 1; i >= 0; i--)
+            {
+                var g = cfg.Groups[i];
+                if (g != null && string.Equals(g.GroupId, groupId, StringComparison.Ordinal))
+                {
+                    cfg.Groups.RemoveAt(i);
+                }
+            }
+
+            // 所属スロットは OFF（未所属）へ倒す。
+            if (cfg.SlotAssignments != null)
+            {
+                for (int i = 0; i < cfg.SlotAssignments.Count; i++)
+                {
+                    var a = cfg.SlotAssignments[i];
+                    if (a == null) continue;
+                    if (string.Equals(a.GroupId, groupId, StringComparison.Ordinal))
+                    {
+                        a.GroupId = string.Empty;
+                    }
+                }
+            }
+
+            // Grab スロットの対象グループもクリアする。
+            if (cfg.GrabSlots != null)
+            {
+                for (int i = 0; i < cfg.GrabSlots.Count; i++)
+                {
+                    var s = cfg.GrabSlots[i];
+                    if (s == null) continue;
+                    if (string.Equals(s.TargetGroupId, groupId, StringComparison.Ordinal))
+                    {
+                        s.TargetGroupId = string.Empty;
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// 23 部位のチェックボックスを 3〜4 列グリッドで描画する。
+        /// <paramref name="mask"/> を直接編集するため、変更時は <paramref name="changed"/> が true になる。
+        /// </summary>
+        private void DrawBodyPartGrid(ref BodyColliderPartMask mask, int columns, ref bool changed)
+        {
+            if (columns < 1) columns = 3;
+            BodyColliderPartMask current = mask;
+            BodyColliderPartMask next = current;
+            int col = 0;
+            GUILayout.BeginHorizontal();
+            for (int i = 0; i < SkirtGroupLogic.BodyPartCount; i++)
+            {
+                var part = SkirtGroupLogic.GetPartAtIndex(i);
+                bool on = (current & part) != 0;
+                bool toggled = GUILayout.Toggle(on, part.ToString(), _theme.MiniButtonStyle, GUILayout.Width(92f));
+                if (toggled != on) next = toggled ? (next | part) : (next & ~part);
+
+                col++;
+                if (col >= columns && i < SkirtGroupLogic.BodyPartCount - 1)
+                {
+                    col = 0;
+                    GUILayout.EndHorizontal();
+                    GUILayout.BeginHorizontal();
+                }
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            if (next != current)
+            {
+                mask = next;
+                changed = true;
+            }
+        }
+
+        private void DrawCollidersTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
         {
             var baseline = _defaultConfigBaseline;
             bool changed = false;
             bool rebuildNeeded = false;
 
+            // ---- 上部: 選択中グループの部位マスク + プリセット + 外押し ----
+            var slot = FindSelectedSlot(target);
+            string selectedGroupId = ResolveSelectedGroupId(cfg, slot);
+            cfg.EnsureGroupsNormalized();
+            var group = cfg.FindGroup(selectedGroupId);
+
+            GUILayout.BeginVertical(_theme.CardStyle);
+            GUILayout.Label($"Group Colliders [{selectedGroupId}]", _theme.SectionTitleStyle);
+            if (group == null)
+            {
+                GUILayout.Label("Selected group was not found.", _theme.MutedLabelStyle);
+            }
+            else
+            {
+                GUILayout.Label("Collider Parts (this group)", _theme.SmallMutedStyle);
+                var groupMask = group.ColliderMask;
+                bool groupMaskChanged = false;
+                DrawBodyPartGrid(ref groupMask, 3, ref groupMaskChanged);
+                if (groupMaskChanged)
+                {
+                    group.ColliderMask = groupMask;
+                    changed = true;
+                }
+
+                GUILayout.BeginHorizontal();
+                if (GUILayout.Button("Lower Body", _theme.MiniButtonStyle))
+                {
+                    group.ColliderMask = BodyColliderPartMask.LowerBodyPreset;
+                    changed = true;
+                }
+                if (GUILayout.Button("Upper Head", _theme.MiniButtonStyle))
+                {
+                    group.ColliderMask = BodyColliderPartMask.UpperHeadPreset;
+                    changed = true;
+                }
+                if (GUILayout.Button("Arms + Hands", _theme.MiniButtonStyle))
+                {
+                    group.ColliderMask = BodyColliderPartMask.ArmsHandsPreset;
+                    changed = true;
+                }
+                if (GUILayout.Button("Full Body", _theme.MiniButtonStyle))
+                {
+                    group.ColliderMask = BodyColliderPartMask.FullBodyPreset;
+                    changed = true;
+                }
+                if (GUILayout.Button("Clear", _theme.MiniButtonStyle))
+                {
+                    group.ColliderMask = BodyColliderPartMask.None;
+                    changed = true;
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+
+                bool nextOuter = GUILayout.Toggle(group.UseHandArmOuterPusher,
+                    "Hand / Forearm Outer Push (L2)", _theme.MiniButtonStyle, GUILayout.Width(240f));
+                if (nextOuter != group.UseHandArmOuterPusher)
+                {
+                    group.UseHandArmOuterPusher = nextOuter;
+                    changed = true;
+                }
+            }
+            GUILayout.EndVertical();
+
+            // ---- 下部: キャラ共通の形状 + 再フィット + マスターミュート ----
             DrawSectionCard("Colliders", "Colliders [Character Global]", cfg, baseline, CopySection_Colliders, () =>
             {
                 bool c = false;
+                var col = cfg.Colliders ?? (cfg.Colliders = new CharacterColliderConfig());
+                var colBase = baseline.Colliders ?? new CharacterColliderConfig();
+
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Collider Source", _theme.LabelStyle, GUILayout.Width(148f));
-                if (GUILayout.Button("BodyMesh", cfg.ColliderSource == ColliderSourceMode.BodyMesh ? _theme.SegActiveStyle : _theme.SegInactiveStyle) &&
-                    cfg.ColliderSource != ColliderSourceMode.BodyMesh)
+                if (GUILayout.Button("Refit Body & Head Colliders", _theme.PrimaryButtonStyle, GUILayout.ExpandWidth(false)))
                 {
-                    cfg.ColliderSource = ColliderSourceMode.BodyMesh;
-                    rebuildNeeded = true;
+                    target.RefitBodyCollidersNow();
+                    _statusMessage = "Refit Body & Head Colliders executed.";
                 }
-                if (GUILayout.Button("Original", cfg.ColliderSource == ColliderSourceMode.OriginalColliders ? _theme.SegActiveStyle : _theme.SegInactiveStyle) &&
-                    cfg.ColliderSource != ColliderSourceMode.OriginalColliders)
-                {
-                    cfg.ColliderSource = ColliderSourceMode.OriginalColliders;
-                    rebuildNeeded = true;
-                }
+                GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
 
-                if (cfg.ColliderSource == ColliderSourceMode.BodyMesh)
+                GUILayout.Label("Global", _theme.SmallMutedStyle);
+                c |= DrawFloatSlider("Radius Scale", ref col.GlobalRadiusScale, 0.5f, 2.0f, colBase.GlobalRadiusScale);
+                c |= DrawFloatSlider("Radius Offset", ref col.GlobalRadiusOffset, -0.05f, 0.05f, colBase.GlobalRadiusOffset);
+                c |= DrawFloatSlider("Length Scale", ref col.GlobalLengthScale, 0.2f, 1.8f, colBase.GlobalLengthScale);
+                c |= DrawFloatSlider("Friction", ref col.ColliderFriction, 0f, 1f, colBase.ColliderFriction);
+
+                GUILayout.Label("Head / Neck / Chest / Bust", _theme.SmallMutedStyle);
+                c |= DrawColliderPartTuning("Head", ref col.Head, colBase.Head, hasLength: true);
+                c |= DrawColliderPartTuning("Neck", ref col.Neck, colBase.Neck, hasLength: true);
+                c |= DrawColliderPartTuning("Chest", ref col.Chest, colBase.Chest, hasLength: true);
+                c |= DrawColliderPartTuning("Bust", ref col.Bust, colBase.Bust, hasLength: false);
+
+                GUILayout.Label("Shoulder / UpperArm / Forearm / Hand", _theme.SmallMutedStyle);
+                c |= DrawColliderPartTuning("Shoulder", ref col.Shoulder, colBase.Shoulder, hasLength: true);
+                c |= DrawColliderPartTuning("UpperArm", ref col.UpperArm, colBase.UpperArm, hasLength: true);
+                c |= DrawColliderPartTuning("Forearm", ref col.Forearm, colBase.Forearm, hasLength: true);
+                c |= DrawColliderPartTuning("Hand", ref col.Hand, colBase.Hand, hasLength: true);
+
+                GUILayout.Label("UpperWaist / Waist / Pelvis / Butt", _theme.SmallMutedStyle);
+                c |= DrawColliderPartTuning("UpperWaist", ref col.UpperWaist, colBase.UpperWaist, hasLength: true);
+                c |= DrawColliderPartTuning("Waist", ref col.Waist, colBase.Waist, hasLength: true);
+                c |= DrawColliderPartTuning("Pelvis", ref col.Pelvis, colBase.Pelvis, hasLength: true);
+                c |= DrawColliderPartTuning("Butt", ref col.Butt, colBase.Butt, hasLength: false, maxRadiusScale: 3.0f);
+
+                GUILayout.Label("Thigh / Calf", _theme.SmallMutedStyle);
+                c |= DrawColliderPartTuning("Thigh", ref col.Thigh, colBase.Thigh, hasLength: true);
+                c |= DrawColliderPartTuning("Calf", ref col.Calf, colBase.Calf, hasLength: true);
+
+                GUILayout.Label("Master Mute (Disabled Parts)", _theme.SmallMutedStyle);
+                var masked = col.DisabledParts;
+                bool muteChanged = false;
+                DrawBodyPartGrid(ref masked, 4, ref muteChanged);
+                if (muteChanged)
                 {
-                    GUILayout.Space(2f);
-                    if (GUILayout.Button("Refit Body Colliders (Read Body Mesh)", _theme.ButtonStyle))
-                    {
-                        target.RebuildNow();
-                        _statusMessage = "Refitted colliders from body mesh.";
-                    }
-
-                    if (DrawToggle("Include Calf Colliders (Rebuild)", ref cfg.IncludeCalfColliders, baseline.IncludeCalfColliders))
-                        rebuildNeeded = true;
-
-                    if (DrawToggle("Include Upper Waist (Spine01, Rebuild)", ref cfg.IncludeWaistUpperColliders, baseline.IncludeWaistUpperColliders))
-                        rebuildNeeded = true;
+                    col.DisabledParts = masked;
+                    c = true;
                 }
-                else
-                {
-                    if (DrawToggle("Lower-Body Colliders Only (Rebuild)", ref cfg.LowerBodyCollidersOnly, baseline.LowerBodyCollidersOnly))
-                        rebuildNeeded = true;
-
-                    if (cfg.LowerBodyCollidersOnly && DrawToggle("Include Waist Upper (Rebuild)", ref cfg.IncludeWaistUpperColliders, baseline.IncludeWaistUpperColliders))
-                        rebuildNeeded = true;
-                }
-
-                if (DrawToggle("Include Hand/Arm Colliders (Rebuild)", ref cfg.IncludeHandArmColliders, baseline.IncludeHandArmColliders))
-                    rebuildNeeded = true;
-
-                c |= DrawFloatSlider("Collider Radius Scale", ref cfg.ColliderRadiusScale, 0.5f, 2.0f, baseline.ColliderRadiusScale);
-                c |= DrawFloatSlider("Collider Radius Offset", ref cfg.ColliderRadiusOffset, -0.05f, 0.05f, baseline.ColliderRadiusOffset);
-                c |= DrawFloatSlider("Thigh Radius Scale", ref cfg.ThighColliderRadiusScale, 0.4f, 2.0f, baseline.ThighColliderRadiusScale);
-                c |= DrawFloatSlider("Butt Radius Scale", ref cfg.ButtColliderRadiusScale, 0.5f, 3.0f, baseline.ButtColliderRadiusScale);
-                c |= DrawFloatSlider("Waist Radius Scale", ref cfg.WaistColliderRadiusScale, 0.4f, 2.0f, baseline.WaistColliderRadiusScale);
-                c |= DrawFloatSlider("Thigh Length Scale", ref cfg.ThighColliderLengthScale, 0.2f, 1.8f, baseline.ThighColliderLengthScale);
-                c |= DrawFloatSlider("Waist Length Scale", ref cfg.WaistColliderLengthScale, 0.0f, 1.8f, baseline.WaistColliderLengthScale);
-                c |= DrawFloatSlider("Collider Friction", ref cfg.ColliderFriction, 0f, 1f, baseline.ColliderFriction);
                 return c;
             }, ref changed, ref rebuildNeeded);
 
-            DrawSectionCard("ColliderBridge", "Collider Bridge Detail [Character Global]", cfg, baseline, CopySection_ColliderBridge, () =>
+            DrawSectionCard("ColliderBridge", "Surface Force [Character Global]", cfg, baseline, CopySection_ColliderBridge, () =>
             {
                 bool c = false;
-                c |= DrawFloatSlider("Collider Length Scale (All)", ref cfg.ColliderLengthScale, 0.2f, 1.8f, baseline.ColliderLengthScale);
-                c |= DrawFloatSlider("Thigh Radius Offset", ref cfg.ThighColliderRadiusOffset, -0.05f, 0.05f, baseline.ThighColliderRadiusOffset);
-                c |= DrawFloatSlider("Butt Radius Offset", ref cfg.ButtColliderRadiusOffset, -0.05f, 0.05f, baseline.ButtColliderRadiusOffset);
-                c |= DrawFloatSlider("Waist Radius Offset", ref cfg.WaistColliderRadiusOffset, -0.05f, 0.05f, baseline.WaistColliderRadiusOffset);
-                if (DrawToggle("Include Floor Collider (Rebuild)", ref cfg.IncludeFloorCollider, baseline.IncludeFloorCollider))
-                    rebuildNeeded = true;
+                var col = cfg.Colliders ?? (cfg.Colliders = new CharacterColliderConfig());
+                var colBase = baseline.Colliders ?? new CharacterColliderConfig();
 
                 GUILayout.BeginHorizontal();
                 GUILayout.Label("Surface Force", _theme.LabelStyle, GUILayout.Width(148f));
-                if (GUILayout.Button("Off", cfg.SurfaceColliderForce == SPCRJointDynamicsCollider.ColliderForce.Off ? _theme.SegActiveStyle : _theme.SegInactiveStyle)) { cfg.SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Off; c = true; }
-                if (GUILayout.Button("Push", cfg.SurfaceColliderForce == SPCRJointDynamicsCollider.ColliderForce.Push ? _theme.SegActiveStyle : _theme.SegInactiveStyle)) { cfg.SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Push; c = true; }
-                if (GUILayout.Button("Pull", cfg.SurfaceColliderForce == SPCRJointDynamicsCollider.ColliderForce.Pull ? _theme.SegActiveStyle : _theme.SegInactiveStyle)) { cfg.SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Pull; c = true; }
-                if (GUILayout.Button("R", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f))) { cfg.SurfaceColliderForce = baseline.SurfaceColliderForce; c = true; }
-                GUILayout.EndHorizontal();
-
-                GUILayout.Label("Excluded Collider Names (comma-separated)", _theme.SmallMutedStyle);
-                GUILayout.BeginHorizontal();
-                _excludedCollidersInput = GUILayout.TextField(_excludedCollidersInput, _theme.TextFieldStyle);
-                if (GUILayout.Button("Apply", _theme.ButtonStyle, GUILayout.Width(55f)))
-                {
-                    cfg.ExcludedColliderNames = ParseCsv(_excludedCollidersInput);
-                    rebuildNeeded = true;
-                }
+                if (GUILayout.Button("Off", col.SurfaceColliderForce == SPCRJointDynamicsCollider.ColliderForce.Off ? _theme.SegActiveStyle : _theme.SegInactiveStyle)) { col.SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Off; c = true; }
+                if (GUILayout.Button("Push", col.SurfaceColliderForce == SPCRJointDynamicsCollider.ColliderForce.Push ? _theme.SegActiveStyle : _theme.SegInactiveStyle)) { col.SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Push; c = true; }
+                if (GUILayout.Button("Pull", col.SurfaceColliderForce == SPCRJointDynamicsCollider.ColliderForce.Pull ? _theme.SegActiveStyle : _theme.SegInactiveStyle)) { col.SurfaceColliderForce = SPCRJointDynamicsCollider.ColliderForce.Pull; c = true; }
+                if (GUILayout.Button("R", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f))) { col.SurfaceColliderForce = colBase.SurfaceColliderForce; c = true; }
                 GUILayout.EndHorizontal();
                 return c;
             }, ref changed, ref rebuildNeeded);
+
+            if (rebuildNeeded)
+            {
+                target.ApplyConfigAndRebuild(cfg);
+            }
+            else if (changed)
+            {
+                target.ApplyParametersInPlace();
+            }
+        }
+
+        private bool DrawColliderPartTuning(
+            string partLabel,
+            ref ColliderPartTuning tuning,
+            ColliderPartTuning baseline,
+            bool hasLength,
+            float maxRadiusScale = 2.0f)
+        {
+            if (tuning == null) tuning = new ColliderPartTuning();
+            if (baseline == null) baseline = new ColliderPartTuning();
+            bool c = false;
+            c |= DrawFloatSlider($"{partLabel} Radius Scale", ref tuning.RadiusScale, 0.4f, maxRadiusScale, baseline.RadiusScale, $"colRS_{partLabel}");
+            c |= DrawFloatSlider($"{partLabel} Radius Offset", ref tuning.RadiusOffset, -0.05f, 0.05f, baseline.RadiusOffset, $"colRO_{partLabel}");
+            if (hasLength)
+            {
+                c |= DrawFloatSlider($"{partLabel} Length Scale", ref tuning.LengthScale, 0.0f, 1.8f, baseline.LengthScale, $"colLS_{partLabel}");
+            }
+            c |= DrawColliderOffsetSliders(partLabel, ref tuning.PositionOffset);
+            return c;
+        }
+
+        private bool DrawColliderOffsetSliders(string partLabel, ref Vector3Dto offset)
+        {
+            if (offset == null) offset = new Vector3Dto(0f, 0f, 0f);
+            bool c = false;
+            c |= DrawFloatSlider($"  {partLabel} Offset X", ref offset.X, -0.15f, 0.15f, 0f, $"colOffX_{partLabel}");
+            c |= DrawFloatSlider($"  {partLabel} Offset Y", ref offset.Y, -0.15f, 0.15f, 0f, $"colOffY_{partLabel}");
+            c |= DrawFloatSlider($"  {partLabel} Offset Z", ref offset.Z, -0.15f, 0.15f, 0f, $"colOffZ_{partLabel}");
+            return c;
+        }
+
+        private void DrawGrabTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
+        {
+            var baseline = _defaultConfigBaseline;
+            bool changed = false;
+            bool rebuildNeeded = false;
 
             DrawSectionCard("Grab", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]", cfg, baseline, CopySection_GrabSettings, () =>
             {
@@ -1363,6 +1907,7 @@ namespace SPCRSkirt.UI
 
                     c |= DrawToggle("Enabled", ref slot.Enabled, false,
                         SpcrSkirtTimeline.ParamGrabEnabled, i);
+                    DrawGrabTargetGroupSelector(target, cfg, slot, i, ref c);
                     c |= DrawFloatSlider("Weight", ref slot.Weight, 0f, 1f, 1f,
                         "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i);
                     c |= DrawIntSlider("Chain Index", ref slot.ChainIndex, -1, 31, -1,
@@ -1395,6 +1940,81 @@ namespace SPCRSkirt.UI
                 DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysGravity, "Gravity");
                 GUILayout.EndVertical();
             }
+
+            if (rebuildNeeded)
+            {
+                target.ApplyConfigAndRebuild(cfg);
+            }
+            else if (changed)
+            {
+                target.ApplyParametersInPlace();
+            }
+        }
+
+        /// <summary>
+        /// Grab スロットの Target Group セレクタ（Auto / 各 AllowGrab グループ）と
+        /// 現在バインド中のインスタンス数を表示する。
+        /// </summary>
+        private void DrawGrabTargetGroupSelector(
+            SpcrSkirtCharaController target, SPCRSkirtConfig cfg,
+            SkirtGrabSlotConfig slot, int slotIndex, ref bool changed)
+        {
+            if (slot == null) return;
+            cfg.EnsureGroupsNormalized();
+
+            var groupIds = new List<string>();
+            for (int g = 0; g < cfg.Groups.Count; g++)
+            {
+                var grp = cfg.Groups[g];
+                if (grp == null || string.IsNullOrEmpty(grp.GroupId)) continue;
+                if (!grp.AllowGrab) continue;
+                groupIds.Add(grp.GroupId);
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Target Group", _theme.LabelStyle, GUILayout.Width(148f));
+
+            bool autoActive = string.IsNullOrEmpty(slot.TargetGroupId);
+            if (GUILayout.Button("Auto", autoActive ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(52f)))
+            {
+                if (!autoActive)
+                {
+                    slot.TargetGroupId = string.Empty;
+                    changed = true;
+                }
+            }
+
+            for (int g = 0; g < groupIds.Count; g++)
+            {
+                string gid = groupIds[g];
+                bool active = string.Equals(slot.TargetGroupId, gid, StringComparison.Ordinal);
+                if (GUILayout.Button(gid, active ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(72f)))
+                {
+                    if (!active)
+                    {
+                        slot.TargetGroupId = gid;
+                        changed = true;
+                    }
+                }
+            }
+
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+
+            // 現在バインド中のインスタンス数（ランタイム volatile・保存されない）。
+            int bound = target != null ? target.GetBoundGrabInstanceCount(slotIndex) : 0;
+            GUILayout.Label(
+                bound > 0 ? $"  Bound instances: {bound}" : "  Bound instances: none (auto on first grab)",
+                _theme.SmallMutedStyle);
+        }
+
+        private void DrawSettingsTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
+        {
+            var baseline = _defaultConfigBaseline;
+            bool changed = false;
+            bool rebuildNeeded = false;
+
+            DrawGroupsSection(target, cfg, ref changed, ref rebuildNeeded);
 
             DrawSectionCard("SurfaceDeform", "Surface Deform (Layer 2) [Character Global]", cfg, baseline, CopySection_SurfaceDeform, () =>
             {
@@ -1747,30 +2367,15 @@ namespace SPCRSkirt.UI
 
         private static void CopySection_Colliders(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
-            dst.ColliderSource = src.ColliderSource;
-            dst.IncludeCalfColliders = src.IncludeCalfColliders;
-            dst.LowerBodyCollidersOnly = src.LowerBodyCollidersOnly;
-            dst.IncludeWaistUpperColliders = src.IncludeWaistUpperColliders;
-            dst.IncludeHandArmColliders = src.IncludeHandArmColliders;
-            dst.ColliderRadiusScale = src.ColliderRadiusScale;
-            dst.ColliderRadiusOffset = src.ColliderRadiusOffset;
-            dst.ThighColliderRadiusScale = src.ThighColliderRadiusScale;
-            dst.ButtColliderRadiusScale = src.ButtColliderRadiusScale;
-            dst.WaistColliderRadiusScale = src.WaistColliderRadiusScale;
-            dst.ThighColliderLengthScale = src.ThighColliderLengthScale;
-            dst.WaistColliderLengthScale = src.WaistColliderLengthScale;
-            dst.ColliderFriction = src.ColliderFriction;
+            if (src == null || dst == null) return;
+            dst.Colliders = src.Colliders != null ? src.Colliders.Clone() : new CharacterColliderConfig();
         }
 
         private static void CopySection_ColliderBridge(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
-            dst.ColliderLengthScale = src.ColliderLengthScale;
-            dst.ThighColliderRadiusOffset = src.ThighColliderRadiusOffset;
-            dst.ButtColliderRadiusOffset = src.ButtColliderRadiusOffset;
-            dst.WaistColliderRadiusOffset = src.WaistColliderRadiusOffset;
-            dst.IncludeFloorCollider = src.IncludeFloorCollider;
-            dst.SurfaceColliderForce = src.SurfaceColliderForce;
-            dst.ExcludedColliderNames = src.ExcludedColliderNames != null ? new List<string>(src.ExcludedColliderNames) : new List<string>();
+            // 旧 ColliderBridge 専用フィールド（LengthScale / Offset 群 / Floor / Excluded）は
+            // CharacterColliderConfig へ統合済みのため、CopySection_Colliders と同じ実体を共有する。
+            CopySection_Colliders(src, dst);
         }
 
         private static void CopySection_Detection(SPCRSkirtConfig src, SPCRSkirtConfig dst)
@@ -1814,24 +2419,13 @@ namespace SPCRSkirt.UI
             for (int i = 0; i < SPCRSkirtConfig.MaxGrabSlots; i++)
             {
                 var s = src.GrabSlots[i];
-                var d = dst.GrabSlots[i];
-                if (s == null || d == null) continue;
+                if (s == null) continue;
 
-                d.Enabled = s.Enabled;
-                d.TargetType = s.TargetType;
-                d.TargetObjectKey = s.TargetObjectKey;
-                d.TargetSubPath = s.TargetSubPath;
-                d.ChainIndex = s.ChainIndex;
-                d.DepthRatio = s.DepthRatio;
-                d.Weight = s.Weight;
-                d.PinchSharpness = s.PinchSharpness;
-                if (s.LocalOffset != null && d.LocalOffset != null)
-                {
-                    d.LocalOffset.X = s.LocalOffset.X;
-                    d.LocalOffset.Y = s.LocalOffset.Y;
-                    d.LocalOffset.Z = s.LocalOffset.Z;
-                }
+                // BUG-002: 個別フィールドコピーは TargetGroupId / PickChainIndex / PickDepthRatio /
+                // Anchors を落とすため、Clone() で丸ごと置き換える。
+                dst.GrabSlots[i] = s.Clone();
             }
+            dst.EnsureGrabSlotsNormalized();
         }
 
         private static string GrabTargetLabel(SkirtGrabTargetType targetType)
@@ -1932,14 +2526,19 @@ namespace SPCRSkirt.UI
             return _timelineOci;
         }
 
-        private void DrawTimelineButton(string paramId, int slotIndex, string displayName, Type valueType)
+        /// <summary>
+        /// Timeline 送信ボタン。groupId は物理パラメータのときに選択中グループ ID を渡す
+        /// （ISSUE-004 / 6.3 節: SlotKey はグループ ID として運用する）。
+        /// </summary>
+        private void DrawTimelineButton(string paramId, int slotIndex, string displayName, Type valueType, string groupId = null)
         {
             if (!SpcrSkirtTimeline.IsAvailable || string.IsNullOrEmpty(paramId)) return;
 
             var oci = ResolveTimelineOci(_lastTarget);
             if (oci == null) return;
 
-            bool selected = SpcrSkirtTimeline.IsSelected(oci, string.Empty, paramId, slotIndex);
+            string key = groupId ?? string.Empty;
+            bool selected = SpcrSkirtTimeline.IsSelected(oci, key, paramId, slotIndex);
             var style = selected ? _theme.SegActiveStyle : _theme.MiniButtonStyle;
             if (GUILayout.Button("O", style, GUILayout.Width(20f), GUILayout.Height(19f)))
             {
@@ -1950,19 +2549,19 @@ namespace SPCRSkirt.UI
                 }
                 else
                 {
-                    SpcrSkirtTimeline.SelectTarget(oci, string.Empty, paramId, slotIndex, displayName, valueType);
+                    SpcrSkirtTimeline.SelectTarget(oci, key, paramId, slotIndex, displayName, valueType, key);
                     _statusMessage = "Sent to Timeline: " + displayName;
                 }
             }
         }
 
-        private void DrawTimelineVectorRow(string paramId, string displayName, int slotIndex = -1)
+        private void DrawTimelineVectorRow(string paramId, string displayName, int slotIndex = -1, string groupId = null)
         {
             if (!SpcrSkirtTimeline.IsAvailable) return;
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("Timeline: " + displayName, _theme.SmallMutedStyle, GUILayout.ExpandWidth(true));
-            DrawTimelineButton(paramId, slotIndex, displayName, typeof(Vector3));
+            DrawTimelineButton(paramId, slotIndex, displayName, typeof(Vector3), groupId);
             GUILayout.EndHorizontal();
         }
 
@@ -2159,7 +2758,7 @@ namespace SPCRSkirt.UI
             return changed;
         }
 
-        private bool DrawFloatSlider(string label, ref float value, float min, float max, float resetValue, string uniqueKey = null, string timelineParamId = null, int timelineSlotIndex = -1)
+        private bool DrawFloatSlider(string label, ref float value, float min, float max, float resetValue, string uniqueKey = null, string timelineParamId = null, int timelineSlotIndex = -1, string timelineGroupId = null)
         {
             string ctrlKey = $"{_currentTab}_{_selectedSlotKey}_flt_{uniqueKey ?? label}";
             bool isFocused = GUI.GetNameOfFocusedControl() == ctrlKey;
@@ -2181,7 +2780,7 @@ namespace SPCRSkirt.UI
             bool copyClicked = GUILayout.Button("C", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
             bool pasteClicked = GUILayout.Button("P", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
             bool resetClicked = GUILayout.Button("R", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
-            DrawTimelineButton(timelineParamId, timelineSlotIndex, label, typeof(float));
+            DrawTimelineButton(timelineParamId, timelineSlotIndex, label, typeof(float), timelineGroupId);
             GUILayout.EndHorizontal();
 
             bool changed = false;

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using SPCRSkirt.Collider;
 using SPCRSkirt.Core;
 using KKAPI.Studio;
@@ -105,12 +106,23 @@ namespace SPCRSkirt.UI
                         {
                             drewColliders = true;
                             float colScale = ctrl.CurrentCollisionScale;
+                            var pool = TargetController.ColliderPool;
+                            // Selected Slot Only 時は選択中グループの有効部位のみを描画する。
+                            BodyColliderPartMask selectedMask = SelectedSlotOnly
+                                ? ResolveSelectedGroupMask(instances)
+                                : BodyColliderPartMask.None;
+                            bool filterByMask = SelectedSlotOnly && selectedMask != BodyColliderPartMask.None;
                             for (int c = 0; c < ctrl._ColliderTbl.Length; c++)
                             {
                                 var col = ctrl._ColliderTbl[c];
                                 if (col == null || !col.isActiveAndEnabled) continue;
                                 if (col._Radius > 20f) continue; // skip huge floor sphere
-                                DrawCollider(col, colScale, GetColliderWireColor(col));
+                                // プールが保持する固定インデックス順の部位を権威として使う。
+                                BodyColliderPartMask part = pool != null && c < pool.EntryCount
+                                    ? pool.Entries[c].Part
+                                    : BodyColliderPartMask.None;
+                                if (filterByMask && (part & selectedMask) == 0) continue;
+                                DrawCollider(col, colScale, GetColliderWireColor(col, part));
                             }
                         }
                     }
@@ -126,14 +138,54 @@ namespace SPCRSkirt.UI
             }
         }
 
-        private static Color GetColliderWireColor(SPCRJointDynamicsCollider col)
+        /// <summary>
+        /// 選択中スロットが属するグループの ColliderMask を返す。
+        /// 該当インスタンスが無い、またはグループ未設定なら <see cref="BodyColliderPartMask.None"/>。
+        /// </summary>
+        private BodyColliderPartMask ResolveSelectedGroupMask(IList<SkirtSpcrInstance> instances)
+        {
+            if (instances == null || TargetController == null) return BodyColliderPartMask.None;
+            var config = TargetController.Config;
+            if (config == null) return BodyColliderPartMask.None;
+
+            string selectedKey = SelectedSlotKey ?? string.Empty;
+            for (int i = 0; i < instances.Count; i++)
+            {
+                var inst = instances[i];
+                if (inst == null) continue;
+                if (!string.IsNullOrEmpty(selectedKey) && !inst.ContainsSlotKey(selectedKey)) continue;
+                var group = config.FindGroup(inst.PhysicsGroupId);
+                if (group != null) return group.ColliderMask;
+            }
+            return BodyColliderPartMask.None;
+        }
+
+        /// <summary>
+        /// 部位別ワイヤー色。共有プールでは <c>Entry.Part</c> が権威。
+        /// 新部位（Head / Neck / Chest / Bust / Shoulder / UpperArm / Forearm / Hand）も色分けする。
+        /// </summary>
+        private static Color GetColliderWireColor(SPCRJointDynamicsCollider col, BodyColliderPartMask part)
         {
             if (col._IsInverseCollider) return Color.magenta;
-            switch (ColliderBridge.ClassifyRegion(col.gameObject.name, col._Radius))
+
+            BodyColliderPartMask mask = part != BodyColliderPartMask.None
+                ? part
+                : ColliderBridge.ClassifyPart(col.gameObject.name, col._Radius);
+
+            if ((mask & BodyColliderPartMask.Head) != 0) return new Color(1f, 1f, 1f, 0.9f);
+            if ((mask & BodyColliderPartMask.Neck) != 0) return new Color(1f, 0.55f, 0.75f, 0.9f);
+            if ((mask & BodyColliderPartMask.Chest) != 0) return new Color(0.75f, 0.35f, 0.95f, 0.9f);
+            if ((mask & (BodyColliderPartMask.BustL | BodyColliderPartMask.BustR)) != 0) return new Color(1f, 0.35f, 0.65f, 0.9f);
+            if ((mask & (BodyColliderPartMask.ShoulderL | BodyColliderPartMask.ShoulderR)) != 0) return new Color(0.45f, 1f, 0.55f, 0.9f);
+            if ((mask & (BodyColliderPartMask.UpperArmL | BodyColliderPartMask.UpperArmR)) != 0) return new Color(0.25f, 0.9f, 0.45f, 0.9f);
+            if ((mask & (BodyColliderPartMask.ForearmL | BodyColliderPartMask.ForearmR)) != 0) return new Color(0.1f, 0.8f, 0.75f, 0.9f);
+            if ((mask & (BodyColliderPartMask.HandL | BodyColliderPartMask.HandR)) != 0) return new Color(0.2f, 1f, 0.85f, 0.9f);
+
+            switch (BodyMeshColliderFitter.GetCategory(mask))
             {
-                case ColliderRegion.Thigh: return Color.yellow;
-                case ColliderRegion.Butt: return new Color(1.0f, 0.45f, 0.1f, 0.95f);
-                case ColliderRegion.Waist: return Color.cyan;
+                case BodyMeshColliderFitter.ColliderCategory.Thigh: return Color.yellow;
+                case BodyMeshColliderFitter.ColliderCategory.Butt: return new Color(1.0f, 0.45f, 0.1f, 0.95f);
+                case BodyMeshColliderFitter.ColliderCategory.Waist: return Color.cyan;
                 default: return new Color(0.8f, 0.8f, 0.8f, 0.8f);
             }
         }

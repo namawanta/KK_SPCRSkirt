@@ -155,12 +155,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 115,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.12f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.12f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };
@@ -185,12 +180,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 120,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.10f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.10f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };
@@ -217,12 +207,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 95,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.12f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.12f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };
@@ -247,12 +232,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 115,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.10f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.10f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };

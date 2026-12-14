@@ -66,7 +66,14 @@ namespace SPCRSkirt.Core
             "cf_s_waist02",
             "cf_s_forearm01_L", "cf_s_forearm01_R",
             "cf_s_forearm02_L", "cf_s_forearm02_R",
-            "cf_s_hand_L", "cf_s_hand_R"
+            "cf_s_hand_L", "cf_s_hand_R",
+            // 上半身の体型変化監視（A5 反映・全身化）
+            "cf_s_head", "cf_s_neck",
+            "cf_s_spine02", "cf_s_spine03",
+            "cf_s_bust00_L", "cf_s_bust00_R",
+            "cf_s_bust01_L", "cf_s_bust01_R",
+            "cf_s_arm01_L", "cf_s_arm01_R",
+            "cf_s_arm02_L", "cf_s_arm02_R"
         };
 
         private bool _rebuildPending;
@@ -91,6 +98,56 @@ namespace SPCRSkirt.Core
         private readonly Vector3[] _grabTargets = new Vector3[MaxGrabSlots];
         private readonly bool[] _grabActive = new bool[MaxGrabSlots];
         private readonly bool[] _grabRearmRequired = new bool[MaxGrabSlots];
+
+        /// <summary>
+        /// Auto 解決された対象グループ ID（ランタイム volatile・設定へ書き戻さない）。
+        /// 空文字は未解決。slot.TargetGroupId が非空のときは常にその値。
+        /// </summary>
+        private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
+
+        /// <summary>キャラ単位の共有コライダープール（最大 23 部位・固定インデックス順）。</summary>
+        private CharacterColliderPool _colliderPool;
+
+        /// <summary>共有コライダープール（診断描画・部位分類の参照用）。</summary>
+        public CharacterColliderPool ColliderPool => _colliderPool;
+
+        /// <summary>
+        /// Grab スロットにランタイムでバインドされているインスタンス数（UI 表示用・保存しない）。
+        /// Auto 解決中で未バインドなら 0。
+        /// </summary>
+        public int GetBoundGrabInstanceCount(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return 0;
+
+            string groupId = _grabResolvedGroupId[slotIndex];
+            if (string.IsNullOrEmpty(groupId)) return 0;
+
+            int count = 0;
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                if (!string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>
+        /// 体型変化（ABMX 等）後の手動再フィット。Colliders タブの
+        /// 「Refit Body &amp; Head Colliders」ボタンから呼ばれる。
+        /// </summary>
+        public void RefitBodyCollidersNow()
+        {
+            if (ChaControl == null) return;
+            if (_colliderPool != null) _colliderPool.RefitInPlace(ChaControl, Config);
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                inst.RefitBodyMeshColliders(ChaControl, Config);
+            }
+        }
         private bool _suppressGrabsOnNextRebuild;
         private Transform _grabLeftThumb;
         private Transform _grabLeftIndex;
@@ -154,14 +211,23 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public void ReleaseAllSafe(bool restoreDynamicBones = false)
+        public void ReleaseAllSafe(bool restoreDynamicBones = false, bool disposeColliderPool = false)
         {
+            // ライフタイム契約（B2 反映）:
+            // 「全 SkirtSpcrInstance.Teardown() → CharacterColliderPool.Dispose()」の順を厳守する。
+            // 逆順にするとインスタンスの Teardown が破棄済みプロキシを参照する。
             for (int i = _instances.Count - 1; i >= 0; i--)
             {
                 _instances[i].Teardown(restoreDynamicBones);
             }
             _instances.Clear();
             ClearBoneWatchers();
+
+            if (disposeColliderPool && _colliderPool != null)
+            {
+                _colliderPool.Dispose();
+                _colliderPool = null;
+            }
         }
 
         public void OnOutfitWillChange(bool restoreDynamicBones)
@@ -368,10 +434,28 @@ namespace SPCRSkirt.Core
             if (!Config.Enabled || ChaControl == null) return;
 
             var groups = SkirtDetector.Detect(ChaControl, Config);
+            if (groups.Count == 0)
+            {
+                InitializeBoneWatchers();
+                return;
+            }
+
+            // キャラあたり 1 個の共有コライダープールを使用する。
+            // 既に初期化済みならポーズ変更中のスロット切替でライブ姿勢再フィットして歪むのを防ぐため再利用する。
+            // 初回生成直後（および再利用時）に必ず TickGeometry を 1 回実行し、
+            // Build() -> SettlePhysics() -> RebuildDeformers() に未初期化 (0,0,0) コライダーが渡らないようにする。
+            if (_colliderPool == null || !_colliderPool.IsInitialized)
+            {
+                _colliderPool?.Dispose();
+                _colliderPool = new CharacterColliderPool();
+                _colliderPool.Initialize(ChaControl, Config);
+            }
+            _colliderPool.TickGeometry(ChaControl, Config);
+
             for (int i = 0; i < groups.Count; i++)
             {
                 var inst = new SkirtSpcrInstance();
-                if (inst.Build(ChaControl, groups[i], Config))
+                if (inst.Build(ChaControl, groups[i], Config, _colliderPool))
                 {
                     if (IsStudioSkirtFkActive)
                     {
@@ -761,7 +845,133 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private void ResetGrabLocks()
+        /// <summary>
+        /// Timeline 補間を「指定グループに属するインスタンス」へだけ反映する（ISSUE-004 / 6.3）。
+        /// 遅延 CustomPhysics を生成せず、ランタイム値のみを更新する（F3 反映）。
+        /// groupId が空文字のときは既定グループ（"skirt"）として扱う。
+        /// </summary>
+        private void ResolveTimelineGroupId(ref string groupId)
+        {
+            if (string.IsNullOrEmpty(groupId)) groupId = PhysicsGroupIds.Default;
+        }
+
+        /// <summary>
+        /// グループ指定の Timeline 実値を読み出す（F3 反映）。
+        /// 該当グループの稼働インスタンスがあればランタイム実値を優先し、
+        /// なければグループ設定 CustomPhysics → キャラ共通物理の順に参照する。
+        /// </summary>
+        public bool TryGetTimelineGroupFloat(string groupId, string paramId, out float value)
+        {
+            value = 0f;
+            ResolveTimelineGroupId(ref groupId);
+
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
+                if (!inst.TryGetRuntimeFloat(paramId, out value)) return false;
+                return true;
+            }
+
+            var physics = Config.GetEditablePhysicsReadOnly(groupId);
+            if (physics == null) return false;
+
+            switch (paramId)
+            {
+            case "phys.blendRatio": value = physics.BlendRatio; return true;
+            case "phys.allShrink": value = physics.AllShrink; return true;
+            case "phys.allStretch": value = physics.AllStretch; return true;
+            case "phys.fakeWavePower": value = physics.FakeWavePower; return true;
+            case "phys.fakeWaveSpeed": value = physics.FakeWaveSpeed; return true;
+            case "deform.maxOffset": value = physics.SurfaceDeformMaxOffset; return true;
+            case "deform.margin": value = physics.SurfaceDeformMargin; return true;
+            }
+            return false;
+        }
+
+        public bool TryGetTimelineGroupVector(string groupId, string paramId, out Vector3 value)
+        {
+            value = Vector3.zero;
+            ResolveTimelineGroupId(ref groupId);
+
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
+                if (!inst.TryGetRuntimeVector(paramId, out value)) return false;
+                return true;
+            }
+
+            var physics = Config.GetEditablePhysicsReadOnly(groupId);
+            if (physics == null) return false;
+
+            switch (paramId)
+            {
+            case "phys.wind": value = physics.WindForce != null ? physics.WindForce.ToVector3() : Vector3.zero; return true;
+            case "phys.gravity": value = physics.Gravity != null ? physics.Gravity.ToVector3() : Vector3.zero; return true;
+            }
+            return false;
+        }
+
+        public void ApplyTimelineGroupFloat(string groupId, string paramId, float value)
+        {
+            ResolveTimelineGroupId(ref groupId);
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
+
+                switch (paramId)
+                {
+                case "phys.blendRatio":
+                    inst.SetRuntimeBlendRatio(Mathf.Clamp01(value));
+                    break;
+                case "phys.allShrink":
+                    inst.SetAllShrinkInPlace(value);
+                    break;
+                case "phys.allStretch":
+                    inst.SetAllStretchInPlace(value);
+                    break;
+                case "phys.fakeWavePower":
+                    inst.SetFakeWavePowerInPlace(value);
+                    break;
+                case "phys.fakeWaveSpeed":
+                    inst.SetFakeWaveSpeedInPlace(value);
+                    break;
+                case "deform.maxOffset":
+                    inst.SetSurfaceDeformMaxOffsetInPlace(value);
+                    break;
+                case "deform.margin":
+                    inst.SetSurfaceDeformMarginInPlace(value);
+                    break;
+                }
+            }
+        }
+
+        public void ApplyTimelineGroupVector(string groupId, string paramId, Vector3 value)
+        {
+            ResolveTimelineGroupId(ref groupId);
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
+
+                switch (paramId)
+                {
+                case "phys.wind":
+                    inst.SetRuntimeWind(value);
+                    break;
+                case "phys.gravity":
+                    inst.SetRuntimeGravity(value);
+                    break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 全 Grab スロット・全インスタンスのロックおよび第 2 層アンカーを一括クリアする（N9）。
+        /// </summary>
+        public void ResetGrabLocks()
         {
             for (int i = 0; i < MaxGrabSlots; i++)
             {
@@ -769,6 +979,14 @@ namespace SPCRSkirt.Core
                 _grabPointIndex[i] = -1;
                 _grabLocked[i] = false;
                 _grabActive[i] = false;
+                _grabResolvedGroupId[i] = null;
+            }
+
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                inst.ResetGrabLocks();
             }
         }
 
@@ -915,14 +1133,23 @@ namespace SPCRSkirt.Core
                 target += offset;
             }
 
+            // 対象グループを確定する。
+            // Auto（TargetGroupId == ""）のときは AllowGrab == true の全グループが候補だが、
+            // 解決結果は TargetGroupId へ書き戻さずランタイム volatile で保持する（B10 反映）。
+            string targetGroupId = ResolveGrabTargetGroupId(slot, target);
+
             int bestInstance = -1;
             int bestPoint = -1;
             float bestDistanceSq = float.MaxValue;
             bool bestIsSharedBody = false;
+            var anchors = new List<GrabInstanceAnchor>();
+
             for (int i = 0; i < _instances.Count; i++)
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
+                if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
+
                 int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
                 if (pointIndex < 0) continue;
 
@@ -938,6 +1165,26 @@ namespace SPCRSkirt.Core
             }
             if (bestInstance < 0) return false;
 
+            // 対象グループ内の全インスタンスについて代表値を記録する（同時掴み・B9 反映）。
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
+
+                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
+                if (pointIndex < 0) continue;
+                if (!inst.TryGetGrabChainAndDepthForPoint(pointIndex, out int anchorChain, out float anchorDepth)) continue;
+
+                var anchor = new GrabInstanceAnchor
+                {
+                    SlotKey = inst.SlotKey ?? string.Empty,
+                    ChainIndex = anchorChain,
+                    DepthRatio = anchorDepth
+                };
+                anchors.Add(anchor);
+            }
+
             int chainIndex;
             float depthRatio;
             if (!_instances[bestInstance].TryGetGrabChainAndDepthForPoint(bestPoint, out chainIndex, out depthRatio))
@@ -945,13 +1192,62 @@ namespace SPCRSkirt.Core
 
             slot.ChainIndex = chainIndex;
             slot.DepthRatio = depthRatio;
-            slot.TargetSlotKey = _instances[bestInstance].SlotKey ?? string.Empty;
+            // 基準値（B9 解消）: Pick 実行時の代表値を記録し、毎フレーム解決の決定論性を担保する。
+            slot.PickChainIndex = chainIndex;
+            slot.PickDepthRatio = depthRatio;
+            slot.Anchors = anchors;
+
             if (slotIndex >= 0 && slotIndex < MaxGrabSlots)
             {
                 _grabRearmRequired[slotIndex] = false;
+                // 解決済みグループ ID はランタイム volatile のみ（保存はしない）。
+                _grabResolvedGroupId[slotIndex] = targetGroupId;
             }
             _sceneConfigSettleFrames = 0;
             _hasModifiedData = true;
+            return true;
+        }
+
+        /// <summary>
+        /// Grab スロットの対象グループ ID を解決する。
+        /// <c>TargetGroupId</c> が非空ならそれを、無空（Auto）なら AllowGrab == true の
+        /// 全グループから最近傍ボーンを持つグループをランタイムで解決して返す。
+        /// </summary>
+        private string ResolveGrabTargetGroupId(SkirtGrabSlotConfig slot, Vector3 target)
+        {
+            if (slot == null) return string.Empty;
+            if (!string.IsNullOrEmpty(slot.TargetGroupId)) return slot.TargetGroupId;
+
+            string bestGroupId = string.Empty;
+            float bestDistanceSq = float.MaxValue;
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                if (!IsInstanceGrabAllowed(inst, null)) continue;
+                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
+                if (pointIndex < 0) continue;
+                if (distanceSq >= bestDistanceSq) continue;
+                bestDistanceSq = distanceSq;
+                bestGroupId = inst.PhysicsGroupId ?? string.Empty;
+            }
+            return bestGroupId;
+        }
+
+        /// <summary>
+        /// インスタンスが Grab 対象か。
+        /// <paramref name="targetGroupId"/> が非空ならそのグループに限る。
+        /// </summary>
+        private bool IsInstanceGrabAllowed(SkirtSpcrInstance inst, string targetGroupId)
+        {
+            if (inst == null) return false;
+            var group = Config.FindGroup(inst.PhysicsGroupId);
+            if (group == null || !group.AllowGrab) return false;
+            if (!string.IsNullOrEmpty(targetGroupId) &&
+                !string.Equals(group.GroupId, targetGroupId, StringComparison.Ordinal))
+            {
+                return false;
+            }
             return true;
         }
 
@@ -961,33 +1257,54 @@ namespace SPCRSkirt.Core
             {
                 _grabLocked[slot] = false;
 
-                // Prefer the instance recorded at Pick time so system B opt-ins cannot rebind the slot on reload.
-                if (!string.IsNullOrEmpty(cfg.TargetSlotKey))
-                {
-                    for (int i = 0; i < _instances.Count; i++)
-                    {
-                        var inst = _instances[i];
-                        if (inst == null || cfg.ChainIndex >= inst.GrabChainCount) continue;
-                        if (!inst.ContainsSlotKey(cfg.TargetSlotKey)) continue;
-                        int pointIndex = inst.ResolveGrabPointIndexForChain(cfg.ChainIndex, cfg.DepthRatio);
-                        if (!inst.IsValidGrabPoint(pointIndex)) continue;
-                        _grabInstanceIndex[slot] = i;
-                        _grabPointIndex[slot] = pointIndex;
-                        return true;
-                    }
-                }
+                string targetGroupId = !string.IsNullOrEmpty(cfg.TargetGroupId)
+                    ? cfg.TargetGroupId
+                    : (_grabResolvedGroupId[slot] ?? string.Empty);
 
+                // 記録済みアンカーがあれば決定論的に使う（Timeline シーク耐性 100%・B9 反映）。
+                bool useAnchors = cfg.ChainIndex == cfg.PickChainIndex &&
+                                  Mathf.Abs(cfg.DepthRatio - cfg.PickDepthRatio) < 1e-4f &&
+                                  cfg.Anchors != null && cfg.Anchors.Count > 0;
+
+                int primaryInstance = -1;
+                int primaryPoint = -1;
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     var inst = _instances[i];
-                    if (inst == null || cfg.ChainIndex >= inst.GrabChainCount) continue;
-                    int pointIndex = inst.ResolveGrabPointIndexForChain(cfg.ChainIndex, cfg.DepthRatio);
+                    if (inst == null) continue;
+                    if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
+
+                    int pointIndex;
+                    if (useAnchors)
+                    {
+                        var anchor = FindAnchorForInstance(cfg.Anchors, inst);
+                        if (anchor == null) continue;
+                        pointIndex = inst.ResolveGrabPointIndexForChain(anchor.ChainIndex, anchor.DepthRatio);
+                    }
+                    else
+                    {
+                        // ユーザーが UI / Timeline で基準値を変更した場合は
+                        // トポロジ別マッチング（SkirtGrabMath.MapChainAcrossTopology）で追従する。
+                        int mappedChain = MapChainAcrossInstances(cfg, inst, targetGroupId);
+                        if (mappedChain < 0) continue;
+                        pointIndex = inst.ResolveGrabPointIndexForChain(mappedChain, cfg.DepthRatio);
+                    }
+
                     if (!inst.IsValidGrabPoint(pointIndex)) continue;
-                    _grabInstanceIndex[slot] = i;
-                    _grabPointIndex[slot] = pointIndex;
-                    return true;
+
+                    // A3: 対象グループ内の全インスタンスへロックを分布させ、
+                    // 1 つの Grab Slot でグループ全体を同時に掴めるようにする。
+                    inst.SetGrabAutoLock(slot, pointIndex);
+                    if (primaryInstance < 0)
+                    {
+                        primaryInstance = i;
+                        primaryPoint = pointIndex;
+                    }
                 }
-                return false;
+                if (primaryInstance < 0) return false;
+                _grabInstanceIndex[slot] = primaryInstance;
+                _grabPointIndex[slot] = primaryPoint;
+                return true;
             }
 
             int lockedInstance = _grabInstanceIndex[slot];
@@ -1001,12 +1318,30 @@ namespace SPCRSkirt.Core
             int bestInstance = -1;
             int bestPoint = -1;
             float bestDistanceSq = float.MaxValue;
+            string autoGroupId = _grabResolvedGroupId[slot] ?? string.Empty;
+            if (string.IsNullOrEmpty(autoGroupId))
+            {
+                // Auto（TargetGroupId == ""）: 最寄りの AllowGrab グループを 1 つだけ解決して固定する。
+                // 複数の AllowGrab グループが同時に掴まれてしまうのを防ぐ（グループ単位ロック）。
+                autoGroupId = ResolveGrabTargetGroupId(cfg, target);
+                if (!string.IsNullOrEmpty(autoGroupId))
+                {
+                    _grabResolvedGroupId[slot] = autoGroupId;
+                }
+            }
+
             for (int i = 0; i < _instances.Count; i++)
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
+                if (!IsInstanceGrabAllowed(inst, autoGroupId)) continue;
                 int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0 || distanceSq >= bestDistanceSq) continue;
+                if (pointIndex < 0) continue;
+
+                // A3: グループ内の全インスタンスへ最近傍ポイントをロックする。
+                inst.SetGrabAutoLock(slot, pointIndex);
+
+                if (distanceSq >= bestDistanceSq) continue;
                 bestDistanceSq = distanceSq;
                 bestInstance = i;
                 bestPoint = pointIndex;
@@ -1020,6 +1355,57 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        private static GrabInstanceAnchor FindAnchorForInstance(List<GrabInstanceAnchor> anchors, SkirtSpcrInstance inst)
+        {
+            if (anchors == null || inst == null) return null;
+            for (int i = 0; i < anchors.Count; i++)
+            {
+                var a = anchors[i];
+                if (a == null) continue;
+                if (inst.ContainsSlotKey(a.SlotKey)) return a;
+            }
+            return null;
+        }
+
+        /// <summary>
+        /// プライマリインスタンスの指定チェーンを、他インスタンスのトポロジへ写像する。
+        /// <see cref="SkirtGrabMath.MapChainAcrossTopology"/> による純関数の利用。
+        /// </summary>
+        private int MapChainAcrossInstances(SkirtGrabSlotConfig cfg, SkirtSpcrInstance inst, string targetGroupId)
+        {
+            if (cfg == null || inst == null) return -1;
+
+            // プライマリ（記録済みアンカーの実体）を探す。
+            SkirtSpcrInstance primary = null;
+            // 写像元は「現在の設定値」を使う。アンカーの ChainIndex は Pick 時の旧値であり、
+            // ユーザーが UI で基準値を変更した場合は追従できない（B9）。
+            int primaryChain = cfg.ChainIndex;
+            if (cfg.Anchors != null)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    var candidate = _instances[i];
+                    if (candidate == null) continue;
+                    var anchor = FindAnchorForInstance(cfg.Anchors, candidate);
+                    if (anchor == null) continue;
+                    primary = candidate;
+                    break;
+                }
+            }
+            if (primary == null || primary == inst) return cfg.ChainIndex;
+
+            float primaryAngle = 0f;
+            var primaryAngles = primary.InitialChainAnglesRad;
+            if (primaryAngles != null && primaryChain >= 0 && primaryChain < primaryAngles.Length)
+                primaryAngle = primaryAngles[primaryChain];
+
+            return SkirtGrabMath.MapChainAcrossTopology(
+                inst.SkirtChainTopology,
+                primaryChain, primary.GrabChainCount,
+                inst.GrabChainCount, inst.InitialChainAnglesRad,
+                primaryAngle);
+        }
+
         private void ApplyGrabSlots()
         {
             var slots = Config.GrabSlots;
@@ -1030,11 +1416,14 @@ namespace SPCRSkirt.Core
 
                 for (int s = 0; s < MaxGrabSlots; s++)
                 {
-                    if (_grabActive[s] && _grabInstanceIndex[s] == i &&
-                        slots != null && s < slots.Count && slots[s] != null)
+                    var slot = slots != null && s < slots.Count ? slots[s] : null;
+                    if (_grabActive[s] && slot != null && IsInstanceGrabAllowed(inst, GetResolvedGroupId(s, slot)))
                     {
-                        var slot = slots[s];
-                        inst.SetGrabSlot(s, _grabPointIndex[s], _grabTargets[s],
+                        // 対象グループに複数インスタンスがある場合、1 つの Grab Slot で
+                        // グループ内の全インスタンスへ同時に SetGrabSlot を適用する（A3 反映）。
+                        int pointIndex = inst.ResolveGrabPointIndexForSlot(s, _grabPointIndex[s]);
+                        if (!inst.IsValidGrabPoint(pointIndex)) continue;
+                        inst.SetGrabSlot(s, pointIndex, _grabTargets[s],
                             slot.Weight, slot.PinchSharpness, Config.GrabReleaseHardnessScale,
                             slot.ChainIndex >= 0);
                     }
@@ -1044,6 +1433,18 @@ namespace SPCRSkirt.Core
                     }
                 }
             }
+        }
+
+        /// <summary>スロットの実効対象グループ ID（明示指定 > ランタイム解決 > 空）。</summary>
+        private string GetResolvedGroupId(int slotIndex, SkirtGrabSlotConfig slot)
+        {
+            if (slot != null && !string.IsNullOrEmpty(slot.TargetGroupId)) return slot.TargetGroupId;
+            if (slotIndex >= 0 && slotIndex < MaxGrabSlots)
+            {
+                var resolved = _grabResolvedGroupId[slotIndex];
+                if (!string.IsNullOrEmpty(resolved)) return resolved;
+            }
+            return null;
         }
 
         internal static int TickAllLateUpdate()
@@ -1082,6 +1483,13 @@ namespace SPCRSkirt.Core
                 }
 
                 UpdateGrabTargets();
+
+                // プール側のジオメトリ計算とプロキシ Transform 更新はキャラあたり 1 回だけ行う。
+                // 各インスタンスの SyncColliders はこの解決済み結果の配布のみを担う。
+                if (_colliderPool != null)
+                {
+                    _colliderPool.TickGeometry(ChaControl, Config);
+                }
 
                 for (int i = 0; i < _instances.Count; i++)
                 {
@@ -1201,6 +1609,8 @@ namespace SPCRSkirt.Core
 
                 if (bodyShapeChanged)
                 {
+                    // 共有プールの形状を先に再フィットし、各インスタンスの L2 登録へ配布する。
+                    if (_colliderPool != null) _colliderPool.RefitInPlace(ChaControl, Config);
                     for (int i = 0; i < _instances.Count; i++)
                     {
                         _instances[i].RefitBodyMeshColliders(ChaControl, Config);
@@ -1245,8 +1655,8 @@ namespace SPCRSkirt.Core
                 sb.AppendLine($"BodyBone DynamicBoneColliders count: {cols.Length}");
                 foreach (var col in cols)
                 {
-                    ColliderBridge.ComputeWorldGeometry(col, Config, out Vector3 c, out _, out float wr, out float wh);
-                    var region = ColliderBridge.ClassifyRegion(col);
+                    ColliderBridge.ComputeExternalDynamicBoneColliderWorldGeometry(col, Config, out Vector3 c, out _, out float wr, out float wh);
+                    var region = ColliderBridge.ClassifyPart(col);
                     sb.AppendLine($"  - '{col.gameObject.name}' [{region}] enabled={col.enabled} r={col.m_Radius:F4} h={col.m_Height:F4} dir={col.m_Direction} bound={col.m_Bound} center={col.m_Center} lossyScale={col.transform.lossyScale:F2} -> worldR={wr:F4} worldH={wh:F4}");
                 }
             }
@@ -1269,9 +1679,10 @@ namespace SPCRSkirt.Core
             sb.AppendLine($"Detected Skirt Slots: {_detectedSkirtSlots.Count}");
             foreach (var slot in _detectedSkirtSlots)
             {
-                var mode = Config.GetSlotMode(slot.SlotKey, slot.DefaultMode);
-                string preset = Config.GetSlotPresetName(slot.SlotKey);
-                sb.AppendLine($"  - [{slot.SlotKey}] '{slot.DisplayName}' kind={slot.Kind} default={slot.DefaultMode} current={mode}" +
+                var groupId = Config.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
+                var group = Config.FindGroup(groupId);
+                string preset = group != null ? group.PresetName : string.Empty;
+                sb.AppendLine($"  - [{slot.SlotKey}] '{slot.DisplayName}' kind={slot.Kind} group='{groupId}'" +
                               $" attach={slot.AttachRegion} topo={slot.Topology} chains={slot.ChainCount} reason={slot.DiagnosticReason}" +
                               $" preset='{preset}' renderers={slot.SkirtRenderers.Count} bones={slot.ReferencedSkirtBones.Count} weights=({slot.WeightProfileSummary})");
             }
@@ -1305,7 +1716,7 @@ namespace SPCRSkirt.Core
 
                 sb.AppendLine(
                     $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} Depth={slot.DepthRatio:F3}" +
-                    $" SlotKey='{slot.TargetSlotKey}' Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
+                    $" TargetGroup='{slot.TargetGroupId}' ResolvedGroup='{_grabResolvedGroupId[i] ?? ""}' Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
                     $" Active={_grabActive[i]} Instance={_grabInstanceIndex[i]} Point={_grabPointIndex[i]}");
             }
 
@@ -1326,6 +1737,11 @@ namespace SPCRSkirt.Core
         protected override void OnReload(GameMode currentGameMode, bool maintainState)
         {
             OnOutfitWillChange(false);
+            if (_colliderPool != null)
+            {
+                _colliderPool.Dispose();
+                _colliderPool = null;
+            }
             if (!maintainState && !IsSceneConfigSettling())
             {
                 LoadConfigFromClothesExtData();
@@ -1356,7 +1772,7 @@ namespace SPCRSkirt.Core
         protected override void OnDestroy()
         {
             AllControllers.Remove(this);
-            ReleaseAllSafe(false);
+            ReleaseAllSafe(false, disposeColliderPool: true);
             base.OnDestroy();
         }
 
