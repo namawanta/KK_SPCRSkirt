@@ -9,12 +9,19 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
+    public struct BoneLocalPose
+    {
+        public Vector3 LocalPosition;
+        public Quaternion LocalRotation;
+    }
+
     public class SkirtSpcrInstance
     {
         private static readonly MethodInfo DynamicBoneInitTransformsMethod =
             typeof(DynamicBone).GetMethod("InitTransforms", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo DynamicBoneParticlesField =
             typeof(DynamicBone).GetField("m_Particles", BindingFlags.Instance | BindingFlags.NonPublic);
+        private static FieldInfo DynamicBoneParticleTransformField;
 
         private struct SavedDynamicBoneState
         {
@@ -27,6 +34,23 @@ namespace SPCRSkirt.Core
         {
             public readonly HashSet<Transform> Exclusions = new HashSet<Transform>();
             public readonly HashSet<Transform> NotRolls = new HashSet<Transform>();
+        }
+
+        private struct TransformChainHierarchy : ISkirtBoneHierarchy<Transform>
+        {
+            public DbBoneFilter Filter;
+            public HashSet<Transform> ReadableWeightedBones;
+            public bool HasReadableWeightInfo;
+
+            public bool IsNull(Transform node) { return node == null; }
+            public int GetChildCount(Transform node) { return node != null ? node.childCount : 0; }
+            public Transform GetChild(Transform node, int index) { return node.GetChild(index); }
+            public bool IsExcluded(Transform node) { return Filter != null && Filter.Exclusions.Contains(node); }
+            public bool IsNotRoll(Transform node) { return Filter != null && Filter.NotRolls.Contains(node); }
+            public bool HasReadableBoneWeight(Transform node)
+            {
+                return HasReadableWeightInfo && ReadableWeightedBones != null && ReadableWeightedBones.Contains(node);
+            }
         }
 
         public string GroupId { get; private set; }
@@ -51,6 +75,8 @@ namespace SPCRSkirt.Core
         public int ConstraintCount => Controller != null ? Controller.ActiveConstraintCount : 0;
         public int ColliderCount => _colliderBridge.BridgedCount;
         public int TrimmedBoneCount { get; private set; }
+        public int NotRollsSkippedCount { get; private set; }
+        public string ChainDepthSummary { get; private set; } = string.Empty;
 
         /// <summary>チェーン数（1 本鎖の判定に使用）。</summary>
         public int ChainCount => _group != null && _group.RootChainTransforms != null
@@ -66,6 +92,7 @@ namespace SPCRSkirt.Core
         private SPCRSkirtConfig _effectiveConfig;
         private PhysicsGroupConfig _groupConfig;
         private bool _tornDown = false;
+        private bool _pausedForFk = false;
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
         private bool _deformersBuiltForCurrentConfig;
@@ -92,10 +119,19 @@ namespace SPCRSkirt.Core
             return false;
         }
 
-        public bool Build(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config, CharacterColliderPool pool)
+        public bool Build(
+            ChaControl chaControl,
+            DetectedSkirtGroup group,
+            SPCRSkirtConfig config,
+            CharacterColliderPool pool,
+            Dictionary<Transform, BoneLocalPose> initialPoseCache = null)
         {
             _chaControl = chaControl;
             _group = group;
+            _pausedForFk = false;
+            TrimmedBoneCount = 0;
+            NotRollsSkippedCount = 0;
+            ChainDepthSummary = string.Empty;
             GroupId = group.GroupId;
             SlotKey = group.SlotKey;
             _slotKeys.Clear();
@@ -161,7 +197,7 @@ namespace SPCRSkirt.Core
 
             // Restore initial/bind local poses before sorting & capturing SPCR rest lengths so
             // rebuilding mid-animation never bakes swayed bone transforms into rest constraints.
-            RestoreInitialBonePoses(group, unionFilter.Exclusions);
+            RestoreInitialBonePoses(group, unionFilter.Exclusions, unionFilter.NotRolls, initialPoseCache);
             if (group.RootChainTransforms.Count >= 2 && group.RootBone != null)
             {
                 SkirtDetector.SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool refreshedAutoLoop, out string refreshedSummary);
@@ -172,48 +208,140 @@ namespace SPCRSkirt.Core
             }
 
             // Build SPCRJointDynamicsPoint hierarchy on skirt bones
-            HashSet<Transform> weightedBones = null;
-            bool hasMeshWeightInfo = false;
-            if (_effectiveConfig.AutoTrimUnweightedTail)
+            HashSet<Transform> readableWeightedBones = null;
+            HashSet<Transform> fallbackBoundBones = null;
+            bool hasReadableWeightInfo = false;
+            bool hasAnyBoneBinding = false;
+            bool shouldCollectWeights = _effectiveConfig.AutoTrimUnweightedTail ||
+                                        (unionFilter.NotRolls.Count > 0 && EffectiveMaxDepth < 2);
+            if (shouldCollectWeights)
             {
                 if (group.ClothObjects != null && group.ClothObjects.Count > 0)
                 {
-                    weightedBones = CollectWeightedBones(group.ClothObjects, out hasMeshWeightInfo);
+                    CollectWeightedBones(
+                        group.ClothObjects,
+                        out readableWeightedBones,
+                        out fallbackBoundBones,
+                        out hasReadableWeightInfo,
+                        out hasAnyBoneBinding);
                 }
                 else if (group.ClothObject != null)
                 {
-                    weightedBones = CollectWeightedBones(new List<GameObject> { group.ClothObject }, out hasMeshWeightInfo);
+                    CollectWeightedBones(
+                        new List<GameObject> { group.ClothObject },
+                        out readableWeightedBones,
+                        out fallbackBoundBones,
+                        out hasReadableWeightInfo,
+                        out hasAnyBoneBinding);
                 }
             }
 
+            int rootChainCount = group.RootChainTransforms.Count;
+            var chainFilters = new DbBoneFilter[rootChainCount];
+            var chainReadableDeepest = new int[rootChainCount];
+            var chainEffectiveDeepest = new int[rootChainCount];
+            for (int i = 0; i < rootChainCount; i++)
+            {
+                var rootTr = group.RootChainTransforms[i];
+                if (rootTr == null)
+                {
+                    chainReadableDeepest[i] = -1;
+                    chainEffectiveDeepest[i] = -1;
+                    continue;
+                }
+
+                // Apply only the exclusions / notRolls owned by the DynamicBone that drives this chain.
+                var filter = ResolveChainFilter(rootTr, group.SourceDynamicBones, filterByDb, unionFilter);
+                chainFilters[i] = filter;
+
+                int rDeep = hasReadableWeightInfo && readableWeightedBones != null
+                    ? FindDeepestWeightedDepth(rootTr, 0, filter.Exclusions, new HashSet<Transform>(), readableWeightedBones)
+                    : -1;
+                int fDeep = hasAnyBoneBinding && fallbackBoundBones != null
+                    ? FindDeepestWeightedDepth(rootTr, 0, filter.Exclusions, new HashSet<Transform>(), fallbackBoundBones)
+                    : -1;
+                chainReadableDeepest[i] = rDeep;
+                chainEffectiveDeepest[i] = rDeep >= 0 ? rDeep : fDeep;
+            }
+
+            bool useUniformGroupDepth = SkirtChainBuildLogic.ShouldUseUniformGroupDepth(group.Kind, group.AutoIsLoop);
+            int groupReadableDeepest = SkirtChainBuildLogic.ComputeGroupDeepestWeightedDepth(chainReadableDeepest);
+            int groupEffectiveDeepest = SkirtChainBuildLogic.ComputeGroupDeepestWeightedDepth(chainEffectiveDeepest);
+
             var rootPoints = new List<SPCRJointDynamicsPoint>();
             var visitedBones = new HashSet<Transform>();
+            var actualPassThroughBones = new HashSet<Transform>();
+            var stepsScratch = new List<SkirtBuiltPointStep<Transform>>(16);
+            var depthSummarySb = new StringBuilder(32);
+            float clampedPointRadius = Mathf.Max(0f, _effectiveConfig.PointRadius);
             int trimmedCount = 0;
-            for (int i = 0; i < group.RootChainTransforms.Count; i++)
+            int notRollsSkippedCount = 0;
+
+            for (int i = 0; i < rootChainCount; i++)
             {
                 var rootTr = group.RootChainTransforms[i];
                 if (rootTr == null) continue;
 
-                // Apply only the exclusions / notRolls owned by the DynamicBone that drives this chain.
-                var filter = ResolveChainFilter(rootTr, group.SourceDynamicBones, filterByDb, unionFilter);
+                var filter = chainFilters[i];
+                int maxAllowedDepth = SkirtChainBuildLogic.ResolveChainMaxAllowedDepth(
+                    EffectiveMaxDepth,
+                    _effectiveConfig.AutoTrimUnweightedTail,
+                    useUniformGroupDepth,
+                    chainEffectiveDeepest[i],
+                    groupEffectiveDeepest);
+                bool chainHasReadableWeightInfo = SkirtChainBuildLogic.ResolveChainHasReadableWeightInfo(
+                    hasReadableWeightInfo,
+                    useUniformGroupDepth,
+                    chainReadableDeepest[i],
+                    groupReadableDeepest);
 
-                int maxAllowedDepth = int.MaxValue;
-                if (EffectiveMaxDepth >= 2)
+                var hierarchy = new TransformChainHierarchy
                 {
-                    maxAllowedDepth = EffectiveMaxDepth - 1;
-                }
-                else if (hasMeshWeightInfo && weightedBones != null)
+                    Filter = filter,
+                    ReadableWeightedBones = readableWeightedBones,
+                    HasReadableWeightInfo = hasReadableWeightInfo
+                };
+
+                stepsScratch.Clear();
+                int builtPointDepth;
+                SkirtChainBuildLogic.TraverseChainTree(
+                    rootTr,
+                    maxAllowedDepth,
+                    EffectiveMaxDepth,
+                    _effectiveConfig.AutoTrimUnweightedTail,
+                    chainHasReadableWeightInfo,
+                    ref hierarchy,
+                    visitedBones,
+                    stepsScratch,
+                    actualPassThroughBones,
+                    ref trimmedCount,
+                    ref notRollsSkippedCount,
+                    out builtPointDepth);
+
+                for (int s = 0; s < stepsScratch.Count; s++)
                 {
-                    int deepest = FindDeepestWeightedDepth(rootTr, 0, filter.Exclusions, new HashSet<Transform>(), weightedBones);
-                    if (deepest >= 0)
+                    var step = stepsScratch[s];
+                    var bone = step.Node;
+                    var pt = bone.GetComponent<SPCRJointDynamicsPoint>();
+                    if (pt == null)
                     {
-                        maxAllowedDepth = Mathf.Max(1, deepest + 1);
+                        pt = bone.gameObject.AddComponent<SPCRJointDynamicsPoint>();
+                        _addedPoints.Add(pt);
                     }
+
+                    bool isRoot = step.ParentStepIndex < 0;
+                    if (isRoot) rootPoints.Add(pt);
+                    pt._IsFixed = isRoot;
+                    pt._PointRadius = clampedPointRadius;
+                    pt._ForceChildPoint = null;
                 }
 
-                BuildPointTreeRecursive(rootTr, 0, maxAllowedDepth, filter, visitedBones, _effectiveConfig.PointRadius, null, rootPoints, ref trimmedCount);
+                if (depthSummarySb.Length > 0) depthSummarySb.Append(',');
+                depthSummarySb.Append(builtPointDepth);
             }
             TrimmedBoneCount = trimmedCount;
+            NotRollsSkippedCount = notRollsSkippedCount;
+            ChainDepthSummary = depthSummarySb.ToString();
 
             if (rootPoints.Count < 2)
             {
@@ -246,7 +374,7 @@ namespace SPCRSkirt.Core
             Controller._RootTransform = group.RootBone != null ? group.RootBone : chaControl.transform;
             Controller._RootPointTbl = rootPoints.ToArray();
             Controller._ColliderTbl = colliderProxies;
-            Controller._PassThroughBones = unionFilter.NotRolls.Count > 0 ? unionFilter.NotRolls : null;
+            Controller._PassThroughBones = actualPassThroughBones.Count > 0 ? actualPassThroughBones : null;
             Controller._DisableSettleUnbury = isUpperAttach;
 
             // 1 本鎖は横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints を強制 OFF にする。
@@ -416,7 +544,11 @@ namespace SPCRSkirt.Core
             return 1;
         }
 
-        private static void RestoreInitialBonePoses(DetectedSkirtGroup group, HashSet<Transform> exclusions)
+        private static void RestoreInitialBonePoses(
+            DetectedSkirtGroup group,
+            HashSet<Transform> exclusions,
+            HashSet<Transform> notRolls,
+            Dictionary<Transform, BoneLocalPose> initialPoseCache)
         {
             if (group == null || group.DetachedHandle != null) return;
 
@@ -425,6 +557,7 @@ namespace SPCRSkirt.Core
             // DBs loaded with enabled=false have no particles yet and must not force the bindpose fallback.
             int validDbCount = 0;
             int restoredDbCount = 0;
+            var dbRestoredTransforms = new HashSet<Transform>();
             if (DynamicBoneInitTransformsMethod != null && group.SourceDynamicBones != null)
             {
                 for (int i = 0; i < group.SourceDynamicBones.Count; i++)
@@ -433,12 +566,29 @@ namespace SPCRSkirt.Core
                     if (db == null) continue;
                     try
                     {
-                        var particles = DynamicBoneParticlesField?.GetValue(db) as System.Collections.ICollection;
+                        var particles = DynamicBoneParticlesField?.GetValue(db) as System.Collections.IList;
                         if (particles == null || particles.Count == 0) continue;
 
                         validDbCount++;
                         DynamicBoneInitTransformsMethod.Invoke(db, null);
                         restoredDbCount++;
+
+                        for (int p = 0; p < particles.Count; p++)
+                        {
+                            object partObj = particles[p];
+                            if (partObj == null) continue;
+                            if (DynamicBoneParticleTransformField == null)
+                            {
+                                DynamicBoneParticleTransformField = partObj.GetType().GetField(
+                                    "m_Transform",
+                                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                            }
+                            if (DynamicBoneParticleTransformField != null)
+                            {
+                                var partTr = DynamicBoneParticleTransformField.GetValue(partObj) as Transform;
+                                if (partTr != null) dbRestoredTransforms.Add(partTr);
+                            }
+                        }
                     }
                     catch
                     {
@@ -449,38 +599,154 @@ namespace SPCRSkirt.Core
 
             if (validDbCount > 0 && restoredDbCount == validDbCount)
             {
+                // Restore/record initial poses for bones unmanaged by DynamicBone.InitTransforms()
+                // (e.g. original m_notRolls bones excluded from DynamicBone.m_Particles).
+                if (initialPoseCache != null)
+                {
+                    var cacheVisited = new HashSet<Transform>();
+                    for (int i = 0; i < group.RootChainTransforms.Count; i++)
+                    {
+                        SyncOrRestoreUnmanagedSubtreePoses(
+                            group.RootChainTransforms[i],
+                            0,
+                            exclusions,
+                            notRolls,
+                            dbRestoredTransforms,
+                            initialPoseCache,
+                            cacheVisited);
+                    }
+                }
                 return;
             }
 
             // 2. Fallback: restore from mesh bindposes only when DynamicBone had no captured initial transforms.
             var renderers = new List<SkinnedMeshRenderer>(8);
             CollectDeformRenderers(group, renderers);
-            if (renderers.Count == 0) return;
-
-            var bindPoses = new Dictionary<Transform, Matrix4x4>();
-            for (int r = 0; r < renderers.Count; r++)
+            if (renderers.Count > 0)
             {
-                var smr = renderers[r];
-                if (smr == null || smr.sharedMesh == null) continue;
-                var bones = smr.bones;
-                var poses = smr.sharedMesh.bindposes;
-                if (bones == null || poses == null) continue;
-                int count = Mathf.Min(bones.Length, poses.Length);
-                for (int b = 0; b < count; b++)
+                var bindPoses = new Dictionary<Transform, Matrix4x4>();
+                for (int r = 0; r < renderers.Count; r++)
                 {
-                    var bone = bones[b];
-                    if (bone != null && !bindPoses.ContainsKey(bone))
+                    var smr = renderers[r];
+                    if (smr == null || smr.sharedMesh == null) continue;
+                    var bones = smr.bones;
+                    var poses = smr.sharedMesh.bindposes;
+                    if (bones == null || poses == null) continue;
+                    int count = Mathf.Min(bones.Length, poses.Length);
+                    for (int b = 0; b < count; b++)
                     {
-                        bindPoses[bone] = poses[b];
+                        var bone = bones[b];
+                        if (bone != null && !bindPoses.ContainsKey(bone))
+                        {
+                            bindPoses[bone] = poses[b];
+                        }
+                    }
+                }
+
+                if (bindPoses.Count > 0)
+                {
+                    var visited = new HashSet<Transform>();
+                    for (int i = 0; i < group.RootChainTransforms.Count; i++)
+                    {
+                        RestoreSubtreeFromBindPoses(group.RootChainTransforms[i], 0, bindPoses, exclusions, visited);
                     }
                 }
             }
-            if (bindPoses.Count == 0) return;
 
-            var visited = new HashSet<Transform>();
-            for (int i = 0; i < group.RootChainTransforms.Count; i++)
+            if (initialPoseCache != null)
             {
-                RestoreSubtreeFromBindPoses(group.RootChainTransforms[i], 0, bindPoses, exclusions, visited);
+                var fallbackCacheVisited = new HashSet<Transform>();
+                for (int i = 0; i < group.RootChainTransforms.Count; i++)
+                {
+                    SyncOrRestoreFallbackSubtreePoses(
+                        group.RootChainTransforms[i],
+                        0,
+                        exclusions,
+                        initialPoseCache,
+                        fallbackCacheVisited);
+                }
+            }
+        }
+
+        private static void SyncOrRestoreUnmanagedSubtreePoses(
+            Transform bone,
+            int depth,
+            HashSet<Transform> exclusions,
+            HashSet<Transform> notRolls,
+            HashSet<Transform> dbRestoredTransforms,
+            Dictionary<Transform, BoneLocalPose> initialPoseCache,
+            HashSet<Transform> visited)
+        {
+            if (bone == null || (exclusions != null && exclusions.Contains(bone)) || !visited.Add(bone))
+                return;
+
+            if (depth >= 1)
+            {
+                bool unmanagedByDb = (notRolls != null && notRolls.Contains(bone)) ||
+                                     (dbRestoredTransforms != null && dbRestoredTransforms.Count > 0 && !dbRestoredTransforms.Contains(bone));
+                if (unmanagedByDb)
+                {
+                    BoneLocalPose cached;
+                    if (initialPoseCache.TryGetValue(bone, out cached))
+                    {
+                        bone.localPosition = cached.LocalPosition;
+                        bone.localRotation = cached.LocalRotation;
+                    }
+                    else
+                    {
+                        initialPoseCache[bone] = new BoneLocalPose
+                        {
+                            LocalPosition = bone.localPosition,
+                            LocalRotation = bone.localRotation
+                        };
+                    }
+                }
+            }
+
+            for (int i = 0; i < bone.childCount; i++)
+            {
+                SyncOrRestoreUnmanagedSubtreePoses(
+                    bone.GetChild(i),
+                    depth + 1,
+                    exclusions,
+                    notRolls,
+                    dbRestoredTransforms,
+                    initialPoseCache,
+                    visited);
+            }
+        }
+
+        private static void SyncOrRestoreFallbackSubtreePoses(
+            Transform bone,
+            int depth,
+            HashSet<Transform> exclusions,
+            Dictionary<Transform, BoneLocalPose> initialPoseCache,
+            HashSet<Transform> visited)
+        {
+            if (bone == null || (exclusions != null && exclusions.Contains(bone)) || !visited.Add(bone))
+                return;
+
+            if (depth >= 1)
+            {
+                BoneLocalPose cached;
+                if (initialPoseCache.TryGetValue(bone, out cached))
+                {
+                    bone.localPosition = cached.LocalPosition;
+                    bone.localRotation = cached.LocalRotation;
+                }
+                else
+                {
+                    initialPoseCache[bone] = new BoneLocalPose
+                    {
+                        LocalPosition = bone.localPosition,
+                        LocalRotation = bone.localRotation
+                    };
+                }
+            }
+
+            for (int i = 0; i < bone.childCount; i++)
+            {
+                SyncOrRestoreFallbackSubtreePoses(bone.GetChild(i), depth + 1, exclusions, initialPoseCache, visited);
             }
         }
 
@@ -700,11 +966,18 @@ namespace SPCRSkirt.Core
             return merged;
         }
 
-        private static HashSet<Transform> CollectWeightedBones(List<GameObject> clothObjs, out bool hasMeshInfo)
+        private static void CollectWeightedBones(
+            List<GameObject> clothObjs,
+            out HashSet<Transform> readableWeightedBones,
+            out HashSet<Transform> fallbackBoundBones,
+            out bool hasReadableWeightInfo,
+            out bool hasAnyBoneBinding)
         {
-            var set = new HashSet<Transform>();
-            hasMeshInfo = false;
-            if (clothObjs == null || clothObjs.Count == 0) return set;
+            readableWeightedBones = new HashSet<Transform>();
+            fallbackBoundBones = new HashSet<Transform>();
+            hasReadableWeightInfo = false;
+            hasAnyBoneBinding = false;
+            if (clothObjs == null || clothObjs.Count == 0) return;
 
             for (int c = 0; c < clothObjs.Count; c++)
             {
@@ -713,51 +986,51 @@ namespace SPCRSkirt.Core
                 var smrs = clothObj.GetComponentsInChildren<SkinnedMeshRenderer>(false);
                 if (smrs == null || smrs.Length == 0) continue;
 
-            for (int s = 0; s < smrs.Length; s++)
-            {
-                var smr = smrs[s];
-                if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
-
-                Transform[] bones = smr.bones;
-                Mesh mesh = smr.sharedMesh;
-                if (mesh != null && mesh.isReadable)
+                for (int s = 0; s < smrs.Length; s++)
                 {
-                    BoneWeight[] weights = mesh.boneWeights;
-                    if (weights != null && weights.Length > 0)
+                    var smr = smrs[s];
+                    if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
+
+                    Transform[] bones = smr.bones;
+                    Mesh mesh = smr.sharedMesh;
+                    if (mesh != null && mesh.isReadable)
                     {
-                        var used = new bool[bones.Length];
-                        for (int v = 0; v < weights.Length; v++)
+                        BoneWeight[] weights = mesh.boneWeights;
+                        if (weights != null && weights.Length > 0)
                         {
-                            BoneWeight bw = weights[v];
-                            if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
-                            if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
-                            if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
-                            if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
-                        }
-                        for (int b = 0; b < bones.Length; b++)
-                        {
-                            if (used[b] && bones[b] != null)
+                            var used = new bool[bones.Length];
+                            for (int v = 0; v < weights.Length; v++)
                             {
-                                set.Add(bones[b]);
-                                hasMeshInfo = true;
+                                BoneWeight bw = weights[v];
+                                if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
+                                if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
+                                if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
+                                if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
                             }
+                            for (int b = 0; b < bones.Length; b++)
+                            {
+                                if (used[b] && bones[b] != null)
+                                {
+                                    readableWeightedBones.Add(bones[b]);
+                                    hasReadableWeightInfo = true;
+                                    hasAnyBoneBinding = true;
+                                }
+                            }
+                            continue;
                         }
-                        continue;
                     }
-                }
 
-                for (int b = 0; b < bones.Length; b++)
-                {
-                    if (bones[b] != null)
+                    // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
+                    for (int b = 0; b < bones.Length; b++)
                     {
-                        set.Add(bones[b]);
-                        hasMeshInfo = true;
+                        if (bones[b] != null)
+                        {
+                            fallbackBoundBones.Add(bones[b]);
+                            hasAnyBoneBinding = true;
+                        }
                     }
                 }
             }
-            }
-
-            return set;
         }
 
         private static int FindDeepestWeightedDepth(
@@ -801,71 +1074,6 @@ namespace SPCRSkirt.Core
                 if (filterByDb.TryGetValue(db, out filter)) return filter;
             }
             return fallback;
-        }
-
-        /// <summary>
-        /// m_Exclusions はサブツリーごと打ち切り、m_notRolls はそのボーン自体にポイントを作らず子孫を
-        /// 直近の親ポイントへ再ペアレントする（vanilla DynamicBone 互換）。
-        /// </summary>
-        private void BuildPointTreeRecursive(
-            Transform bone,
-            int depth,
-            int maxAllowedDepth,
-            DbBoneFilter filter,
-            HashSet<Transform> visited,
-            float pointRadius,
-            SPCRJointDynamicsPoint parentPoint,
-            List<SPCRJointDynamicsPoint> rootPoints,
-            ref int trimmedCount)
-        {
-            if (bone == null || filter.Exclusions.Contains(bone) || !visited.Add(bone))
-            {
-                return;
-            }
-
-            if (depth > maxAllowedDepth)
-            {
-                trimmedCount += CountSubtree(bone, filter.Exclusions);
-                return;
-            }
-
-            if (filter.NotRolls.Contains(bone))
-            {
-                // Pass-through: no point on this bone; descendants re-parent to parentPoint.
-                for (int i = 0; i < bone.childCount; i++)
-                {
-                    BuildPointTreeRecursive(bone.GetChild(i), depth + 1, maxAllowedDepth, filter, visited, pointRadius, parentPoint, rootPoints, ref trimmedCount);
-                }
-                return;
-            }
-
-            var pt = bone.GetComponent<SPCRJointDynamicsPoint>();
-            if (pt == null)
-            {
-                pt = bone.gameObject.AddComponent<SPCRJointDynamicsPoint>();
-                _addedPoints.Add(pt);
-            }
-
-            if (parentPoint == null) rootPoints.Add(pt);
-            pt._IsFixed = parentPoint == null;
-            pt._PointRadius = Mathf.Max(0f, pointRadius);
-            pt._ForceChildPoint = null;
-
-            for (int i = 0; i < bone.childCount; i++)
-            {
-                BuildPointTreeRecursive(bone.GetChild(i), depth + 1, maxAllowedDepth, filter, visited, pointRadius, pt, rootPoints, ref trimmedCount);
-            }
-        }
-
-        private static int CountSubtree(Transform bone, HashSet<Transform> exclusions)
-        {
-            if (bone == null || exclusions.Contains(bone)) return 0;
-            int count = 1;
-            for (int i = 0; i < bone.childCount; i++)
-            {
-                count += CountSubtree(bone.GetChild(i), exclusions);
-            }
-            return count;
         }
 
         private void BuildGrabChainMap()
@@ -1330,6 +1538,7 @@ namespace SPCRSkirt.Core
         public void SetPausedForFk(bool fkActive)
         {
             if (_tornDown || Controller == null || !Controller.HasValidPoints()) return;
+            _pausedForFk = fkActive;
 
             if (fkActive)
             {
@@ -1402,6 +1611,20 @@ namespace SPCRSkirt.Core
             DisposeDeformers();
             _chaControl = null;
             _group = null;
+
+            if (!HasDetachedBones && !_pausedForFk && Controller != null && Controller.PointTbl != null)
+            {
+                var pts = Controller.PointTbl;
+                for (int i = 0; i < pts.Length; i++)
+                {
+                    var pt = pts[i];
+                    if (pt != null && !pt._IsFixed && pt._HasCapturedInitialLocal && pt.transform != null)
+                    {
+                        pt.transform.localPosition = pt._LocalPosition;
+                        pt.transform.localRotation = pt._LocalRotation;
+                    }
+                }
+            }
 
             if (Controller != null)
             {

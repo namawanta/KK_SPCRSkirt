@@ -38,7 +38,7 @@
 1. **アタッチ領域分類（`RefObjKey` Transform 集合）**: 文字列プレフィックス照合ではなく、`ChaControl.GetReferenceInfo` で取得した実 `Transform` 集合と `ChaAccessoryDefine.CheckPartsOfHead` を用いて `Head` / `UpperBody` / `WaistLowerBody` を判定します（`ClothesToAccessories` の `CTA_` リネームにも耐性）。
 2. **スケール正規化 3D 腰近傍判定**: `InverseTransformPoint`（ABMX `lossyScale` の歪み）を使わず、ワールド空間＋体幹基準長 $L = \|\mathbf{p}_{\text{head}} - \mathbf{p}_{\text{waist01}}\|$ で正規化します。前屈姿勢・逆立ち・ABMX 拡縮・キャラ全体拡縮でも判定が破綻しません。ウィンドウは非対称（下方 `-0.90L` 〜 上方 `+0.60L`、水平半径 `0.70L`、3D 距離 `0.95L`）で、頭部に近い候補は既定 `Exclude` です。
 3. **トポロジ判別と自動ループ**: 純 2D の `SkirtChainSorter` が 2×2 共分散の固有値から扁平比を算出し、`OpenSheet`（直線・浅い弧・開いたシート）と `Ring`（円周・筒状）を判別します。`Ring` でも最大角度ギャップが `1.6 × 360° / 本数` を超える（260° 弧・60° スリット等）場合は閉じません。非ループ時は `RingAntiTwist` も無効化されます。
-4. **`m_Exclusions` / `m_notRolls` の尊重**: 検出時に各 `DynamicBone` の `m_Exclusions` を適用してからチェーン数・広がり・トポロジを算出します。`m_notRolls` は「そのボーン自体にはポイントを作らず、子孫を直近の親ポイントへ再ペアレントする」vanilla 互換挙動です（サブツリー丸捨てではありません）。
+4. **`m_Exclusions` / `m_notRolls` の尊重**: 検出時に各 `DynamicBone` の `m_Exclusions` を適用してからチェーン数・広がり・トポロジを算出します。`m_notRolls` は「中間にある無ウェイトボーンのみポイントを作らず子孫を直近の親ポイントへ再ペアレントする」vanilla 互換挙動です（実ウェイト付きボーン・末端連続 `m_notRolls`・手動 `Max Depth` 指定範囲ではスキップせず、ロングスカートの裾打ち切りを防ぎます）。
 5. **一意 `SlotKey`**: `Mod:Cloth:<slotIndex>:<relativePath>` / `Mod:Acc:<slotIndex>:<relativePath>`。表示名は末尾ノード名＋チェーン数（例：`Top / dress (12ch)`、`Acc #36 / n_j_ribon_00 (4ch)`）。
 
 **初期状態（`DefaultMode`）判定テーブル** — ユーザーが `SlotOverrides` に明示設定していれば常にユーザー優先。
@@ -58,8 +58,8 @@
 - チェーン本数が 4 本以上かつ扁平比が `0.25` 以上で、最大角度ギャップが `1.6 × 360° / 本数` 未満かつ `110°` 未満の場合のみ、自動的に全周ループ（`AutoIsLoop = true`）と判定し、先頭と末尾のチェーンを横拘束で閉じます（`Loop Mode` で `Loop` / `Open` を手動強制することも可能）。
 
 ### 1.6 初期姿勢の復元と未ウェイト末端ボーンの自動トリム
-- **初期姿勢復元**: 揺れ途中やアニメーション中に `Rebuild` しても静止長（Rest Length）が歪まないよう、バニラ `DynamicBone` を無効化した直後に `DynamicBone.InitTransforms()` で装着時の正確な初期ローカル姿勢へ戻します（`m_Particles` を保持する DB が 1 つも無い場合のみ `sharedMesh.bindposes` を安全ガード付きでフォールバック使用）。
-- **未ウェイト末端トリム（`Auto Trim Unweighted Tail Bones`）**: 衣装メッシュのスキンウェイト（閾値 `>= 0.05`）が乗っていない余剰先端ボーン（ミニスカ下の透明ボーン等）を自動検出し、SPCR の拘束網からカットします。
+- **初期姿勢復元**: 揺れ途中やアニメーション中に `Rebuild` しても静止長（Rest Length）が歪まないよう、バニラ `DynamicBone` を無効化した直後に `DynamicBone.InitTransforms()` で装着時の正確な初期ローカル姿勢へ戻します（`m_Particles` 外の元 `m_notRolls` ボーンもキャラ単位の初期ポーズキャッシュ＋`Teardown()` 時の可動ボーン復元で保護し、`m_Particles` を保持する DB が 1 つも無い場合のみ `sharedMesh.bindposes` を安全ガード付きでフォールバック使用）。
+- **未ウェイト末端トリム（`Auto Trim Unweighted Tail Bones`）**: 衣装メッシュの読み取り可能なスキンウェイト（閾値 `>= 0.05`）から最深ウェイト深度を調べ、回転に必要な `+1` 終端ポイントより先の余剰先端ボーン（ミニスカ下の透明ボーン等）を SPCR の拘束網から自動カットします。`SharedBodySkirt` や全周ループ（`Ring`）ではグループ内の最深ウェイトへ全チェーンを揃えて横拘束・面衝突の段差を防ぎます。
 
 ### 1.7 複数スカートの物理グループ管理（スキーマ v13）
 

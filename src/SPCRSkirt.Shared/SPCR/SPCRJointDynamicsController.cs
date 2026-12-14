@@ -857,13 +857,15 @@ namespace SPCR
                 points[i].FakeWavePower = _FakeWavePowerCurve.Evaluate(rate);
                 points[i].FakeWaveFreq = _FakeWaveFreqCurve.Evaluate(rate);
                 points[i].BoneAxis = src._BoneAxis;
+                Transform parentTr = src._RefParentPoint != null ? src._RefParentPoint.transform : src.transform.parent;
                 points[i].Position = src.transform.position;
-                points[i].Direction = src.transform.parent != null ? (src.transform.parent.position - src.transform.position) : Vector3.down;
+                points[i].Direction = parentTr != null ? (parentTr.position - src.transform.position) : Vector3.down;
                 points[i].ParentLength = points[i].Direction.magnitude;
                 points[i].PointRadius = src._PointRadius;
                 points[i].LimitPower = Mathf.Clamp01(_LimitPowerCurve.Evaluate(rate));
                 bool singular = HasNearZeroScale(src.transform.lossyScale) ||
-                                (src.transform.parent != null && HasNearZeroScale(src.transform.parent.lossyScale));
+                                (src.transform.parent != null && HasNearZeroScale(src.transform.parent.lossyScale)) ||
+                                (parentTr != null && parentTr != src.transform.parent && HasNearZeroScale(parentTr.lossyScale));
                 points[i].HasSingularParentScale = singular ? 1 : 0;
 
                 // Zero-GameObject方式: MovableLimitTarget の動的生成は行わない。
@@ -969,9 +971,10 @@ namespace SPCR
                 var pt = _PointTbl[i];
                 if (pt == null) continue;
                 var tr = pt.transform;
+                Transform parentTr = pt._RefParentPoint != null ? pt._RefParentPoint.transform : tr.parent;
                 Vector3 pos = tr.position;
                 _restPosScratch[i] = pos;
-                _parentLenScratch[i] = tr.parent != null ? (tr.parent.position - pos).magnitude : 1.0f;
+                _parentLenScratch[i] = parentTr != null ? (parentTr.position - pos).magnitude : 1.0f;
             }
 
             for (int i = 0; i < n; ++i)

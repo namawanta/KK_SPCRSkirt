@@ -84,6 +84,9 @@ internal static partial class Program
         Console.WriteLine("== (u) Group & collider architecture (shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v13) ==");
         TestGroupColliderArchitecture();
 
+        Console.WriteLine("== (u2) Tail m_notRolls depth cutoff fix (pass-through / uniform ring depth / unreadable & system-B guard / minCloneDepth) ==");
+        TestNotRollsTailDepthFix();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
