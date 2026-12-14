@@ -628,7 +628,10 @@ namespace SPCRSkirt.Config
             }
 
             // GroupId の重複を除去（後勝ちを保持）。
+            // index 0 は既定グループ（削除不可アンカー）。その GroupId を seen へ登録し、
+            // index 1 以降にある既定 "skirt" の重複も確実に除去する（監査 CRUX-AUDIT 2-A）。
             var seen = new HashSet<string>(StringComparer.Ordinal);
+            seen.Add(Groups[0].GroupId ?? string.Empty);
             for (int i = Groups.Count - 1; i >= 1; i--)
             {
                 var g = Groups[i];

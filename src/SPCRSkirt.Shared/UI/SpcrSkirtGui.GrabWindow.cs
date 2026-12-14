@@ -194,6 +194,7 @@ namespace SPCRSkirt.UI
                     if (!string.Equals(slot.TargetGroupId ?? string.Empty, selectedId ?? string.Empty, StringComparison.Ordinal))
                     {
                         slot.TargetGroupId = selectedId ?? string.Empty;
+                        target.ResetGrabSlotLock(slotIndex);
                         target.ApplyParametersInPlace();
                         _statusMessage = $"Grab Slot {slotIndex} target group: {(string.IsNullOrEmpty(slot.TargetGroupId) ? "Auto" : slot.TargetGroupId)}.";
                     }

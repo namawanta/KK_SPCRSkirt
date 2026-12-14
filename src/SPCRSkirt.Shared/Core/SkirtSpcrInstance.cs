@@ -1234,6 +1234,15 @@ namespace SPCRSkirt.Core
             ClearAllGrabSlots();
         }
 
+        /// <summary>単一 Grab スロットの Auto ロックと第 1/第 2 層ピンを解除する（TargetGroupId 切替時の旧解決キャッシュ残留を防ぐ）。</summary>
+        public void ResetGrabSlotLock(int slot)
+        {
+            if (slot < 0 || slot >= _grabAutoLocked.Length) return;
+            _grabAutoLocked[slot] = false;
+            _grabAutoLockedPoint[slot] = -1;
+            ClearGrabSlot(slot);
+        }
+
         public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight, float pinchSharpness, float releaseHardnessScale, bool explicitChain)
         {
             if (_tornDown || Controller == null) return;

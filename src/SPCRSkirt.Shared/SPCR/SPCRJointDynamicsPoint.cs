@@ -28,7 +28,6 @@ namespace SPCR
             }
         }
 
-        public GameObject MovableLimitTarget { get; private set; }
         public bool EnableMovableLimit { get { return _MovableLimitRadius >= 0.0f; } }
         public bool DisableMark { get; set; }
 
@@ -52,8 +51,6 @@ namespace SPCR
         public float _Depth;
         [HideInInspector]
         public int _Index;
-        [HideInInspector]
-        public int _MovableLimitTargetIndex;
         [HideInInspector]
         public Vector3 _LocalScale;
         [HideInInspector]
@@ -85,41 +82,6 @@ namespace SPCR
             uniqueGUIID = System.Guid.NewGuid().ToString();
         }
 
-        public bool CreateMovableLimitTarget()
-        {
-            if (EnableMovableLimit)
-            {
-                if (MovableLimitTarget != null)
-                {
-                    Destroy(MovableLimitTarget);
-                    MovableLimitTarget = null;
-                }
-                if (MovableLimitTarget == null)
-                {
-                    if (this.transform.parent?.parent != null)
-                    {
-                        MovableLimitTarget = new GameObject(this.gameObject.name + "@MovableLimitTarget");
-                        MovableLimitTarget.hideFlags = HideFlags.DontSave;
-                        MovableLimitTarget.transform.SetParent(this.transform.parent.parent);
-                        MovableLimitTarget.transform.position = this.transform.position;
-                        MovableLimitTarget.transform.localScale = new Vector3(1.0f, 1.0f, 1.0f);
-                        MovableLimitTarget.transform.localEulerAngles = Vector3.zero;
-                        return true;
-                    }
-                }
-            }
-            return false;
-        }
-
-        private void OnDestroy()
-        {
-            if (MovableLimitTarget != null)
-            {
-                Destroy(MovableLimitTarget);
-                MovableLimitTarget = null;
-            }
-        }
-
 #if UNITY_EDITOR
         void OnDrawGizmos()
         {
@@ -131,10 +93,7 @@ namespace SPCR
                 else
                     Gizmos.color = Color.gray;
 
-                if (MovableLimitTarget != null)
-                    Gizmos.DrawWireSphere(MovableLimitTarget.transform.position, _MovableLimitRadius);
-                else
-                    Gizmos.DrawWireSphere(transform.position, _MovableLimitRadius);
+                Gizmos.DrawWireSphere(transform.position, _MovableLimitRadius);
             }
 
             if (_DebugDrawPointRadius)

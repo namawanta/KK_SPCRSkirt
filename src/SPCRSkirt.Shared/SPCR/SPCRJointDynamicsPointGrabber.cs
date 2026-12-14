@@ -41,12 +41,9 @@ namespace SPCR
         {
             get
             {
+                Vector3 s = transform.localScale;
                 return _Radius *
-                    Mathf.Max(
-                    new float[] {
-                    Mathf.Abs(transform.localScale.x),
-                    Mathf.Abs(transform.localScale.y),
-                    Mathf.Abs(transform.localScale.z)});
+                    Mathf.Max(Mathf.Abs(s.x), Mathf.Max(Mathf.Abs(s.y), Mathf.Abs(s.z)));
             }
             set { _Radius = value; }
         }

@@ -63,11 +63,16 @@ namespace SPCRSkirt.Config
             return false;
         }
 
-        public static bool DeletePreset(string presetName)
+        /// <summary>
+        /// プリセット名が PresetsDirectory 内の単一 .xml ファイル名として安全か検証する。
+        /// null/空白・".."・ディレクトリ区切り・OS 不正文字を拒否し、パストラバーサルを防ぐ。
+        /// </summary>
+        private static bool IsSafePresetName(string presetName, out string trimmed)
         {
+            trimmed = null;
             if (CompatString.IsNullOrWhiteSpace(presetName)) return false;
-            string trimmed = presetName.Trim();
-            if (IsBuiltInPreset(trimmed)) return false;
+            trimmed = presetName.Trim();
+            if (trimmed.Length == 0) return false;
 
             if (trimmed.Contains("..") || trimmed.IndexOf('/') >= 0 || trimmed.IndexOf('\\') >= 0)
             {
@@ -80,6 +85,13 @@ namespace SPCRSkirt.Config
                 if (Array.IndexOf(invalid, trimmed[i]) >= 0) return false;
             }
 
+            return true;
+        }
+
+        public static bool DeletePreset(string presetName)
+        {
+            if (!IsSafePresetName(presetName, out string trimmed)) return false;
+            if (IsBuiltInPreset(trimmed)) return false;
             if (string.IsNullOrEmpty(PresetsDirectory)) return false;
             string path = Path.Combine(PresetsDirectory, trimmed + ".xml");
             if (!File.Exists(path)) return false;
@@ -110,8 +122,9 @@ namespace SPCRSkirt.Config
 
         public static SPCRSkirtConfig LoadPreset(string presetName)
         {
-            if (string.IsNullOrEmpty(presetName)) return null;
-            string path = Path.Combine(PresetsDirectory, presetName + ".xml");
+            if (!IsSafePresetName(presetName, out string trimmed)) return null;
+            if (string.IsNullOrEmpty(PresetsDirectory)) return null;
+            string path = Path.Combine(PresetsDirectory, trimmed + ".xml");
             if (!File.Exists(path)) return null;
 
             try

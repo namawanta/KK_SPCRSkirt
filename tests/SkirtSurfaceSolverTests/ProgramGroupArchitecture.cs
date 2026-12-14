@@ -20,6 +20,50 @@ internal static partial class Program
         TestU4_MapChainAcrossTopology();
         TestU5_TimelineGroupKey();
         TestU6_SchemaV13Config();
+        TestU7_DefaultGroupDedup();
+    }
+
+    // ---- (u)-7: EnsureGroupsNormalized の既定 "skirt" 重複除去（監査 CRUX-AUDIT 2-A 回帰） ----
+    private static void TestU7_DefaultGroupDedup()
+    {
+        // 3 個の "skirt"（先頭既定 + 中間重複 + 末尾重複）と非重複 hair。
+        var cfg3 = new SPCRSkirtConfig();
+        cfg3.EnsureGroupsNormalized();
+        cfg3.Groups.Add(new PhysicsGroupConfig { GroupId = PhysicsGroupIds.Default, DisplayName = "DupMid" });
+        cfg3.Groups.Add(new PhysicsGroupConfig { GroupId = "hair", DisplayName = "Hair" });
+        cfg3.Groups.Add(new PhysicsGroupConfig { GroupId = PhysicsGroupIds.Default, DisplayName = "DupTail" });
+        cfg3.EnsureGroupsNormalized();
+
+        int skirt3 = 0;
+        bool hair3 = false;
+        for (int i = 0; i < cfg3.Groups.Count; i++)
+        {
+            if (cfg3.Groups[i].GroupId == PhysicsGroupIds.Default) skirt3++;
+            if (cfg3.Groups[i].GroupId == "hair") hair3 = true;
+        }
+        Check("u7-dedup-three-skirt-keeps-one",
+            cfg3.Groups.Count == 2 && skirt3 == 1 && hair3 &&
+            cfg3.Groups[0].GroupId == PhysicsGroupIds.Default,
+            "groups=" + cfg3.Groups.Count + " skirt=" + skirt3 + " hair=" + hair3);
+
+        // 2 個の "skirt"（既定 + 末尾）と cape。
+        var cfg2 = new SPCRSkirtConfig();
+        cfg2.EnsureGroupsNormalized();
+        cfg2.Groups.Add(new PhysicsGroupConfig { GroupId = "cape", DisplayName = "Cape" });
+        cfg2.Groups.Add(new PhysicsGroupConfig { GroupId = PhysicsGroupIds.Default, DisplayName = "DupTail" });
+        cfg2.EnsureGroupsNormalized();
+
+        int skirt2 = 0;
+        bool cape2 = false;
+        for (int i = 0; i < cfg2.Groups.Count; i++)
+        {
+            if (cfg2.Groups[i].GroupId == PhysicsGroupIds.Default) skirt2++;
+            if (cfg2.Groups[i].GroupId == "cape") cape2 = true;
+        }
+        Check("u7-dedup-two-skirt-keeps-one",
+            cfg2.Groups.Count == 2 && skirt2 == 1 && cape2 &&
+            cfg2.Groups[0].GroupId == PhysicsGroupIds.Default,
+            "groups=" + cfg2.Groups.Count + " skirt=" + skirt2 + " cape=" + cape2);
     }
 
     // ---- (u)-1: ResolveSharedBodyPlan ---------------------------------------------------
