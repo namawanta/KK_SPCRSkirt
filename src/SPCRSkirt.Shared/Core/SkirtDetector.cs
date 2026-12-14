@@ -170,8 +170,11 @@ namespace SPCRSkirt.Core
                     var slotList = groupsBySlot[gid];
                     if (slotList.Count == 0) continue;
 
+                    int groupDeepest = SkirtSlotScanner.ComputeDeepestReferencedSkirtDepth(slotList);
+                    int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
+                        groupDepth[gid], config.AutoTrimUnweightedTail, groupDeepest);
                     var origTop = ResolveSkirtTopTransform(slotList[0], groupDbs[gid]);
-                    var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, origTop);
+                    var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, origTop, minCloneDepth);
                     if (combinedHandle == null) continue;
 
                     var sg = BuildDetachedGroup(slotList[0], combinedHandle, origTop, rootBone, groupDbs[gid]);
@@ -244,8 +247,12 @@ namespace SPCRSkirt.Core
                 string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
                 if (string.IsNullOrEmpty(slotGroupId)) continue;
 
+                int slotExplicitDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
+                int slotDeepest = SkirtSlotScanner.ComputeDeepestReferencedSkirtDepth(slotInfo);
+                int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
+                    slotExplicitDepth, config.AutoTrimUnweightedTail, slotDeepest);
                 var origTop = ResolveSkirtTopTransform(slotInfo, null);
-                var detached = DetachedSlotHandle.Create(slotInfo, origTop);
+                var detached = DetachedSlotHandle.Create(slotInfo, origTop, minCloneDepth);
                 if (detached == null) continue;
 
                 var dg = BuildDetachedGroup(slotInfo, detached, origTop, rootBone, null);

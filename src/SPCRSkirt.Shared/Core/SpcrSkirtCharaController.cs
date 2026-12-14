@@ -47,6 +47,7 @@ namespace SPCRSkirt.Core
 
         private readonly List<SkirtSpcrInstance> _instances = new List<SkirtSpcrInstance>();
         private readonly List<SkirtSlotInfo> _detectedSkirtSlots = new List<SkirtSlotInfo>();
+        private readonly Dictionary<Transform, BoneLocalPose> _initialBonePoseCache = new Dictionary<Transform, BoneLocalPose>();
         private readonly List<Transform> _watchedSkirtParents = new List<Transform>();
         private Vector3[] _watchedSkirtParentScales = CompatArray<Vector3>.Empty;
         private Vector3[] _watchedSkirtParentLocalPos = CompatArray<Vector3>.Empty;
@@ -252,6 +253,7 @@ namespace SPCRSkirt.Core
                     $" settleFrames={_sceneConfigSettleFrames} sinceSceneFrame={Time.frameCount - _sceneConfigAppliedFrame} suppress={!settling}");
             }
             ReleaseAllSafe(restoreDynamicBones);
+            _initialBonePoseCache.Clear();
         }
 
         private bool IsSceneConfigSettling()
@@ -455,7 +457,7 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < groups.Count; i++)
             {
                 var inst = new SkirtSpcrInstance();
-                if (inst.Build(ChaControl, groups[i], Config, _colliderPool))
+                if (inst.Build(ChaControl, groups[i], Config, _colliderPool, _initialBonePoseCache))
                 {
                     if (IsStudioSkirtFkActive)
                     {
@@ -1636,7 +1638,7 @@ namespace SPCRSkirt.Core
                 sb.AppendLine($"  DynamicBones count: {dbs.Length}");
                 foreach (var db in dbs)
                 {
-                    sb.AppendLine($"  - DB on '{db.gameObject.name}' enabled={db.enabled}, m_Root={(db.m_Root != null ? db.m_Root.name : "<null>")}, children={(db.m_Root != null ? db.m_Root.childCount : 0)}, excl={(db.m_Exclusions != null ? db.m_Exclusions.Count : 0)}, colliders={(db.m_Colliders != null ? db.m_Colliders.Count : 0)}");
+                    sb.AppendLine($"  - DB on '{db.gameObject.name}' enabled={db.enabled}, m_Root={(db.m_Root != null ? db.m_Root.name : "<null>")}, children={(db.m_Root != null ? db.m_Root.childCount : 0)}, excl={(db.m_Exclusions != null ? db.m_Exclusions.Count : 0)}, notRolls={(db.m_notRolls != null ? db.m_notRolls.Count : 0)}, colliders={(db.m_Colliders != null ? db.m_Colliders.Count : 0)}");
                 }
             }
 
@@ -1646,7 +1648,7 @@ namespace SPCRSkirt.Core
             foreach (var db in allNonHairDbs)
             {
                 if (db == null || SkirtDetector.IsUnderAnyRoot(db.transform, hairRoots)) continue;
-                sb.AppendLine($"  - DB on '{db.gameObject.name}' enabled={db.enabled}, m_Root={(db.m_Root != null ? db.m_Root.name : "<null>")}, children={(db.m_Root != null ? db.m_Root.childCount : 0)}, colliders={(db.m_Colliders != null ? db.m_Colliders.Count : 0)}");
+                sb.AppendLine($"  - DB on '{db.gameObject.name}' enabled={db.enabled}, m_Root={(db.m_Root != null ? db.m_Root.name : "<null>")}, children={(db.m_Root != null ? db.m_Root.childCount : 0)}, excl={(db.m_Exclusions != null ? db.m_Exclusions.Count : 0)}, notRolls={(db.m_notRolls != null ? db.m_notRolls.Count : 0)}, colliders={(db.m_Colliders != null ? db.m_Colliders.Count : 0)}");
             }
 
             if (ChaControl.objBodyBone != null)
@@ -1694,7 +1696,7 @@ namespace SPCRSkirt.Core
                 bool jobInit = inst.Controller != null && inst.Controller.IsJobInitialized;
                 sb.AppendLine($"  - Group='{inst.GroupId}' slot='{inst.SlotKey ?? "Shared"}' kind={inst.Kind} attach={inst.AttachRegion}" +
                               $" detachedBones={inst.HasDetachedBones} customPhys={inst.UsesCustomSlotPhysics} std={inst.IsStandardSkirt}" +
-                              $" autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} constraints={inst.ConstraintCount}" +
+                              $" autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} notRollsSkipped={inst.NotRollsSkippedCount} depths={inst.ChainDepthSummary} constraints={inst.ConstraintCount}" +
                               $" colliders={inst.ColliderCount} active={active} jobInit={jobInit}");
                 if (!string.IsNullOrEmpty(inst.RadialSortSummary))
                 {
@@ -1773,6 +1775,7 @@ namespace SPCRSkirt.Core
         {
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
+            _initialBonePoseCache.Clear();
             base.OnDestroy();
         }
 

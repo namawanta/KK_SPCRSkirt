@@ -58,7 +58,11 @@ namespace SPCRSkirt.Core
         private bool _disposed;
         private bool _temporarilyRestored;
 
-        public static DetachedSlotHandle CreateCombined(string combinedKey, List<SkirtSlotInfo> slots, Transform originalSkirtTop)
+        public static DetachedSlotHandle CreateCombined(
+            string combinedKey,
+            List<SkirtSlotInfo> slots,
+            Transform originalSkirtTop,
+            int minCloneDepth = 0)
         {
             if (slots == null || slots.Count == 0) return null;
             var synthetic = new SkirtSlotInfo { SlotKey = combinedKey };
@@ -76,10 +80,13 @@ namespace SPCRSkirt.Core
                     if (b != null) synthetic.ReferencedSkirtBones.Add(b);
                 }
             }
-            return Create(synthetic, originalSkirtTop);
+            return Create(synthetic, originalSkirtTop, minCloneDepth);
         }
 
-        public static DetachedSlotHandle Create(SkirtSlotInfo slot, Transform originalSkirtTop)
+        public static DetachedSlotHandle Create(
+            SkirtSlotInfo slot,
+            Transform originalSkirtTop,
+            int minCloneDepth = 0)
         {
             if (slot == null) return null;
             if (slot.SkirtRenderers.Count == 0 || slot.ReferencedSkirtBones.Count == 0) return null;
@@ -157,6 +164,14 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < extraTips.Count; i++)
             {
                 needed.Add(extraTips[i]);
+            }
+
+            if (minCloneDepth > 0)
+            {
+                for (int i = 0; i < chainRoots.Count; i++)
+                {
+                    AddNeededSkirtDescendantsUpToDepth(chainRoots[i], 0, minCloneDepth, needed);
+                }
             }
 
             // Sort chain roots deterministically by parent/sibling hierarchy order.
@@ -269,6 +284,21 @@ namespace SPCRSkirt.Core
                 }
             }
             _createdRoots.Clear();
+        }
+
+        private static void AddNeededSkirtDescendantsUpToDepth(
+            Transform bone,
+            int depth,
+            int maxDepth,
+            HashSet<Transform> needed)
+        {
+            if (bone == null || !SkirtSlotScanner.IsBodySkirtBoneName(bone.name)) return;
+            needed.Add(bone);
+            if (depth >= maxDepth) return;
+            for (int i = 0; i < bone.childCount; i++)
+            {
+                AddNeededSkirtDescendantsUpToDepth(bone.GetChild(i), depth + 1, maxDepth, needed);
+            }
         }
 
         private static void CloneHierarchyRecursive(
@@ -545,6 +575,7 @@ namespace SPCRSkirt.Core
             SkirtSlotInfo info = null;
             string firstRendererName = null;
             int[] depthCounts = new int[6];
+            var weakSkirtBones = new HashSet<Transform>();
             bool anyReadable = false;
             bool anyUnreadable = false;
 
@@ -565,19 +596,41 @@ namespace SPCRSkirt.Core
                     {
                         anyReadable = true;
                         var used = new bool[bones.Length];
+                        var weakUsed = new bool[bones.Length];
                         for (int v = 0; v < weights.Length; v++)
                         {
                             BoneWeight bw = weights[v];
-                            if (bw.weight0 >= 0.05f && (uint)bw.boneIndex0 < (uint)used.Length) used[bw.boneIndex0] = true;
-                            if (bw.weight1 >= 0.05f && (uint)bw.boneIndex1 < (uint)used.Length) used[bw.boneIndex1] = true;
-                            if (bw.weight2 >= 0.05f && (uint)bw.boneIndex2 < (uint)used.Length) used[bw.boneIndex2] = true;
-                            if (bw.weight3 >= 0.05f && (uint)bw.boneIndex3 < (uint)used.Length) used[bw.boneIndex3] = true;
+                            if ((uint)bw.boneIndex0 < (uint)used.Length)
+                            {
+                                if (bw.weight0 >= 0.05f) used[bw.boneIndex0] = true;
+                                else if (bw.weight0 > 0f) weakUsed[bw.boneIndex0] = true;
+                            }
+                            if ((uint)bw.boneIndex1 < (uint)used.Length)
+                            {
+                                if (bw.weight1 >= 0.05f) used[bw.boneIndex1] = true;
+                                else if (bw.weight1 > 0f) weakUsed[bw.boneIndex1] = true;
+                            }
+                            if ((uint)bw.boneIndex2 < (uint)used.Length)
+                            {
+                                if (bw.weight2 >= 0.05f) used[bw.boneIndex2] = true;
+                                else if (bw.weight2 > 0f) weakUsed[bw.boneIndex2] = true;
+                            }
+                            if ((uint)bw.boneIndex3 < (uint)used.Length)
+                            {
+                                if (bw.weight3 >= 0.05f) used[bw.boneIndex3] = true;
+                                else if (bw.weight3 > 0f) weakUsed[bw.boneIndex3] = true;
+                            }
                         }
                         for (int b = 0; b < bones.Length; b++)
                         {
-                            if (used[b] && bones[b] != null && IsBodySkirtBoneName(bones[b].name))
+                            if (bones[b] == null || !IsBodySkirtBoneName(bones[b].name)) continue;
+                            if (used[b])
                             {
                                 candidateBones.Add(bones[b]);
+                            }
+                            else if (weakUsed[b])
+                            {
+                                weakSkirtBones.Add(bones[b]);
                             }
                         }
                     }
@@ -633,13 +686,54 @@ namespace SPCRSkirt.Core
             info.DisplayName = string.IsNullOrEmpty(firstRendererName)
                 ? label
                 : $"{label} ({firstRendererName})";
-            info.WeightProfileSummary = anyReadable
-                ? $"readable=True wBones={info.ReferencedSkirtBones.Count} [d0:{depthCounts[0]} d1:{depthCounts[1]} d2:{depthCounts[2]} d3:{depthCounts[3]} d4:{depthCounts[4]} d5:{depthCounts[5]}]"
-                : (anyUnreadable ? "readable=False" : string.Empty);
+            if (anyReadable)
+            {
+                int[] weakDepthCounts = new int[6];
+                int weakTotal = 0;
+                foreach (var wb in weakSkirtBones)
+                {
+                    if (info.ReferencedSkirtBones.Contains(wb)) continue;
+                    weakTotal++;
+                    int wd = GetBodySkirtBoneDepth(wb);
+                    if (wd >= 0 && wd < weakDepthCounts.Length) weakDepthCounts[wd]++;
+                }
+                info.WeightProfileSummary =
+                    $"readable=True wBones={info.ReferencedSkirtBones.Count} [d0:{depthCounts[0]} d1:{depthCounts[1]} d2:{depthCounts[2]} d3:{depthCounts[3]} d4:{depthCounts[4]} d5:{depthCounts[5]}]" +
+                    $" weakW={weakTotal} [d0:{weakDepthCounts[0]} d1:{weakDepthCounts[1]} d2:{weakDepthCounts[2]} d3:{weakDepthCounts[3]} d4:{weakDepthCounts[4]} d5:{weakDepthCounts[5]}]";
+            }
+            else
+            {
+                info.WeightProfileSummary = anyUnreadable ? "readable=False" : string.Empty;
+            }
             return info;
         }
 
-        private static int GetBodySkirtBoneDepth(Transform bone)
+        internal static int ComputeDeepestReferencedSkirtDepth(SkirtSlotInfo slot)
+        {
+            if (slot == null || slot.ReferencedSkirtBones.Count == 0) return -1;
+            int deepest = -1;
+            foreach (var bone in slot.ReferencedSkirtBones)
+            {
+                if (bone == null) continue;
+                int d = GetBodySkirtBoneDepth(bone);
+                if (d > deepest) deepest = d;
+            }
+            return deepest;
+        }
+
+        internal static int ComputeDeepestReferencedSkirtDepth(IList<SkirtSlotInfo> slots)
+        {
+            if (slots == null || slots.Count == 0) return -1;
+            int deepest = -1;
+            for (int i = 0; i < slots.Count; i++)
+            {
+                int d = ComputeDeepestReferencedSkirtDepth(slots[i]);
+                if (d > deepest) deepest = d;
+            }
+            return deepest;
+        }
+
+        internal static int GetBodySkirtBoneDepth(Transform bone)
         {
             int depth = 0;
             var cur = bone;
