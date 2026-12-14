@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SPCRSkirt.Config;
+using SPCRSkirt.Core;
 using UnityEngine;
 
 namespace SPCRSkirt.Collider
@@ -10,7 +11,10 @@ namespace SPCRSkirt.Collider
         public class FittedColliderSpec
         {
             public string Name;
-            public ColliderRegion Region;
+
+            /// <summary>部位ビット（<see cref="BodyColliderPartMask"/>）。</summary>
+            public BodyColliderPartMask Part;
+
             public Transform HostBone;
             public Vector3 LocalCenter;
             public Quaternion LocalRotation;
@@ -20,6 +24,38 @@ namespace SPCRSkirt.Collider
             public float FitHostScale;
             public bool MonitorPoseSnap;
             public int SampledVertexCount;
+        }
+
+        /// <summary>
+        /// 旧リージョン区分の派生カテゴリ。部位判定の唯一のソースは
+        /// <see cref="BodyColliderPartMask"/> であり、ここは微調整パラメータ選択用のみ。
+        /// </summary>
+        public enum ColliderCategory
+        {
+            Other = 0,
+            Thigh = 1,
+            Butt = 2,
+            Waist = 3,
+            Floor = 4
+        }
+
+        /// <summary>部位ビットから微調整カテゴリを決める（名前文字列判定は禁止）。</summary>
+        public static ColliderCategory GetCategory(BodyColliderPartMask part)
+        {
+            switch (part)
+            {
+                case BodyColliderPartMask.Floor: return ColliderCategory.Floor;
+                case BodyColliderPartMask.ThighL:
+                case BodyColliderPartMask.ThighR:
+                case BodyColliderPartMask.CalfL:
+                case BodyColliderPartMask.CalfR: return ColliderCategory.Thigh;
+                case BodyColliderPartMask.ButtL:
+                case BodyColliderPartMask.ButtR: return ColliderCategory.Butt;
+                case BodyColliderPartMask.UpperWaist:
+                case BodyColliderPartMask.Waist:
+                case BodyColliderPartMask.Pelvis: return ColliderCategory.Waist;
+                default: return ColliderCategory.Other;
+            }
         }
 
         [Flags]
@@ -38,12 +74,128 @@ namespace SPCRSkirt.Collider
             ForearmL = 1 << 9,
             ForearmR = 1 << 10,
             HandL = 1 << 11,
-            HandR = 1 << 12
+            HandR = 1 << 12,
+            ShoulderL = 1 << 13,
+            ShoulderR = 1 << 14,
+            UpperArmL = 1 << 15,
+            UpperArmR = 1 << 16,
+            BustL = 1 << 17,
+            BustR = 1 << 18,
+            Chest = 1 << 19,
+            Neck = 1 << 20,
+            Head = 1 << 21
+        }
+
+        /// <summary>頂点ウェイト所属部位のビット集合（内部スAMPLING 用・実判定は Part ビット）。</summary>
+        private static BodyColliderPartMask ToPartMask(RegionMask mask)
+        {
+            BodyColliderPartMask result = BodyColliderPartMask.None;
+            if ((mask & RegionMask.ThighL) != 0) result |= BodyColliderPartMask.ThighL;
+            if ((mask & RegionMask.ThighR) != 0) result |= BodyColliderPartMask.ThighR;
+            if ((mask & RegionMask.CalfL) != 0) result |= BodyColliderPartMask.CalfL;
+            if ((mask & RegionMask.CalfR) != 0) result |= BodyColliderPartMask.CalfR;
+            if ((mask & RegionMask.ButtL) != 0) result |= BodyColliderPartMask.ButtL;
+            if ((mask & RegionMask.ButtR) != 0) result |= BodyColliderPartMask.ButtR;
+            if ((mask & RegionMask.Pelvis) != 0) result |= BodyColliderPartMask.Pelvis;
+            if ((mask & RegionMask.Waist) != 0) result |= BodyColliderPartMask.Waist;
+            if ((mask & RegionMask.UpperWaist) != 0) result |= BodyColliderPartMask.UpperWaist;
+            if ((mask & RegionMask.ForearmL) != 0) result |= BodyColliderPartMask.ForearmL;
+            if ((mask & RegionMask.ForearmR) != 0) result |= BodyColliderPartMask.ForearmR;
+            if ((mask & RegionMask.HandL) != 0) result |= BodyColliderPartMask.HandL;
+            if ((mask & RegionMask.HandR) != 0) result |= BodyColliderPartMask.HandR;
+            if ((mask & RegionMask.ShoulderL) != 0) result |= BodyColliderPartMask.ShoulderL;
+            if ((mask & RegionMask.ShoulderR) != 0) result |= BodyColliderPartMask.ShoulderR;
+            if ((mask & RegionMask.UpperArmL) != 0) result |= BodyColliderPartMask.UpperArmL;
+            if ((mask & RegionMask.UpperArmR) != 0) result |= BodyColliderPartMask.UpperArmR;
+            if ((mask & RegionMask.BustL) != 0) result |= BodyColliderPartMask.BustL;
+            if ((mask & RegionMask.BustR) != 0) result |= BodyColliderPartMask.BustR;
+            if ((mask & RegionMask.Chest) != 0) result |= BodyColliderPartMask.Chest;
+            if ((mask & RegionMask.Neck) != 0) result |= BodyColliderPartMask.Neck;
+            if ((mask & RegionMask.Head) != 0) result |= BodyColliderPartMask.Head;
+            return result;
         }
 
         public static float MeanAbsScale(Vector3 s)
         {
             return Mathf.Max(0.001f, (Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f);
+        }
+
+        /// <summary>
+        /// 部位別微調整パラメータを <see cref="BodyColliderPartMask"/> から引く（14 部位個別）。
+        /// </summary>
+        public static void GetPartScaleOffset(
+            BodyColliderPartMask part,
+            CharacterColliderConfig c,
+            out float radiusScale,
+            out float radiusOffset,
+            out float lengthScale)
+        {
+            radiusScale = 1f;
+            radiusOffset = 0f;
+            lengthScale = 1f;
+            if (c == null) return;
+
+            var tuning = c.GetPartTuning(part, out _);
+            if (tuning == null) return;
+            radiusScale = tuning.RadiusScale;
+            radiusOffset = tuning.RadiusOffset;
+            lengthScale = tuning.LengthScale;
+        }
+
+        /// <summary>
+        /// 部位別のローカル位置オフセットを返す（左右対称部位では左側の X を反転し、+X を常に外側へ統一）。
+        /// </summary>
+        public static Vector3 GetPartPositionOffset(BodyColliderPartMask part, CharacterColliderConfig c)
+        {
+            if (c == null) return Vector3.zero;
+            var tuning = c.GetPartTuning(part, out bool mirrorLeftX);
+            var dto = tuning != null ? tuning.PositionOffset : null;
+            if (dto == null) return Vector3.zero;
+            return new Vector3(mirrorLeftX ? -dto.X : dto.X, dto.Y, dto.Z);
+        }
+
+        /// <summary>
+        /// フィット済み仕様からワールド空間のコライダー形状を算出する。
+        /// 床（Floor）は半径 100m の球として固定。
+        /// </summary>
+        public static void ComputeFittedGeometry(
+            FittedColliderSpec spec,
+            CharacterColliderConfig config,
+            out Vector3 center,
+            out Quaternion rotation,
+            out float worldRadius,
+            out float tailScale,
+            out float worldHeight)
+        {
+            Transform host = spec.HostBone;
+            if (spec.Part == BodyColliderPartMask.Floor)
+            {
+                center = host.position + host.rotation * spec.LocalCenter;
+                rotation = host.rotation * spec.LocalRotation;
+                worldRadius = 100f;
+                tailScale = 1f;
+                worldHeight = 0f;
+                return;
+            }
+
+            float scaleRatio = MeanAbsScale(host.lossyScale) / Mathf.Max(0.001f, spec.FitHostScale);
+            Vector3 posOffset = GetPartPositionOffset(spec.Part, config);
+            center = host.position + host.rotation * (spec.LocalCenter * scaleRatio + posOffset);
+            rotation = host.rotation * spec.LocalRotation;
+
+            GetPartScaleOffset(spec.Part, config, out float partScale, out float partOffset, out float partLengthScale);
+
+            float globalLenScale = config != null ? config.GlobalLengthScale : 1f;
+            worldHeight = spec.BaseHeight * scaleRatio * Mathf.Max(0f, globalLenScale * partLengthScale);
+
+            float globalScale = config != null ? config.GlobalRadiusScale : 1f;
+            float globalOffset = config != null ? config.GlobalRadiusOffset : 0f;
+
+            float effHeadR = Mathf.Max(0.0001f, spec.BaseRadius * scaleRatio * globalScale * partScale + globalOffset + partOffset);
+            float effTailR = Mathf.Max(0.0001f, spec.BaseTailRadius * scaleRatio * globalScale * partScale + globalOffset + partOffset);
+
+            worldRadius = effHeadR;
+            tailScale = (worldHeight > 1e-5f) ? Mathf.Clamp(effTailR / effHeadR, 0.2f, 3.0f) : 1.0f;
         }
 
         public static List<FittedColliderSpec> FitFromBodyMesh(
@@ -102,11 +254,24 @@ namespace SPCRSkirt.Collider
             Transform waist01 = FindBone(boneMap, "cf_j_waist01", "cm_j_waist01");
             Transform spine01 = FindBone(boneMap, "cf_j_spine01", "cm_j_spine01");
             Transform root = FindBone(boneMap, "cf_j_root", "cm_j_root") ?? chaControl.transform;
-            bool includeHandArm = config != null && config.IncludeHandArmColliders;
-            Transform forearmL = includeHandArm ? FindBone(boneMap, "cf_j_forearm01_L", "cm_j_forearm01_L") : null;
-            Transform forearmR = includeHandArm ? FindBone(boneMap, "cf_j_forearm01_R", "cm_j_forearm01_R") : null;
-            Transform handL = includeHandArm ? FindBone(boneMap, "cf_j_hand_L", "cm_j_hand_L") : null;
-            Transform handR = includeHandArm ? FindBone(boneMap, "cf_j_hand_R", "cm_j_hand_R") : null;
+
+            // ---- 上半身（全身拡張・Task 3） ----
+            Transform neck = FindBone(boneMap, "cf_j_neck", "cm_j_neck");
+            Transform head = FindBone(boneMap, "cf_j_head", "cm_j_head");
+            Transform spine02 = FindBone(boneMap, "cf_j_spine02", "cm_j_spine02");
+            Transform spine03 = FindBone(boneMap, "cf_j_spine03", "cm_j_spine03");
+            Transform bustL = FindBone(boneMap, "cf_j_bust01_L", "cm_j_bust01_L");
+            Transform bustR = FindBone(boneMap, "cf_j_bust01_R", "cm_j_bust01_R");
+            Transform bnipL = FindBone(boneMap, "cf_j_bnip02_L", "cf_j_bnip01_L", "cf_j_bust03_L");
+            Transform bnipR = FindBone(boneMap, "cf_j_bnip02_R", "cf_j_bnip01_R", "cf_j_bust03_R");
+            Transform shoulderL = FindBone(boneMap, "cf_j_shoulder_L", "cm_j_shoulder_L");
+            Transform shoulderR = FindBone(boneMap, "cf_j_shoulder_R", "cm_j_shoulder_R");
+            Transform upperArmL = FindBone(boneMap, "cf_j_arm00_L", "cm_j_arm00_L");
+            Transform upperArmR = FindBone(boneMap, "cf_j_arm00_R", "cm_j_arm00_R");
+            Transform forearmL = FindBone(boneMap, "cf_j_forearm01_L", "cm_j_forearm01_L");
+            Transform forearmR = FindBone(boneMap, "cf_j_forearm01_R", "cm_j_forearm01_R");
+            Transform handL = FindBone(boneMap, "cf_j_hand_L", "cm_j_hand_L");
+            Transform handR = FindBone(boneMap, "cf_j_hand_R", "cm_j_hand_R");
 
             var boneRegions = new RegionMask[smrBones.Length];
             var boneMatrices = new Matrix4x4[smrBones.Length];
@@ -134,10 +299,18 @@ namespace SPCRSkirt.Collider
             var pelvisVerts = new List<Vector3>(1024);
             var waistVerts = new List<Vector3>(1024);
             var upperWaistVerts = new List<Vector3>(1024);
-            var forearmLVerts = includeHandArm ? new List<Vector3>(512) : null;
-            var forearmRVerts = includeHandArm ? new List<Vector3>(512) : null;
-            var handLVerts = includeHandArm ? new List<Vector3>(512) : null;
-            var handRVerts = includeHandArm ? new List<Vector3>(512) : null;
+            var forearmLVerts = new List<Vector3>(512);
+            var forearmRVerts = new List<Vector3>(512);
+            var handLVerts = new List<Vector3>(512);
+            var handRVerts = new List<Vector3>(512);
+            var shoulderLVerts = new List<Vector3>(512);
+            var shoulderRVerts = new List<Vector3>(512);
+            var upperArmLVerts = new List<Vector3>(512);
+            var upperArmRVerts = new List<Vector3>(512);
+            var bustLVerts = new List<Vector3>(512);
+            var bustRVerts = new List<Vector3>(512);
+            var chestVerts = new List<Vector3>(1024);
+            var neckVerts = new List<Vector3>(512);
 
             for (int i = 0; i < vertices.Length; i++)
             {
@@ -148,11 +321,13 @@ namespace SPCRSkirt.Collider
                 float wButtL = 0f, wButtR = 0f;
                 float wPelvis = 0f, wWaist = 0f, wUpperWaist = 0f;
                 float wForearmL = 0f, wForearmR = 0f, wHandL = 0f, wHandR = 0f;
+                float wShoulderL = 0f, wShoulderR = 0f, wUpperArmL = 0f, wUpperArmR = 0f;
+                float wBustL = 0f, wBustR = 0f, wChest = 0f, wNeck = 0f;
 
-                AccumulateWeight(bw.boneIndex0, bw.weight0, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR);
-                AccumulateWeight(bw.boneIndex1, bw.weight1, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR);
-                AccumulateWeight(bw.boneIndex2, bw.weight2, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR);
-                AccumulateWeight(bw.boneIndex3, bw.weight3, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR);
+                AccumulateWeight(bw.boneIndex0, bw.weight0, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR, ref wShoulderL, ref wShoulderR, ref wUpperArmL, ref wUpperArmR, ref wBustL, ref wBustR, ref wChest, ref wNeck);
+                AccumulateWeight(bw.boneIndex1, bw.weight1, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR, ref wShoulderL, ref wShoulderR, ref wUpperArmL, ref wUpperArmR, ref wBustL, ref wBustR, ref wChest, ref wNeck);
+                AccumulateWeight(bw.boneIndex2, bw.weight2, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR, ref wShoulderL, ref wShoulderR, ref wUpperArmL, ref wUpperArmR, ref wBustL, ref wBustR, ref wChest, ref wNeck);
+                AccumulateWeight(bw.boneIndex3, bw.weight3, boneRegions, ref wThighL, ref wThighR, ref wCalfL, ref wCalfR, ref wButtL, ref wButtR, ref wPelvis, ref wWaist, ref wUpperWaist, ref wForearmL, ref wForearmR, ref wHandL, ref wHandR, ref wShoulderL, ref wShoulderR, ref wUpperArmL, ref wUpperArmR, ref wBustL, ref wBustR, ref wChest, ref wNeck);
 
                 bool mThighL = wThighL >= 0.40f;
                 bool mThighR = wThighR >= 0.40f;
@@ -163,13 +338,23 @@ namespace SPCRSkirt.Collider
                 bool mPelvis = wPelvis >= 0.35f;
                 bool mWaist = wWaist >= 0.35f;
                 bool mUpperWaist = wUpperWaist >= 0.35f;
-                bool mForearmL = includeHandArm && wForearmL >= 0.40f;
-                bool mForearmR = includeHandArm && wForearmR >= 0.40f;
-                bool mHandL = includeHandArm && wHandL >= 0.35f;
-                bool mHandR = includeHandArm && wHandR >= 0.35f;
+                bool mForearmL = wForearmL >= 0.40f;
+                bool mForearmR = wForearmR >= 0.40f;
+                bool mHandL = wHandL >= 0.35f;
+                bool mHandR = wHandR >= 0.35f;
+                bool mShoulderL = wShoulderL >= 0.35f;
+                bool mShoulderR = wShoulderR >= 0.35f;
+                bool mUpperArmL = wUpperArmL >= 0.40f;
+                bool mUpperArmR = wUpperArmR >= 0.40f;
+                bool mBustL = wBustL >= 0.30f;
+                bool mBustR = wBustR >= 0.30f;
+                bool mChest = wChest >= 0.35f;
+                bool mNeck = wNeck >= 0.35f;
 
                 if (!mThighL && !mThighR && !mCalfL && !mCalfR && !mButtL && !mButtR && !mPelvis && !mWaist && !mUpperWaist &&
-                    !mForearmL && !mForearmR && !mHandL && !mHandR)
+                    !mForearmL && !mForearmR && !mHandL && !mHandR &&
+                    !mShoulderL && !mShoulderR && !mUpperArmL && !mUpperArmR &&
+                    !mBustL && !mBustR && !mChest && !mNeck)
                 {
                     continue;
                 }
@@ -198,17 +383,21 @@ namespace SPCRSkirt.Collider
                 if (mForearmR) forearmRVerts.Add(worldPos);
                 if (mHandL) handLVerts.Add(worldPos);
                 if (mHandR) handRVerts.Add(worldPos);
+                if (mShoulderL) shoulderLVerts.Add(worldPos);
+                if (mShoulderR) shoulderRVerts.Add(worldPos);
+                if (mUpperArmL) upperArmLVerts.Add(worldPos);
+                if (mUpperArmR) upperArmRVerts.Add(worldPos);
+                if (mBustL) bustLVerts.Add(worldPos);
+                if (mBustR) bustRVerts.Add(worldPos);
+                if (mChest) chestVerts.Add(worldPos);
+                if (mNeck) neckVerts.Add(worldPos);
             }
 
             // 1. Thigh & Calf tapered capsules
-            TryAddLimbSpec(specs, "Fitted_Thigh_L", ColliderRegion.Thigh, thighL, kneeL, thighLVerts, true);
-            TryAddLimbSpec(specs, "Fitted_Thigh_R", ColliderRegion.Thigh, thighR, kneeR, thighRVerts, true);
-
-            if (config == null || config.IncludeCalfColliders)
-            {
-                TryAddLimbSpec(specs, "Fitted_Calf_L", ColliderRegion.Thigh, kneeL, ankleL, calfLVerts, false);
-                TryAddLimbSpec(specs, "Fitted_Calf_R", ColliderRegion.Thigh, kneeR, ankleR, calfRVerts, false);
-            }
+            TryAddLimbSpec(specs, "Fitted_Thigh_L", BodyColliderPartMask.ThighL, thighL, kneeL, thighLVerts, true);
+            TryAddLimbSpec(specs, "Fitted_Thigh_R", BodyColliderPartMask.ThighR, thighR, kneeR, thighRVerts, true);
+            TryAddLimbSpec(specs, "Fitted_Calf_L", BodyColliderPartMask.CalfL, kneeL, ankleL, calfLVerts, false);
+            TryAddLimbSpec(specs, "Fitted_Calf_R", BodyColliderPartMask.CalfR, kneeR, ankleR, calfRVerts, false);
 
             // 2. Pelvis orthonormal basis for Pelvis, Waist, UpperWaist, and Buttocks
             bool hasPelvisFront = false;
@@ -217,7 +406,7 @@ namespace SPCRSkirt.Collider
             if (waist02 != null)
             {
                 ComputePelvisBasis(waist02, thighL, thighR, waist01, spine01, buttLVerts, buttRVerts, out Vector3 axisR, out Vector3 axisU, out Vector3 axisF);
-                var pelvisSpec = FitHorizontalTorsoCapsule("Fitted_Pelvis", waist02, pelvisVerts, axisR, axisU, axisF, 0.88f, out float pFront);
+                var pelvisSpec = FitHorizontalTorsoCapsule("Fitted_Pelvis", BodyColliderPartMask.Pelvis, waist02, pelvisVerts, axisR, axisU, axisF, 0.88f, out float pFront);
                 if (pelvisSpec != null)
                 {
                     specs.Add(pelvisSpec);
@@ -226,44 +415,70 @@ namespace SPCRSkirt.Collider
                 }
 
                 // Buttocks hosted on waist02 using the same orthonormal basis
-                var buttLSpec = FitButtSphere("Fitted_Butt_L", -1f, waist02, buttLVerts, axisR, axisU, axisF, hasPelvisFront, wPelvisFront);
+                var buttLSpec = FitButtSphere("Fitted_Butt_L", BodyColliderPartMask.ButtL, -1f, waist02, buttLVerts, axisR, axisU, axisF, hasPelvisFront, wPelvisFront);
                 if (buttLSpec != null) specs.Add(buttLSpec);
 
-                var buttRSpec = FitButtSphere("Fitted_Butt_R", 1f, waist02, buttRVerts, axisR, axisU, axisF, hasPelvisFront, wPelvisFront);
+                var buttRSpec = FitButtSphere("Fitted_Butt_R", BodyColliderPartMask.ButtR, 1f, waist02, buttRVerts, axisR, axisU, axisF, hasPelvisFront, wPelvisFront);
                 if (buttRSpec != null) specs.Add(buttRSpec);
             }
 
             if (waist01 != null)
             {
                 ComputePelvisBasis(waist01, thighL, thighR, waist01, spine01, buttLVerts, buttRVerts, out Vector3 axisR, out Vector3 axisU, out Vector3 axisF);
-                var waistSpec = FitHorizontalTorsoCapsule("Fitted_Waist", waist01, waistVerts, axisR, axisU, axisF, 0.82f, out _);
+                var waistSpec = FitHorizontalTorsoCapsule("Fitted_Waist", BodyColliderPartMask.Waist, waist01, waistVerts, axisR, axisU, axisF, 0.82f, out _);
                 if (waistSpec != null) specs.Add(waistSpec);
             }
 
-            if (config != null && config.IncludeWaistUpperColliders && spine01 != null)
+            if (spine01 != null)
             {
                 ComputePelvisBasis(spine01, thighL, thighR, waist01, spine01, buttLVerts, buttRVerts, out Vector3 axisR, out Vector3 axisU, out Vector3 axisF);
-                var upperSpec = FitHorizontalTorsoCapsule("Fitted_UpperWaist", spine01, upperWaistVerts, axisR, axisU, axisF, 0.85f, out _);
+                var upperSpec = FitHorizontalTorsoCapsule("Fitted_UpperWaist", BodyColliderPartMask.UpperWaist, spine01, upperWaistVerts, axisR, axisU, axisF, 0.85f, out _);
                 if (upperSpec != null) specs.Add(upperSpec);
             }
 
-            // 2.5 Forearms & Hands (optional)
-            if (includeHandArm)
+            // 3. Arms: Forearm / Hand / Shoulder / UpperArm
+            TryAddLimbSpec(specs, "Fitted_Forearm_L", BodyColliderPartMask.ForearmL, forearmL, handL, forearmLVerts, false);
+            TryAddLimbSpec(specs, "Fitted_Forearm_R", BodyColliderPartMask.ForearmR, forearmR, handR, forearmRVerts, false);
+            TryAddHandSpec(specs, "Fitted_Hand_L", BodyColliderPartMask.HandL, handL, handLVerts);
+            TryAddHandSpec(specs, "Fitted_Hand_R", BodyColliderPartMask.HandR, handR, handRVerts);
+            TryAddCoaxialCapsuleSpec(specs, "Fitted_Shoulder_L", BodyColliderPartMask.ShoulderL, shoulderL, upperArmL, shoulderLVerts, 0.025f, 0.075f);
+            TryAddCoaxialCapsuleSpec(specs, "Fitted_Shoulder_R", BodyColliderPartMask.ShoulderR, shoulderR, upperArmR, shoulderRVerts, 0.025f, 0.075f);
+            TryAddLimbSpec(specs, "Fitted_UpperArm_L", BodyColliderPartMask.UpperArmL, upperArmL, forearmL, upperArmLVerts, false);
+            TryAddLimbSpec(specs, "Fitted_UpperArm_R", BodyColliderPartMask.UpperArmR, upperArmR, forearmR, upperArmRVerts, false);
+
+            // 4. Chest（胸郭・背中）— spine03（フォールバック spine02）ホストの横向きカプセル
+            // 骨盤・太ももではなく上半身ボーン（肩/上腕・首・バスト）から基底を算出してポーズ歪みを防ぐ。
+            Transform chestHost = spine03 != null ? spine03 : spine02;
+            Vector3 chestWorldForward = chaControl.transform.forward;
+            if (chestHost != null)
             {
-                TryAddLimbSpec(specs, "Fitted_Forearm_L", ColliderRegion.Other, forearmL, handL, forearmLVerts, false);
-                TryAddLimbSpec(specs, "Fitted_Forearm_R", ColliderRegion.Other, forearmR, handR, forearmRVerts, false);
-                TryAddHandSpec(specs, "Fitted_Hand_L", handL, handLVerts);
-                TryAddHandSpec(specs, "Fitted_Hand_R", handR, handRVerts);
+                ComputeChestBasis(chestHost, shoulderL, shoulderR, upperArmL, upperArmR, neck, spine01, bustLVerts, bustRVerts, out Vector3 axisR, out Vector3 axisU, out Vector3 axisF);
+                chestWorldForward = (chestHost.rotation * axisF).normalized;
+                var chestSpec = FitHorizontalTorsoCapsule("Fitted_Chest", BodyColliderPartMask.Chest, chestHost, chestVerts, axisR, axisU, axisF, 0.80f, out _);
+                if (chestSpec != null) specs.Add(chestSpec);
             }
 
-            // 3. Floor sphere
-            if ((config == null || config.IncludeFloorCollider) && root != null)
+            // 5. Bust（胸）— cf_j_bust01_L/R ホスト（胸揺れ追従）・cf_j_bnip02_* 基準の前面揃え左右球
+            var bustLSpec = FitBustSphere("Fitted_Bust_L", BodyColliderPartMask.BustL, bustL, bnipL, chestWorldForward, bustLVerts);
+            if (bustLSpec != null) specs.Add(bustLSpec);
+            var bustRSpec = FitBustSphere("Fitted_Bust_R", BodyColliderPartMask.BustR, bustR, bnipR, chestWorldForward, bustRVerts);
+            if (bustRSpec != null) specs.Add(bustRSpec);
+
+            // 6. Neck — cf_j_neck → cf_j_head の同軸カプセル（短いボーンでの 2 スライス傾き暴走を防止）
+            TryAddCoaxialCapsuleSpec(specs, "Fitted_Neck", BodyColliderPartMask.Neck, neck, head, neckVerts, 0.022f, 0.065f);
+
+            // 7. Head — 顔 SMR から縦長カプセル、非可読時は距離フォールバック
+            var headSpec = FitHeadCapsule(chaControl, head, neck);
+            if (headSpec != null) specs.Add(headSpec);
+
+            // 8. Floor sphere（半径 100m の球）
+            if (root != null)
             {
                 specs.Add(new FittedColliderSpec
                 {
                     Name = "Fitted_Floor",
-                    Region = ColliderRegion.Floor,
-                    HostBone = root,
+                    Part = BodyColliderPartMask.Floor,
+                                        HostBone = root,
                     LocalCenter = new Vector3(0f, -100f, 0f),
                     LocalRotation = Quaternion.identity,
                     BaseRadius = 100f,
@@ -412,6 +627,33 @@ namespace SPCRSkirt.Collider
                 if (isL) mask |= RegionMask.HandL;
                 else if (isR) mask |= RegionMask.HandR;
             }
+            if (boneName.IndexOf("shoulder", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (isL) mask |= RegionMask.ShoulderL;
+                else if (isR) mask |= RegionMask.ShoulderR;
+            }
+            if (boneName.IndexOf("arm00", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                boneName.IndexOf("arm01", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                boneName.IndexOf("arm02", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                boneName.IndexOf("arm03", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (isL) mask |= RegionMask.UpperArmL;
+                else if (isR) mask |= RegionMask.UpperArmR;
+            }
+            if (boneName.IndexOf("bust", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                if (isL) mask |= RegionMask.BustL;
+                else if (isR) mask |= RegionMask.BustR;
+            }
+            if (boneName.IndexOf("spine02", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                boneName.IndexOf("spine03", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                mask |= RegionMask.Chest;
+            }
+            if (boneName.IndexOf("neck", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                mask |= RegionMask.Neck;
+            }
 
             return mask;
         }
@@ -432,7 +674,15 @@ namespace SPCRSkirt.Collider
             ref float wForearmL,
             ref float wForearmR,
             ref float wHandL,
-            ref float wHandR)
+            ref float wHandR,
+            ref float wShoulderL,
+            ref float wShoulderR,
+            ref float wUpperArmL,
+            ref float wUpperArmR,
+            ref float wBustL,
+            ref float wBustR,
+            ref float wChest,
+            ref float wNeck)
         {
             if (weight <= 0f || boneIndex < 0 || boneIndex >= boneRegions.Length) return;
             RegionMask m = boneRegions[boneIndex];
@@ -451,6 +701,14 @@ namespace SPCRSkirt.Collider
             if ((m & RegionMask.ForearmR) != 0) wForearmR += weight;
             if ((m & RegionMask.HandL) != 0) wHandL += weight;
             if ((m & RegionMask.HandR) != 0) wHandR += weight;
+            if ((m & RegionMask.ShoulderL) != 0) wShoulderL += weight;
+            if ((m & RegionMask.ShoulderR) != 0) wShoulderR += weight;
+            if ((m & RegionMask.UpperArmL) != 0) wUpperArmL += weight;
+            if ((m & RegionMask.UpperArmR) != 0) wUpperArmR += weight;
+            if ((m & RegionMask.BustL) != 0) wBustL += weight;
+            if ((m & RegionMask.BustR) != 0) wBustR += weight;
+            if ((m & RegionMask.Chest) != 0) wChest += weight;
+            if ((m & RegionMask.Neck) != 0) wNeck += weight;
         }
 
         private static Vector3 ToRigidFrame(Transform host, Vector3 worldPos)
@@ -461,7 +719,7 @@ namespace SPCRSkirt.Collider
         private static void TryAddLimbSpec(
             List<FittedColliderSpec> specs,
             string name,
-            ColliderRegion region,
+            BodyColliderPartMask part,
             Transform host,
             Transform child,
             List<Vector3> worldVerts,
@@ -542,7 +800,7 @@ namespace SPCRSkirt.Collider
             specs.Add(new FittedColliderSpec
             {
                 Name = name,
-                Region = region,
+                Part = part,
                 HostBone = host,
                 LocalCenter = 0.5f * (pHead + pTail),
                 LocalRotation = Quaternion.FromToRotation(Vector3.up, capVec / baseHeight),
@@ -606,6 +864,166 @@ namespace SPCRSkirt.Collider
             radii.Sort();
             radius = Mathf.Clamp(PercentileSorted(radii, 0.88f), 0.015f, 0.25f);
             return true;
+        }
+
+        /// <summary>
+        /// 短いボーン（首・肩など）用の同軸カプセルフィット。
+        /// 2 スライス中心外挿を行わず host -> child 軸に厳密整列するため、角度が暴走しない。
+        /// </summary>
+        private static void TryAddCoaxialCapsuleSpec(
+            List<FittedColliderSpec> specs,
+            string name,
+            BodyColliderPartMask part,
+            Transform host,
+            Transform child,
+            List<Vector3> worldVerts,
+            float minRadius,
+            float maxRadius)
+        {
+            if (host == null || child == null || worldVerts == null || worldVerts.Count < 8) return;
+
+            Vector3 childRigid = ToRigidFrame(host, child.position);
+            float L = childRigid.magnitude;
+            if (L < 0.015f) return;
+
+            Vector3 axis = childRigid / L;
+            Vector3 refVec = Mathf.Abs(Vector3.Dot(axis, Vector3.right)) < 0.9f ? Vector3.right : Vector3.forward;
+            Vector3 uAxis = Vector3.Cross(axis, refVec).normalized;
+            Vector3 wAxis = Vector3.Cross(axis, uAxis).normalized;
+
+            var sliceU = new List<float>(worldVerts.Count);
+            var sliceW = new List<float>(worldVerts.Count);
+            for (int i = 0; i < worldVerts.Count; i++)
+            {
+                Vector3 p = ToRigidFrame(host, worldVerts[i]);
+                float t = Vector3.Dot(p, axis);
+                if (t < -0.15f * L || t > 1.15f * L) continue;
+                sliceU.Add(Vector3.Dot(p, uAxis));
+                sliceW.Add(Vector3.Dot(p, wAxis));
+            }
+
+            if (sliceU.Count < 6)
+            {
+                sliceU.Clear();
+                sliceW.Clear();
+                for (int i = 0; i < worldVerts.Count; i++)
+                {
+                    Vector3 p = ToRigidFrame(host, worldVerts[i]);
+                    sliceU.Add(Vector3.Dot(p, uAxis));
+                    sliceW.Add(Vector3.Dot(p, wAxis));
+                }
+            }
+
+            // 軸向きは host -> child で固定したまま、断面中心（5%〜95% 中点）へ平行移動して
+            // ボーンの前後偏り（首が喉側へ寄る等）を補正する。
+            var sortedU = new List<float>(sliceU);
+            var sortedW = new List<float>(sliceW);
+            sortedU.Sort();
+            sortedW.Sort();
+            float centerU = 0.5f * (PercentileSorted(sortedU, 0.05f) + PercentileSorted(sortedU, 0.95f));
+            float centerW = 0.5f * (PercentileSorted(sortedW, 0.05f) + PercentileSorted(sortedW, 0.95f));
+
+            var rList = new List<float>(sliceU.Count);
+            for (int i = 0; i < sliceU.Count; i++)
+            {
+                float du = sliceU[i] - centerU;
+                float dw = sliceW[i] - centerW;
+                rList.Add(Mathf.Sqrt(du * du + dw * dw));
+            }
+            rList.Sort();
+
+            float radius = Mathf.Clamp(PercentileSorted(rList, 0.72f), minRadius, maxRadius);
+            float tHead = Mathf.Clamp(0.15f * L, 0f, 0.4f * L);
+            float tTail = Mathf.Clamp(0.85f * L, 0.6f * L, L);
+            float baseHeight = Mathf.Max(0f, tTail - tHead);
+
+            specs.Add(new FittedColliderSpec
+            {
+                Name = name,
+                Part = part,
+                HostBone = host,
+                LocalCenter = axis * (0.5f * (tHead + tTail)) + uAxis * centerU + wAxis * centerW,
+                LocalRotation = Quaternion.FromToRotation(Vector3.up, axis),
+                BaseRadius = radius,
+                BaseTailRadius = radius,
+                BaseHeight = baseHeight,
+                FitHostScale = MeanAbsScale(host.lossyScale),
+                MonitorPoseSnap = false,
+                SampledVertexCount = worldVerts.Count
+            });
+        }
+
+        /// <summary>
+        /// 上半身（Chest: spine03/spine02）専用の正規直交基底。
+        /// 骨盤・太もも・尻を参照しないため、腰の屈曲・捻りポーズでも胸コライダーが傾かない。
+        /// </summary>
+        private static void ComputeChestBasis(
+            Transform host,
+            Transform shoulderL,
+            Transform shoulderR,
+            Transform upperArmL,
+            Transform upperArmR,
+            Transform neck,
+            Transform spine01,
+            List<Vector3> bustLVerts,
+            List<Vector3> bustRVerts,
+            out Vector3 axisR,
+            out Vector3 axisU,
+            out Vector3 axisF)
+        {
+            axisR = Vector3.right;
+            Transform leftRef = shoulderL != null ? shoulderL : upperArmL;
+            Transform rightRef = shoulderR != null ? shoulderR : upperArmR;
+            if (leftRef != null && rightRef != null)
+            {
+                Vector3 span = ToRigidFrame(host, rightRef.position) - ToRigidFrame(host, leftRef.position);
+                if (span.sqrMagnitude > 1e-6f) axisR = span.normalized;
+            }
+
+            Vector3 upCandidate = Vector3.up;
+            if (neck != null && host != neck)
+            {
+                Vector3 delta = ToRigidFrame(host, neck.position);
+                if (delta.sqrMagnitude > 1e-6f) upCandidate = delta.normalized;
+            }
+            else if (spine01 != null && host != spine01)
+            {
+                Vector3 delta = -ToRigidFrame(host, spine01.position);
+                if (delta.sqrMagnitude > 1e-6f) upCandidate = delta.normalized;
+            }
+
+            Vector3 orthoU = upCandidate - axisR * Vector3.Dot(upCandidate, axisR);
+            if (orthoU.sqrMagnitude < 1e-6f)
+            {
+                orthoU = Vector3.up - axisR * Vector3.Dot(Vector3.up, axisR);
+                if (orthoU.sqrMagnitude < 1e-6f) orthoU = Vector3.forward;
+            }
+            axisU = orthoU.normalized;
+
+            axisF = Vector3.Cross(axisR, axisU);
+            if (axisF.sqrMagnitude < 1e-6f) axisF = Vector3.forward;
+            else axisF.Normalize();
+
+            // バスト頂点が +axisF（前方）側になるよう極性を確定する。
+            int bustCount = (bustLVerts != null ? bustLVerts.Count : 0) + (bustRVerts != null ? bustRVerts.Count : 0);
+            if (bustCount > 0)
+            {
+                Vector3 bustMean = Vector3.zero;
+                if (bustLVerts != null)
+                    for (int i = 0; i < bustLVerts.Count; i++) bustMean += ToRigidFrame(host, bustLVerts[i]);
+                if (bustRVerts != null)
+                    for (int i = 0; i < bustRVerts.Count; i++) bustMean += ToRigidFrame(host, bustRVerts[i]);
+                bustMean /= bustCount;
+
+                if (Vector3.Dot(bustMean, axisF) < 0f)
+                {
+                    axisF = -axisF;
+                }
+            }
+            else if (Vector3.Dot(Vector3.forward, axisF) < 0f)
+            {
+                axisF = -axisF;
+            }
         }
 
         private static void ComputePelvisBasis(
@@ -672,6 +1090,7 @@ namespace SPCRSkirt.Collider
 
         private static FittedColliderSpec FitHorizontalTorsoCapsule(
             string name,
+            BodyColliderPartMask part,
             Transform host,
             List<Vector3> worldVerts,
             Vector3 axisR,
@@ -721,8 +1140,8 @@ namespace SPCRSkirt.Collider
             return new FittedColliderSpec
             {
                 Name = name,
-                Region = ColliderRegion.Waist,
-                HostBone = host,
+                Part = part,
+                                HostBone = host,
                 LocalCenter = localCenter,
                 LocalRotation = height > 1e-4f ? Quaternion.FromToRotation(Vector3.up, axisR) : Quaternion.identity,
                 BaseRadius = radius,
@@ -736,6 +1155,7 @@ namespace SPCRSkirt.Collider
 
         private static FittedColliderSpec FitButtSphere(
             string name,
+            BodyColliderPartMask part,
             float defaultSideSign,
             Transform host,
             List<Vector3> worldVerts,
@@ -796,8 +1216,8 @@ namespace SPCRSkirt.Collider
             return new FittedColliderSpec
             {
                 Name = name,
-                Region = ColliderRegion.Butt,
-                HostBone = host,
+                Part = part,
+                                HostBone = host,
                 LocalCenter = localCenter,
                 LocalRotation = Quaternion.identity,
                 BaseRadius = radius,
@@ -812,6 +1232,7 @@ namespace SPCRSkirt.Collider
         private static void TryAddHandSpec(
             List<FittedColliderSpec> specs,
             string name,
+            BodyColliderPartMask part,
             Transform handBone,
             List<Vector3> worldVerts)
         {
@@ -850,8 +1271,8 @@ namespace SPCRSkirt.Collider
             specs.Add(new FittedColliderSpec
             {
                 Name = name,
-                Region = ColliderRegion.Other,
-                HostBone = handBone,
+                Part = part,
+                                HostBone = handBone,
                 LocalCenter = axis * (0.5f * (tStart + tEnd)),
                 LocalRotation = Quaternion.FromToRotation(Vector3.up, axis),
                 BaseRadius = radius,
@@ -861,6 +1282,301 @@ namespace SPCRSkirt.Collider
                 MonitorPoseSnap = false,
                 SampledVertexCount = worldVerts.Count
             });
+        }
+
+        /// <summary>
+        /// 胸（cf_j_bust01_L/R ホスト）の球コライダーをフィットする。
+        /// cf_j_bnip02_*（乳首先端）を基準に前面揃え（center = front - radius）で配置するため、
+        /// 平坦な体型でも球が胸板より前方へ突き出しすぎず、巨乳でも前面に沿う。
+        /// 頂点不足またはホスト欠損（男性等）の場合は null を返す（スキップ）。
+        /// </summary>
+        private static FittedColliderSpec FitBustSphere(
+            string name,
+            BodyColliderPartMask part,
+            Transform hostBone,
+            Transform bnipBone,
+            Vector3 chestWorldForward,
+            List<Vector3> worldVerts)
+        {
+            if (hostBone == null || worldVerts == null || worldVerts.Count < 12) return null;
+
+            Vector3 localFwd = Quaternion.Inverse(hostBone.rotation) * chestWorldForward;
+            if (localFwd.sqrMagnitude < 1e-6f) localFwd = Vector3.forward;
+            else localFwd.Normalize();
+
+            Vector3 refVec = Mathf.Abs(Vector3.Dot(localFwd, Vector3.right)) < 0.9f ? Vector3.right : Vector3.up;
+            Vector3 uAxis = Vector3.Cross(localFwd, refVec).normalized;
+            Vector3 vAxis = Vector3.Cross(localFwd, uAxis).normalized;
+
+            var listU = new List<float>(worldVerts.Count);
+            var listV = new List<float>(worldVerts.Count);
+            var listF = new List<float>(worldVerts.Count);
+
+            for (int i = 0; i < worldVerts.Count; i++)
+            {
+                Vector3 lp = ToRigidFrame(hostBone, worldVerts[i]);
+                listU.Add(Vector3.Dot(lp, uAxis));
+                listV.Add(Vector3.Dot(lp, vAxis));
+                listF.Add(Vector3.Dot(lp, localFwd));
+            }
+
+            listU.Sort();
+            listV.Sort();
+            listF.Sort();
+
+            float u05 = PercentileSorted(listU, 0.05f);
+            float u95 = PercentileSorted(listU, 0.95f);
+            float v05 = PercentileSorted(listV, 0.05f);
+            float v95 = PercentileSorted(listV, 0.95f);
+            float fMax = PercentileSorted(listF, 0.96f);
+
+            float width = Mathf.Max(0.02f, u95 - u05);
+            float height = Mathf.Max(0.02f, v95 - v05);
+            float radius = Mathf.Clamp(0.45f * Mathf.Min(width, height), 0.025f, 0.14f);
+
+            float centerU = 0.5f * (u05 + u95);
+            float centerV = 0.5f * (v05 + v95);
+            float frontF = fMax + 0.002f;
+
+            if (bnipBone != null)
+            {
+                Vector3 bnipLocal = ToRigidFrame(hostBone, bnipBone.position);
+                centerU = Mathf.Lerp(centerU, Vector3.Dot(bnipLocal, uAxis), 0.5f);
+                centerV = Mathf.Lerp(centerV, Vector3.Dot(bnipLocal, vAxis), 0.5f);
+                frontF = Vector3.Dot(bnipLocal, localFwd) + 0.004f;
+            }
+
+            float centerF = frontF - radius;
+            Vector3 localCenter = uAxis * centerU + vAxis * centerV + localFwd * centerF;
+
+            return new FittedColliderSpec
+            {
+                Name = name,
+                Part = part,
+                HostBone = hostBone,
+                LocalCenter = localCenter,
+                LocalRotation = Quaternion.identity,
+                BaseRadius = radius,
+                BaseTailRadius = radius,
+                BaseHeight = 0f,
+                FitHostScale = MeanAbsScale(hostBone.lossyScale),
+                MonitorPoseSnap = false,
+                SampledVertexCount = worldVerts.Count
+            };
+        }
+
+        /// <summary>
+        /// 頭（cf_j_head 剛体座標系）の縦長カプセルをフィットする。
+        /// 顔メッシュに加えて a_n_headtop / a_n_headflont / a_n_hair_pony / a_n_hair_twin_L/R 等の
+        /// ランドマーク座標を包含することで、アルファマスクヘッドや Bold ヘッドでも頭頂〜後頭部〜額に沿わせる。
+        /// </summary>
+        private static FittedColliderSpec FitHeadCapsule(ChaControl chaControl, Transform headBone, Transform neckBone)
+        {
+            if (headBone == null) return null;
+
+            var faceVerts = CollectHeadVertices(chaControl, headBone);
+
+            if (faceVerts != null && faceVerts.Count >= 16)
+            {
+                var listX = new List<float>(faceVerts.Count);
+                var listY = new List<float>(faceVerts.Count);
+                var listZ = new List<float>(faceVerts.Count);
+                for (int i = 0; i < faceVerts.Count; i++)
+                {
+                    Vector3 lp = ToRigidFrame(headBone, faceVerts[i]);
+                    listX.Add(lp.x);
+                    listY.Add(lp.y);
+                    listZ.Add(lp.z);
+                }
+                listX.Sort();
+                listY.Sort();
+                listZ.Sort();
+
+                float xMin = PercentileSorted(listX, 0.03f);
+                float xMax = PercentileSorted(listX, 0.97f);
+                float yMin = PercentileSorted(listY, 0.04f);
+                float yMax = PercentileSorted(listY, 0.98f);
+                float zMin = PercentileSorted(listZ, 0.02f);
+                float zMax = PercentileSorted(listZ, 0.96f);
+
+                // 頭頂・額・後頭部・側頭部の a_n_ ランドマークで欠損側（アルファマスク／顔のみ SMR）を補完する。
+                ExpandHeadBoundsByRefNode(chaControl, headBone, ChaReference.RefObjKey.a_n_headtop, ref xMin, ref xMax, ref yMin, ref yMax, ref zMin, ref zMax);
+                ExpandHeadBoundsByRefNode(chaControl, headBone, ChaReference.RefObjKey.a_n_headflont, ref xMin, ref xMax, ref yMin, ref yMax, ref zMin, ref zMax);
+                ExpandHeadBoundsByRefNode(chaControl, headBone, ChaReference.RefObjKey.a_n_hair_pony, ref xMin, ref xMax, ref yMin, ref yMax, ref zMin, ref zMax);
+                ExpandHeadBoundsByRefNode(chaControl, headBone, ChaReference.RefObjKey.a_n_hair_twin_L, ref xMin, ref xMax, ref yMin, ref yMax, ref zMin, ref zMax);
+                ExpandHeadBoundsByRefNode(chaControl, headBone, ChaReference.RefObjKey.a_n_hair_twin_R, ref xMin, ref xMax, ref yMin, ref yMax, ref zMin, ref zMax);
+
+                // 後頭部が極端に浅い場合（顔前面メッシュのみ）は、頭幅と同等以上の前後奥行を後方側へ補う。
+                float widthX = Mathf.Max(0.08f, xMax - xMin);
+                float minDepthZ = widthX * 1.02f;
+                if (zMax - zMin < minDepthZ)
+                {
+                    zMin = zMax - minDepthZ;
+                }
+
+                // 顎先まで含めると下へ伸びすぎるため、下端をやや上へ寄せて頭蓋〜額〜頬に沿わせる。
+                float spanYRaw = Mathf.Max(0.08f, yMax - yMin);
+                float yBottom = yMin + spanYRaw * 0.12f;
+
+                float cx = 0.5f * (xMin + xMax);
+                float cy = 0.5f * (yBottom + yMax);
+                float cz = 0.5f * (zMin + zMax);
+
+                float rx = 0.5f * Mathf.Max(0f, xMax - xMin);
+                float rz = 0.5f * Mathf.Max(0f, zMax - zMin);
+                float spanY = Mathf.Max(0f, yMax - yBottom);
+
+                float radius = Mathf.Clamp(0.5f * (rx + rz) * 0.98f, 0.055f, 0.14f);
+                float height = Mathf.Max(0f, spanY - 2f * radius);
+
+                return new FittedColliderSpec
+                {
+                    Name = "Fitted_Head",
+                    Part = BodyColliderPartMask.Head,
+                    HostBone = headBone,
+                    LocalCenter = new Vector3(cx, cy, cz),
+                    LocalRotation = Quaternion.identity,
+                    BaseRadius = radius,
+                    BaseTailRadius = radius,
+                    BaseHeight = height,
+                    FitHostScale = MeanAbsScale(headBone.lossyScale),
+                    MonitorPoseSnap = false,
+                    SampledVertexCount = faceVerts.Count
+                };
+            }
+
+            // フォールバック：head〜neck 距離または身長比から既定半径のカプセルを生成する。
+            float neckDistance = 0.12f;
+            if (neckBone != null)
+            {
+                float d = Vector3.Distance(headBone.position, neckBone.position);
+                if (d > 0.01f) neckDistance = d;
+            }
+            float fallbackRadius = Mathf.Clamp(neckDistance * 0.75f, 0.06f, 0.095f);
+
+            return new FittedColliderSpec
+            {
+                Name = "Fitted_Head",
+                Part = BodyColliderPartMask.Head,
+                                HostBone = headBone,
+                LocalCenter = Vector3.zero,
+                LocalRotation = Quaternion.identity,
+                BaseRadius = fallbackRadius,
+                BaseTailRadius = fallbackRadius,
+                BaseHeight = neckDistance * 1.2f,
+                FitHostScale = MeanAbsScale(headBone.lossyScale),
+                MonitorPoseSnap = false,
+                SampledVertexCount = 0
+            };
+        }
+
+        /// <summary>
+        /// ChaReference.RefObjKey（a_n_headtop 等）の座標を headBone 剛体空間へ変換し、頭部バウンズへ包含する。
+        /// </summary>
+        private static void ExpandHeadBoundsByRefNode(
+            ChaControl chaControl,
+            Transform headBone,
+            ChaReference.RefObjKey key,
+            ref float xMin, ref float xMax,
+            ref float yMin, ref float yMax,
+            ref float zMin, ref float zMax)
+        {
+            if (chaControl == null || headBone == null) return;
+            GameObject go = null;
+            try
+            {
+                go = chaControl.GetReferenceInfo(key);
+            }
+            catch
+            {
+                go = null;
+            }
+            if (go == null) return;
+            Vector3 lp = ToRigidFrame(headBone, go.transform.position);
+            // 異常に遠いノードは無視する（安全ガード: 頭中心から 0.30m 以内のみ採用）。
+            if (lp.sqrMagnitude > 0.09f) return;
+            if (lp.x < xMin) xMin = lp.x;
+            if (lp.x > xMax) xMax = lp.x;
+            if (lp.y < yMin) yMin = lp.y;
+            if (lp.y > yMax) yMax = lp.y;
+            if (lp.z < zMin) zMin = lp.z;
+            if (lp.z > zMax) zMax = lp.z;
+        }
+
+        /// <summary>顔 SMR（objHead 配下）から頂点のワールド座標を集める。読取不能なら null。</summary>
+        private static List<Vector3> CollectHeadVertices(ChaControl chaControl, Transform headBone)
+        {
+            if (chaControl == null || chaControl.objHead == null) return null;
+
+            var smrs = chaControl.objHead.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            if (smrs == null || smrs.Length == 0) return null;
+
+            SkinnedMeshRenderer best = null;
+            int bestCount = 0;
+            for (int i = 0; i < smrs.Length; i++)
+            {
+                var smr = smrs[i];
+                if (smr == null || smr.sharedMesh == null || !smr.sharedMesh.isReadable) continue;
+                if (smr.bones == null || smr.bones.Length == 0) continue;
+                int vc = smr.sharedMesh.vertexCount;
+                if (vc > bestCount)
+                {
+                    bestCount = vc;
+                    best = smr;
+                }
+            }
+            if (best == null || bestCount == 0) return null;
+
+            Mesh mesh = best.sharedMesh;
+            Vector3[] vertices = mesh.vertices;
+            BoneWeight[] boneWeights = mesh.boneWeights;
+            Matrix4x4[] bindposes = mesh.bindposes;
+            Transform[] bones = best.bones;
+            if (vertices == null || vertices.Length == 0 ||
+                boneWeights == null || boneWeights.Length != vertices.Length ||
+                bindposes == null || bindposes.Length != bones.Length)
+            {
+                return null;
+            }
+
+            var result = new List<Vector3>(vertices.Length);
+            var boneMatrices = new Matrix4x4[bones.Length];
+            for (int b = 0; b < bones.Length; b++)
+            {
+                Transform bt = bones[b];
+                boneMatrices[b] = bt != null ? bt.localToWorldMatrix * bindposes[b] : Matrix4x4.identity;
+            }
+
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                BoneWeight bw = boneWeights[i];
+                Vector3 worldPos = Vector3.zero;
+                float total = 0f;
+                if (bw.weight0 > 0f && bw.boneIndex0 >= 0 && bw.boneIndex0 < boneMatrices.Length)
+                {
+                    worldPos += boneMatrices[bw.boneIndex0].MultiplyPoint3x4(vertices[i]) * bw.weight0;
+                    total += bw.weight0;
+                }
+                if (bw.weight1 > 0f && bw.boneIndex1 >= 0 && bw.boneIndex1 < boneMatrices.Length)
+                {
+                    worldPos += boneMatrices[bw.boneIndex1].MultiplyPoint3x4(vertices[i]) * bw.weight1;
+                    total += bw.weight1;
+                }
+                if (bw.weight2 > 0f && bw.boneIndex2 >= 0 && bw.boneIndex2 < boneMatrices.Length)
+                {
+                    worldPos += boneMatrices[bw.boneIndex2].MultiplyPoint3x4(vertices[i]) * bw.weight2;
+                    total += bw.weight2;
+                }
+                if (bw.weight3 > 0f && bw.boneIndex3 >= 0 && bw.boneIndex3 < boneMatrices.Length)
+                {
+                    worldPos += boneMatrices[bw.boneIndex3].MultiplyPoint3x4(vertices[i]) * bw.weight3;
+                    total += bw.weight3;
+                }
+                if (total <= 0f) continue;
+                result.Add(worldPos / total);
+            }
+
+            return result.Count >= 16 ? result : null;
         }
 
         private static float PercentileSorted(List<float> sorted, float p)

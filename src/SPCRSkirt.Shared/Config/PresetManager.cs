@@ -49,6 +49,54 @@ namespace SPCRSkirt.Config
             return _presetNames;
         }
 
+        public static bool IsBuiltInPreset(string presetName)
+        {
+            if (CompatString.IsNullOrWhiteSpace(presetName)) return false;
+            string trimmed = presetName.Trim();
+            for (int i = 0; i < BuiltInPresetNames.Length; i++)
+            {
+                if (string.Equals(BuiltInPresetNames[i], trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool DeletePreset(string presetName)
+        {
+            if (CompatString.IsNullOrWhiteSpace(presetName)) return false;
+            string trimmed = presetName.Trim();
+            if (IsBuiltInPreset(trimmed)) return false;
+
+            if (trimmed.Contains("..") || trimmed.IndexOf('/') >= 0 || trimmed.IndexOf('\\') >= 0)
+            {
+                return false;
+            }
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            for (int i = 0; i < trimmed.Length; i++)
+            {
+                if (Array.IndexOf(invalid, trimmed[i]) >= 0) return false;
+            }
+
+            if (string.IsNullOrEmpty(PresetsDirectory)) return false;
+            string path = Path.Combine(PresetsDirectory, trimmed + ".xml");
+            if (!File.Exists(path)) return false;
+
+            try
+            {
+                File.Delete(path);
+                RefreshPresets();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogError($"Failed to delete preset '{trimmed}': {ex.Message}");
+                return false;
+            }
+        }
+
         public static void RefreshPresets()
         {
             _presetNames.Clear();
@@ -155,12 +203,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 115,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.12f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.12f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };
@@ -185,12 +228,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 120,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.10f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.10f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };
@@ -217,12 +255,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 95,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.12f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.12f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };
@@ -247,12 +280,7 @@ namespace SPCRSkirt.Config
                         UseLimitAngles = true,
                         LimitAngle = 115,
                         LimitFromRoot = true,
-                        LowerBodyCollidersOnly = true,
-                        IncludeWaistUpperColliders = false,
-                        ThighColliderRadiusScale = 1.0f,
-                        ButtColliderRadiusScale = 1.0f,
-                        WaistColliderRadiusScale = 1.0f,
-                        ColliderFriction = 0.10f,
+                        Colliders = new CharacterColliderConfig { ColliderFriction = 0.10f },
                         AutoSettleOnInit = true,
                         AutoSettleOnPoseSnap = true
                     };

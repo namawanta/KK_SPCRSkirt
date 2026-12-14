@@ -9,6 +9,7 @@ namespace SPCRSkirt.Core
     {
         public string SlotKey;
         public string DisplayName;
+        public string ItemName = string.Empty;
         public GameObject SlotRoot;
 
         // ---- 2 系統分離モデル（系統 B のみ有意） ----
@@ -26,10 +27,12 @@ namespace SPCRSkirt.Core
 
         public bool IsIndependent { get { return Kind != SkirtSlotKind.SharedBodySkirt; } }
 
-        /// <summary>ユーザー設定未指定時の初期モード（系統 A は常に Shared）。</summary>
-        public SkirtSlotMode DefaultMode
+        /// <summary>
+        /// ユーザー設定未指定時の所属先グループ ID（系統 A は常に "skirt"、系統 B は自動振り分け結果に従う）。
+        /// </summary>
+        public string DefaultGroupId
         {
-            get { return IsIndependent && DefaultExclude ? SkirtSlotMode.Exclude : SkirtSlotMode.Shared; }
+            get { return DefaultExclude ? string.Empty : PhysicsGroupIds.Default; }
         }
 
         public readonly List<SkinnedMeshRenderer> SkirtRenderers = new List<SkinnedMeshRenderer>();
@@ -442,7 +445,11 @@ namespace SPCRSkirt.Core
                         ? ((ChaFileDefine.ClothesKind)i).ToString()
                         : $"Cloth{i}";
                     var info = InspectSlot($"Cloth:{i}", kindName, go);
-                    if (info != null) results.Add(info);
+                    if (info != null)
+                    {
+                        info.ItemName = ResolveClothItemName(chaControl, i);
+                        results.Add(info);
+                    }
                 }
             }
 
@@ -453,11 +460,81 @@ namespace SPCRSkirt.Core
                     var go = chaControl.objAccessory[i];
                     if (go == null || !go.activeInHierarchy) continue;
                     var info = InspectSlot($"Acc:{i}", $"Acc #{i:00}", go);
-                    if (info != null) results.Add(info);
+                    if (info != null)
+                    {
+                        info.ItemName = ResolveAccessoryItemName(chaControl, i);
+                        results.Add(info);
+                    }
                 }
             }
 
             return results;
+        }
+
+        public static string ResolveClothItemName(ChaControl chaControl, int slotIdx)
+        {
+            if (chaControl == null || slotIdx < 0) return string.Empty;
+            try
+            {
+                var infos = chaControl.infoClothes;
+                if (infos != null && slotIdx < infos.Length && infos[slotIdx] != null)
+                {
+                    return infos[slotIdx].Name ?? string.Empty;
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return string.Empty;
+        }
+
+        public static string ResolveAccessoryItemName(ChaControl chaControl, int slotIdx)
+        {
+            if (chaControl == null || slotIdx < 0) return string.Empty;
+            try
+            {
+                var infos = chaControl.infoAccessory;
+                if (infos != null && slotIdx < infos.Length && infos[slotIdx] != null)
+                {
+                    string name = infos[slotIdx].Name;
+                    if (!string.IsNullOrEmpty(name)) return name;
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            try
+            {
+                ChaFileAccessory.PartsInfo parts = null;
+                var nowParts = chaControl.nowCoordinate != null && chaControl.nowCoordinate.accessory != null
+                    ? chaControl.nowCoordinate.accessory.parts
+                    : null;
+                if (nowParts != null && slotIdx < nowParts.Length)
+                {
+                    parts = nowParts[slotIdx];
+                }
+                else if (KKAPI.Maker.MakerAPI.InsideAndLoaded && KKAPI.Maker.MakerAPI.GetCharacterControl() == chaControl)
+                {
+#pragma warning disable CS0612
+                    parts = KKAPI.Maker.AccessoriesApi.GetPartsInfo(slotIdx);
+#pragma warning restore CS0612
+                }
+
+                if (parts != null && chaControl.lstCtrl != null)
+                {
+                    var listInfo = chaControl.lstCtrl.GetListInfo((ChaListDefine.CategoryNo)parts.type, parts.id);
+                    if (listInfo != null && !string.IsNullOrEmpty(listInfo.Name))
+                    {
+                        return listInfo.Name;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+
+            return string.Empty;
         }
 
         private static SkirtSlotInfo InspectSlot(string slotKey, string label, GameObject slotRoot)

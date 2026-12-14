@@ -33,6 +33,10 @@ namespace SPCRSkirt.Core
         public string SlotKey { get; private set; }
         public IList<string> SlotKeys => _slotKeys;
         public int EffectiveMaxDepth { get; private set; }
+
+        /// <summary>所属する物理グループの安定識別子（"skirt" / "grp_1" 等）。</summary>
+        public string PhysicsGroupId { get; private set; } = PhysicsGroupIds.Default;
+
         /// <summary>ボーンクローン（DetachedSlotHandle）を持つインスタンスか。FK 一時復元・Teardown 張り戻し判定用。</summary>
         public bool HasDetachedBones => _detachedHandle != null;
         /// <summary>このスロット専用の個別物理（内部 Detach）を使うか。Timeline / GCT 共通物理 setter のスキップ判定用。</summary>
@@ -48,6 +52,11 @@ namespace SPCRSkirt.Core
         public int ColliderCount => _colliderBridge.BridgedCount;
         public int TrimmedBoneCount { get; private set; }
 
+        /// <summary>チェーン数（1 本鎖の判定に使用）。</summary>
+        public int ChainCount => _group != null && _group.RootChainTransforms != null
+            ? _group.RootChainTransforms.Count
+            : 0;
+
         private GameObject _controllerGo;
         private readonly ColliderBridge _colliderBridge = new ColliderBridge();
         private readonly List<SPCRJointDynamicsPoint> _addedPoints = new List<SPCRJointDynamicsPoint>();
@@ -55,6 +64,7 @@ namespace SPCRSkirt.Core
         private readonly List<string> _slotKeys = new List<string>();
         private DetachedSlotHandle _detachedHandle;
         private SPCRSkirtConfig _effectiveConfig;
+        private PhysicsGroupConfig _groupConfig;
         private bool _tornDown = false;
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
@@ -64,6 +74,9 @@ namespace SPCRSkirt.Core
             new List<SkirtSurfaceDeformManager.Registration>();
         private int[][] _grabChains;
         private readonly bool[] _grabSlotApplied = new bool[SPCRSkirtConfig.MaxGrabSlots];
+        private readonly bool[] _grabAutoLocked = new bool[SPCRSkirtConfig.MaxGrabSlots];
+        private readonly int[] _grabAutoLockedPoint = new int[SPCRSkirtConfig.MaxGrabSlots];
+        private float[] _initialChainAnglesRad;
 
         public int GrabChainCount => _grabChains != null ? _grabChains.Length : 0;
 
@@ -79,7 +92,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
-        public bool Build(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config)
+        public bool Build(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config, CharacterColliderPool pool)
         {
             _chaControl = chaControl;
             _group = group;
@@ -97,16 +110,19 @@ namespace SPCRSkirt.Core
             if (!string.IsNullOrEmpty(SlotKey) && !_slotKeys.Contains(SlotKey))
                 _slotKeys.Add(SlotKey);
             EffectiveMaxDepth = group.ExplicitMaxDepth;
+            PhysicsGroupId = string.IsNullOrEmpty(group.PhysicsGroupId)
+                ? PhysicsGroupIds.Default
+                : group.PhysicsGroupId;
             _detachedHandle = group.DetachedHandle;
             AutoIsLoop = group.AutoIsLoop;
             IsStandardSkirt = group.IsStandardSkirt;
             Kind = group.Kind;
             AttachRegion = group.AttachRegion;
             RadialSortSummary = group.RadialSortSummary ?? string.Empty;
-            _effectiveConfig = ResolveEffectiveConfig(config, SlotKey);
+            _groupConfig = config != null ? config.FindGroup(PhysicsGroupId) : null;
+            _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
 
-            var slotOverride = string.IsNullOrEmpty(SlotKey) ? null : config.FindSlotOverride(SlotKey);
-            UsesCustomSlotPhysics = slotOverride != null && slotOverride.Mode == SkirtSlotMode.Detach;
+            UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
 
             // Collect exclusions & notRolls per source DynamicBone (never union them across the whole group).
             var unionFilter = new DbBoneFilter();
@@ -201,8 +217,12 @@ namespace SPCRSkirt.Core
 
             if (rootPoints.Count < 2)
             {
-                Teardown(true);
-                return false;
+                // 1 本鎖（手動登録解禁・N4 反映）は 1 点でも許可する。
+                if (!IsSingleChainAllowed(rootPoints.Count))
+                {
+                    Teardown(true);
+                    return false;
+                }
             }
 
             // Upper-body / head attached independent groups: head, neck and upper-chest colliders do not exist in
@@ -210,7 +230,11 @@ namespace SPCRSkirt.Core
             bool isUpperAttach = Kind != SkirtSlotKind.SharedBodySkirt &&
                                  (AttachRegion == SkirtAttachRegion.Head || AttachRegion == SkirtAttachRegion.UpperBody);
 
-            var colliderProxies = _colliderBridge.Initialize(chaControl, group.Colliders, _effectiveConfig, isUpperAttach);
+            // 共有プール（全 23 部位・固定インデックス順）を全インスタンスへ丸ごと登録する。
+            // SPCRJointDynamicsJob は Initialize 時に固定長配列を捕捉するため、
+            // グループごとに配列長を変えてはならない（R2 / B1 解消）。
+            var colliderProxies = pool != null ? pool.AllProxies : new SPCRJointDynamicsCollider[0];
+            _colliderBridge.AttachPool(pool);
 
             _controllerGo = new GameObject("SPCR_SkirtCtrl_" + GroupId);
             _controllerGo.SetActive(false);
@@ -225,10 +249,52 @@ namespace SPCRSkirt.Core
             Controller._PassThroughBones = unionFilter.NotRolls.Count > 0 ? unionFilter.NotRolls : null;
             Controller._DisableSettleUnbury = isUpperAttach;
 
-            bool resolvedLoop = _effectiveConfig.ResolveIsLoop(group.AutoIsLoop);
-            _effectiveConfig.ApplyTo(Controller, resolvedLoop);
+            // 1 本鎖は横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints を強制 OFF にする。
+            // 判定は純 C# コア（SkirtGroupLogic.ResolveChainConstraintFlags）へ委譲する。
+            bool singleChain = IsSingleChainAllowed(rootPoints.Count);
+            var chainFlags = SkirtGroupLogic.ResolveChainConstraintFlags(singleChain ? 1 : rootPoints.Count);
+            if (chainFlags.DisableHorizontal)
+            {
+                _effectiveConfig.IsComputeStructuralHorizontal = false;
+                _effectiveConfig.IsComputeBendingHorizontal = false;
+                _effectiveConfig.IsComputeShear = false;
+            }
+            if (chainFlags.DisableRingAntiTwist)
+            {
+                _effectiveConfig.RingAntiTwist = 0f;
+            }
+
+            var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
+            bool groupEnableSurfaceDeform = _groupConfig != null && _groupConfig.EnableSurfaceDeform;
+            bool useHandArmOuterPusher = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
+
+            bool resolvedLoop = singleChain ? false : _effectiveConfig.ResolveIsLoop(group.AutoIsLoop);
+            _effectiveConfig.ApplyTo(Controller, resolvedLoop, _groupConfig != null ? _groupConfig.MovableLimitRadius : -1f);
+
+            // グループの実行順（0=Default / 1=AfterDefault）を反映する。
+            if (_groupConfig != null && _groupConfig.ExecutionOrder == 1)
+            {
+                Controller.ExecutionOrder = SPCRJointDynamicsController.eExecutionOrder.AfterDefault;
+            }
+            else
+            {
+                Controller.ExecutionOrder = SPCRJointDynamicsController.eExecutionOrder.Default;
+            }
 
             Controller.UpdateJointConnection();
+            if (Controller.PointTbl != null)
+            {
+                float limitRadius = _groupConfig != null && _groupConfig.MovableLimitRadius >= 0f
+                    ? _groupConfig.MovableLimitRadius
+                    : -1f;
+                for (int i = 0; i < Controller.PointTbl.Length; i++)
+                {
+                    if (Controller.PointTbl[i] != null)
+                    {
+                        Controller.PointTbl[i]._MovableLimitRadius = limitRadius;
+                    }
+                }
+            }
             BuildGrabChainMap();
             _controllerGo.SetActive(true);
             Controller.enabled = true;
@@ -240,7 +306,7 @@ namespace SPCRSkirt.Core
                 return false;
             }
 
-            _colliderBridge.SyncEveryFrame(Controller, _effectiveConfig);
+            _colliderBridge.SyncEveryFrame(Controller, _effectiveConfig, groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
             if (_effectiveConfig.AutoSettleOnInit)
             {
                 Controller.SettlePhysics();
@@ -250,11 +316,27 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>
+        /// 1 本鎖を許可するか。1 本鎖はグループへ手動登録された場合のみ許可し、
+        /// 横拘束系・SurfaceFace・RingAntiTwist・_IsLoopRootPoints は強制 OFF となる。
+        /// </summary>
+        private bool IsSingleChainAllowed(int rootPointCount)
+        {
+            if (rootPointCount >= 2) return false;
+            if (rootPointCount < 1) return false;
+            // 明示的にグループへ登録された 1 本鎖のみ許可する（未所属スロットはそもそも検出されない）。
+            return _groupConfig != null && !string.IsNullOrEmpty(_groupConfig.GroupId);
+        }
+
         private void RebuildDeformers(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config)
         {
             DisposeDeformers();
 
-            if (chaControl == null || group == null || config == null || !config.EnableSurfaceDeform)
+            // N5: 第 2 層ゲートはグループ単位の実効値を参照する
+            //（ResolveEffectiveConfig で baseConfig.EnableSurfaceDeform && group.EnableSurfaceDeform に確定済み）。
+            // グループ側で無効な場合はデフォーマを一切構築しない。
+            if (chaControl == null || group == null || config == null) return;
+            if (!(_effectiveConfig != null ? _effectiveConfig.EnableSurfaceDeform : config.EnableSurfaceDeform))
                 return;
             if (Controller == null || Controller.PointTbl == null || Controller.PointTbl.Length == 0)
                 return;
@@ -528,7 +610,11 @@ namespace SPCRSkirt.Core
         private void SyncDeformerConfig(SPCRSkirtConfig config)
         {
             if (config == null) return;
-            if (!config.EnableSurfaceDeform)
+            // N5: 第 2 層ゲートはグループ単位の実効値（AND 確定済み）で判定する。
+            bool surfaceDeformEnabled = _effectiveConfig != null
+                ? _effectiveConfig.EnableSurfaceDeform
+                : config.EnableSurfaceDeform;
+            if (!surfaceDeformEnabled)
             {
                 DisposeDeformers();
                 return;
@@ -574,21 +660,43 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private static SPCRSkirtConfig ResolveEffectiveConfig(SPCRSkirtConfig baseConfig, string slotKey)
+        /// <summary>
+        /// グループ単位の実効物理を解決する。
+        ///
+        /// グループに <see cref="PhysicsGroupConfig.CustomPhysics"/> があればそれを基底とし、
+        /// 無い場合はプリセット（<see cref="PhysicsGroupConfig.PresetName"/>）または
+        /// キャラ共通物理を基底とする。
+        ///
+        /// N5 反映: <c>EnableSurfaceDeform</c> は
+        /// <c>baseConfig.EnableSurfaceDeform &amp;&amp; group.EnableSurfaceDeform</c> の AND で確定させる。
+        /// この確定値が全デフォーマゲート（:257 / :531 / :1030 相当）へ一貫して反映される。
+        /// </summary>
+        private static SPCRSkirtConfig ResolveEffectiveConfig(SPCRSkirtConfig baseConfig, string groupId)
         {
-            if (baseConfig == null || string.IsNullOrEmpty(slotKey)) return baseConfig;
-            var ov = baseConfig.FindSlotOverride(slotKey);
-            if (ov == null || ov.Mode != SkirtSlotMode.Detach) return baseConfig;
+            if (baseConfig == null) return baseConfig;
 
-            SPCRSkirtConfig source = ov.CustomPhysics;
-            if (source == null && !string.IsNullOrEmpty(ov.PresetName))
+            var group = baseConfig.FindGroup(groupId);
+            if (group == null)
             {
-                source = PresetManager.LoadPreset(ov.PresetName);
+                // グループ未定義（既定グループ等）はキャラ共通物理をそのまま使う。
+                return baseConfig;
             }
-            if (source == null) return baseConfig;
 
-            var merged = source.ClonePhysicsSnapshot();
+            SPCRSkirtConfig source = group.CustomPhysics;
+            if (source == null && !string.IsNullOrEmpty(group.PresetName))
+            {
+                source = PresetManager.LoadPreset(group.PresetName);
+            }
+            if (source == null) source = baseConfig;
+
+            var merged = source == baseConfig
+                ? baseConfig.ClonePhysicsSnapshot()
+                : source.ClonePhysicsSnapshot();
             merged.CopyCharacterGlobalFrom(baseConfig);
+
+            // N5: 第 2 層は「キャラ共通 ON」かつ「グループ ON」のときだけ実効。
+            merged.EnableSurfaceDeform = baseConfig.EnableSurfaceDeform && group.EnableSurfaceDeform;
+
             return merged;
         }
 
@@ -763,16 +871,19 @@ namespace SPCRSkirt.Core
         private void BuildGrabChainMap()
         {
             _grabChains = null;
+            _initialChainAnglesRad = null;
             if (Controller == null || Controller._RootPointTbl == null || Controller._RootPointTbl.Length == 0)
                 return;
 
             var chains = new List<int[]>(Controller._RootPointTbl.Length);
+            var angles = new List<float>(Controller._RootPointTbl.Length);
             for (int i = 0; i < Controller._RootPointTbl.Length; i++)
             {
                 var root = Controller._RootPointTbl[i];
                 if (root == null)
                 {
                     chains.Add(new int[0]);
+                    angles.Add(0f);
                     continue;
                 }
 
@@ -785,8 +896,18 @@ namespace SPCRSkirt.Core
                     cur = cur._RefChildPoint;
                 }
                 chains.Add(path.ToArray());
+
+                // Ring トポロジでのチェーン重心偏角（X-Z 平面の角度）を記録する。
+                float angle = 0f;
+                if (root != null && root.transform != null)
+                {
+                    Vector3 p = root.transform.position;
+                    angle = (float)System.Math.Atan2(p.z, p.x);
+                }
+                angles.Add(angle);
             }
             _grabChains = chains.ToArray();
+            _initialChainAnglesRad = angles.ToArray();
         }
 
         public int ResolveGrabPointIndexForChain(int chainIndex, float depthRatio)
@@ -850,6 +971,61 @@ namespace SPCRSkirt.Core
             return pt != null && !pt._IsFixed;
         }
 
+        /// <summary>
+        /// チェーンのトポロジ（Ring / OpenSheet / 1 本鎖）。トポロジ別マッチングの分岐に使う。
+        /// </summary>
+        public SkirtChainTopology SkirtChainTopology
+        {
+            get
+            {
+                if (ChainCount <= 1) return SkirtChainTopology.OpenSheet;
+                return AutoIsLoop ? SkirtChainTopology.Ring : SkirtChainTopology.OpenSheet;
+            }
+        }
+
+        /// <summary>
+        /// ビルド時に記録した各チェーンの重心偏角（Ring トポロジの角度差マッピング用）。
+        /// </summary>
+        public float[] InitialChainAnglesRad => _initialChainAnglesRad;
+
+        /// <summary>
+        /// インスタンス個別の Auto ロック状態を記録する（A3 反映）。
+        /// コントローラ側からは各インスタンスが自分のロックを保持する。
+        /// </summary>
+        public void SetGrabAutoLock(int slot, int pointIndex)
+        {
+            if (slot < 0 || slot >= _grabAutoLocked.Length) return;
+            _grabAutoLocked[slot] = true;
+            _grabAutoLockedPoint[slot] = pointIndex;
+        }
+
+        /// <summary>
+        /// スロットに対応する解決済みポイント番号を返す。
+        /// Auto ロック済みならロック済みポイントを使い、異なるチェーン数でも
+        /// グループ内全インスタンスが同時に掴めるようにする（A3 反映）。
+        /// </summary>
+        public int ResolveGrabPointIndexForSlot(int slot, int primaryPointIndex)
+        {
+            if (slot >= 0 && slot < _grabAutoLocked.Length && _grabAutoLocked[slot] &&
+                IsValidGrabPoint(_grabAutoLockedPoint[slot]))
+            {
+                return _grabAutoLockedPoint[slot];
+            }
+            if (IsValidGrabPoint(primaryPointIndex)) return primaryPointIndex;
+            return -1;
+        }
+
+        /// <summary>全 Grab スロットのロック（Auto ロック含む）を一括解除する（N9 反映）。</summary>
+        public void ResetGrabLocks()
+        {
+            for (int i = 0; i < _grabAutoLocked.Length; i++)
+            {
+                _grabAutoLocked[i] = false;
+                _grabAutoLockedPoint[i] = -1;
+            }
+            ClearAllGrabSlots();
+        }
+
         public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight, float pinchSharpness, float releaseHardnessScale, bool explicitChain)
         {
             if (_tornDown || Controller == null) return;
@@ -903,6 +1079,39 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown || Controller == null) return;
             Controller._WindForce = wind;
+        }
+
+        /// <summary>
+        /// ランタイム実値の取得（F3 / ISSUE-004 対応）。
+        /// 該当パラメータをインスタンスが保持していない場合は false を返す。
+        /// </summary>
+        public bool TryGetRuntimeFloat(string paramId, out float value)
+        {
+            value = 0f;
+            if (_tornDown || Controller == null) return false;
+
+            switch (paramId)
+            {
+            case "phys.blendRatio": value = Controller._BlendRatio; return true;
+            case "phys.allShrink": value = Controller._AllShrink; return true;
+            case "phys.allStretch": value = Controller._AllStretch; return true;
+            case "phys.fakeWavePower": value = Controller._FakeWavePower; return true;
+            case "phys.fakeWaveSpeed": value = Controller._FakeWaveSpeed; return true;
+            }
+            return false;
+        }
+
+        public bool TryGetRuntimeVector(string paramId, out Vector3 value)
+        {
+            value = Vector3.zero;
+            if (_tornDown || Controller == null) return false;
+
+            switch (paramId)
+            {
+            case "phys.wind": value = Controller._WindForce; return true;
+            case "phys.gravity": value = Controller._Gravity; return true;
+            }
+            return false;
         }
 
         public void SetRuntimeGravity(Vector3 gravity)
@@ -966,13 +1175,20 @@ namespace SPCRSkirt.Core
         public void SyncColliders(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null) return;
-            _colliderBridge.SyncEveryFrame(Controller, _effectiveConfig ?? config);
+            // プールは共有。ジオメトリ計算はプール側（キャラあたり 1 回）で行い、
+            // ここではグループ別 Enabled フラグの配布のみを行う。
+            var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
+            bool groupEnableSurfaceDeform = _groupConfig != null && _groupConfig.EnableSurfaceDeform;
+            bool useHandArmOuterPusher = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
+            _colliderBridge.SyncEveryFrame(
+                Controller, _effectiveConfig ?? config,
+                groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
         }
 
         public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
         {
-            if (_tornDown || Controller == null) return false;
-            return _colliderBridge.RefitBodyMeshInPlace(chaControl, _effectiveConfig ?? config);
+            // プールは共有のため、個別リフィットはここで行わない（プール側の TickGeometry が毎フレーム更新する）。
+            return false;
         }
 
         public void RequestRefreshConstraintLengths()
@@ -1063,11 +1279,32 @@ namespace SPCRSkirt.Core
         public void ApplyConfigInPlace(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null || config == null) return;
-            var slotOverride = string.IsNullOrEmpty(SlotKey) ? null : config.FindSlotOverride(SlotKey);
-            UsesCustomSlotPhysics = slotOverride != null && slotOverride.Mode == SkirtSlotMode.Detach;
-            _effectiveConfig = ResolveEffectiveConfig(config, SlotKey);
+            _groupConfig = config.FindGroup(PhysicsGroupId);
+            UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
+            _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
             var cfg = _effectiveConfig;
-            bool resolvedLoop = cfg.ResolveIsLoop(AutoIsLoop);
+
+            // 1 本鎖は横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints を常に強制 OFF する。
+            // 判定は純 C# コア（SkirtGroupLogic.ResolveChainConstraintFlags）へ委譲する。
+            // チェーン数が 0 の場合はゲート処理を行わない（未ビルド状態）。
+            int effectiveChainCount = ChainCount;
+            bool singleChain = IsSingleChainAllowed(effectiveChainCount);
+            if (effectiveChainCount >= 1)
+            {
+                var chainFlags = SkirtGroupLogic.ResolveChainConstraintFlags(effectiveChainCount);
+                if (chainFlags.DisableHorizontal)
+                {
+                    cfg.IsComputeStructuralHorizontal = false;
+                    cfg.IsComputeBendingHorizontal = false;
+                    cfg.IsComputeShear = false;
+                }
+                if (chainFlags.DisableRingAntiTwist)
+                {
+                    cfg.RingAntiTwist = 0f;
+                }
+            }
+
+            bool resolvedLoop = singleChain ? false : cfg.ResolveIsLoop(AutoIsLoop);
             bool topologyChanged =
                 Controller._IsLoopRootPoints != resolvedLoop ||
                 Controller._IsComputeStructuralVertical != cfg.IsComputeStructuralVertical ||
@@ -1076,7 +1313,7 @@ namespace SPCRSkirt.Core
                 Controller._IsComputeBendingVertical != cfg.IsComputeBendingVertical ||
                 Controller._IsComputeBendingHorizontal != cfg.IsComputeBendingHorizontal;
 
-            cfg.ApplyTo(Controller, resolvedLoop);
+            cfg.ApplyTo(Controller, resolvedLoop, _groupConfig != null ? _groupConfig.MovableLimitRadius : -1f);
             if (topologyChanged)
             {
                 Controller.UpdateJointConnection();
@@ -1086,7 +1323,7 @@ namespace SPCRSkirt.Core
             {
                 Controller.RefreshRuntimeParametersInPlace();
             }
-            _colliderBridge.SyncEveryFrame(Controller, cfg);
+            SyncColliders(config);
             SyncDeformerConfig(cfg);
         }
 
@@ -1129,7 +1366,7 @@ namespace SPCRSkirt.Core
         {
             if (!_tornDown && Controller != null)
             {
-                if (config != null) _colliderBridge.SyncEveryFrame(Controller, config);
+                if (config != null) SyncColliders(config);
                 Controller.SettlePhysics();
                 ResetDeformerResiduals();
             }

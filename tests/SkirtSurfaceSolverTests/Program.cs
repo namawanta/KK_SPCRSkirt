@@ -9,7 +9,7 @@ using SPCRSkirt.Core;
 using SPCRSkirt.Deform;
 using SPCRSkirt.Timeline;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _failures;
 
@@ -80,6 +80,9 @@ internal static class Program
 
         Console.WriteLine("== (t) Mod slot separation: chain sorter / attach classifier / 3D waist / config ==");
         TestModSlotSeparation();
+
+        Console.WriteLine("== (u) Group & collider architecture (shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v13) ==");
+        TestGroupColliderArchitecture();
 
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
@@ -1538,13 +1541,14 @@ internal static class Program
             Enabled = true,
             EnableSurfaceDeform = true,
             SurfaceDeformMaxOffset = 0.50f, // should clamp to 0.08
-            ExcludedBoneKeywords = new List<string> { "ribbon", "   ", "\t", "RIBBON", "custom_wing", "CUSTOM_WING" },
-            SlotOverrides = new List<SkirtSlotOverride>
-            {
-                new SkirtSlotOverride { SlotKey = "top", Mode = SkirtSlotMode.Detach, PresetName = "TightSkirt", MaxDepth = 4 }
-            }
+            ExcludedBoneKeywords = new List<string> { "ribbon", "   ", "\t", "RIBBON", "custom_wing", "CUSTOM_WING" }
         };
         cfg.EnsureNonNullFields();
+        var tight = cfg.GetOrCreateGroup("tight");
+        tight.PresetName = "TightSkirt";
+        cfg.GetOrCreateSlotAssignment("top").GroupId = "tight";
+        cfg.GetOrCreateSlotAssignment("top").MaxDepth = 4;
+        cfg.EnsureGrabSlotsNormalized();
         cfg.GrabSlots[0].Enabled = true;
         cfg.GrabSlots[0].ChainIndex = 7;
         cfg.GrabSlots[0].DepthRatio = 0.65f;
@@ -1561,16 +1565,17 @@ internal static class Program
             cloned.ExcludedBoneKeywords.Count == 2 &&
             cloned.ExcludedBoneKeywords.Contains("custom_wing") &&
             !cloned.ExcludedBoneKeywords.Contains("   ") &&
-            cloned.SlotOverrides.Count == 1 &&
-            cloned.SlotOverrides[0].SlotKey == "top" &&
-            cloned.SlotOverrides[0].Mode == SkirtSlotMode.Detach &&
+            cloned.FindGroup("tight") != null &&
+            cloned.FindGroup("tight").PresetName == "TightSkirt" &&
+            cloned.GetSlotGroupId("top") == "tight" &&
+            cloned.GetSlotMaxDepth("top") == 4 &&
             cloned.GrabSlots.Count == SPCRSkirtConfig.MaxGrabSlots &&
             cloned.GrabSlots[0].Enabled &&
             cloned.GrabSlots[0].ChainIndex == 7 &&
             Close(cloned.GrabSlots[0].DepthRatio, 0.65f, 1e-5f) &&
             Close(cloned.GrabSlots[0].Weight, 0.85f, 1e-5f) &&
             Close(cloned.GrabSlots[0].LocalOffset.Y, -0.03f, 1e-5f);
-        Check("config-xml-roundtrip", configOk, "GrabSlots/SlotOverrides/CompatString dedup/clamping");
+        Check("config-xml-roundtrip", configOk, "GrabSlots/Groups/SlotAssignments/CompatString dedup/clamping");
 
         // 5. SkirtDeformParallel exception propagation + Shutdown (run LAST)
         bool prevParallel = SkirtDeformParallel.Enabled;
@@ -1852,46 +1857,78 @@ internal static class Program
                 "7 rows + shared body skirt never auto-excluded");
         }
 
-        // ---- 4. Config: GetSlotMode(default) / empty ExcludedBoneKeywords / TargetSlotKey XML --
+        // ---- 4. Config: Groups / SlotAssignments / GrabSlots (SchemaVersion 13) ---------------
         {
             var cfg = new SPCRSkirtConfig();
             cfg.EnsureNonNullFields();
             bool emptyDefault = cfg.ExcludedBoneKeywords != null && cfg.ExcludedBoneKeywords.Count == 0;
 
-            bool defaultsOk = cfg.GetSlotMode("Mod:Acc:0:root") == SkirtSlotMode.Shared &&
-                              cfg.GetSlotMode("Mod:Acc:0:root", SkirtSlotMode.Exclude) == SkirtSlotMode.Exclude;
-            cfg.GetOrCreateSlotOverride("Mod:Acc:0:root").Mode = SkirtSlotMode.Detach;
-            cfg.GetOrCreateSlotOverride("Acc:3").Mode = SkirtSlotMode.Shared;
-            bool overrideWins = cfg.GetSlotMode("Mod:Acc:0:root", SkirtSlotMode.Exclude) == SkirtSlotMode.Detach &&
-                                cfg.GetSlotMode("Acc:3", SkirtSlotMode.Exclude) == SkirtSlotMode.Shared;
-            bool noLazyPhysics = cfg.FindSlotOverride("Mod:Acc:0:root").CustomPhysics == null;
+            // 既定グループ "skirt" のみ存在し、AllowGrab / EnableSurfaceDeform が有効。
+            var def = cfg.FindGroup(PhysicsGroupIds.Default);
+            bool defaultGroupOk = cfg.Groups.Count == 1 && def != null &&
+                                  def.AllowGrab && def.EnableSurfaceDeform &&
+                                  def.ColliderMask == BodyColliderPartMask.LowerBodyPreset &&
+                                  def.CustomPhysics == null;
+
+            // スロット割当: 未登録キーは空文字（未所属 = OFF）。
+            bool unassignedDefault = cfg.GetSlotGroupId("Mod:Acc:0:root") == string.Empty;
+
+            // 明示割当はグループ ID を持つ。未所属（OFF）は空文字で残す。
+            cfg.GetOrCreateSlotAssignment("Mod:Acc:0:root").GroupId = PhysicsGroupIds.Default;
+            cfg.GetOrCreateSlotAssignment("Acc:3").GroupId = string.Empty;
+            bool assignmentOk = cfg.GetSlotGroupId("Mod:Acc:0:root") == PhysicsGroupIds.Default &&
+                                cfg.GetSlotGroupId("Acc:3") == string.Empty &&
+                                cfg.GetSlotMaxDepth("Acc:3") == 0;
+
+            // 新規グループの既定は AllowGrab=false / EnableSurfaceDeform=false。
+            var hair = cfg.GetOrCreateGroup("hair");
+            bool newGroupDefaults = hair.AllowGrab == false && hair.EnableSurfaceDeform == false &&
+                                    hair.ColliderMask == BodyColliderPartMask.None &&
+                                    hair.UseHandArmOuterPusher == true &&
+                                    hair.MovableLimitRadius < 0f && hair.ExecutionOrder == 0;
 
             cfg.EnsureGrabSlotsNormalized();
             cfg.GrabSlots[0].Enabled = true;
             cfg.GrabSlots[0].ChainIndex = 48;
-            cfg.GrabSlots[0].TargetSlotKey = "Mod:Acc:36:n_j_ribon_00";
+            cfg.GrabSlots[0].TargetGroupId = "hair";
+            cfg.GrabSlots[0].Anchors.Add(new GrabInstanceAnchor { SlotKey = "Mod:Acc:36:n_j_ribon_00", ChainIndex = 48, DepthRatio = 0.85f });
             cfg.GrabSlots[1].ChainIndex = 200; // clamp to 63
             string xml = cfg.ToXml();
             var loaded = SPCRSkirtConfig.FromXml(xml);
             bool xmlOk = loaded != null &&
                          loaded.ExcludedBoneKeywords.Count == 0 &&
-                         loaded.GrabSlots[0].TargetSlotKey == "Mod:Acc:36:n_j_ribon_00" &&
+                         loaded.GrabSlots[0].TargetGroupId == "hair" &&
                          loaded.GrabSlots[0].ChainIndex == 48 &&
+                         loaded.GrabSlots[0].Anchors.Count == 1 &&
+                         loaded.GrabSlots[0].Anchors[0].SlotKey == "Mod:Acc:36:n_j_ribon_00" &&
                          loaded.GrabSlots[1].ChainIndex == 63 &&
-                         loaded.GrabSlots[2].TargetSlotKey == string.Empty &&
-                         loaded.SlotOverrides.Count == 2 &&
-                         loaded.FindSlotOverride("Mod:Acc:0:root").CustomPhysics == null;
+                         loaded.GrabSlots[2].TargetGroupId == string.Empty &&
+                         loaded.Groups.Count == 2 &&
+                         loaded.FindGroup(PhysicsGroupIds.Default) != null &&
+                         loaded.FindGroup("hair") != null &&
+                         loaded.SlotAssignments.Count == 2 &&
+                         loaded.GetSlotGroupId("Mod:Acc:0:root") == PhysicsGroupIds.Default &&
+                         loaded.GetSlotGroupId("Acc:3") == string.Empty;
             var cl = loaded != null ? loaded.Clone() : null;
-            bool cloneOk = cl != null && cl.GrabSlots[0].TargetSlotKey == "Mod:Acc:36:n_j_ribon_00";
+            bool cloneOk = cl != null && cl.GrabSlots[0].TargetGroupId == "hair" &&
+                           cl.GrabSlots[0].Anchors.Count == 1 &&
+                           cl.GrabSlots[0].Anchors[0].SlotKey == "Mod:Acc:36:n_j_ribon_00";
             Check("config-empty-excluded-keywords", emptyDefault, "default ExcludedBoneKeywords is empty");
-            Check("config-get-slot-mode-default", defaultsOk && overrideWins && noLazyPhysics, "default/override/no eager CustomPhysics");
-            Check("config-target-slot-key-xml", xmlOk && cloneOk, "TargetSlotKey + ChainIndex<=63 round-trip, empty default compatible");
+            Check("config-groups-default", defaultGroupOk && unassignedDefault && assignmentOk && newGroupDefaults,
+                "default group / unassigned=OFF / explicit assignment / new group defaults");
+            Check("config-groups-xml-roundtrip", xmlOk && cloneOk,
+                "Groups + SlotAssignments + TargetGroupId + Anchors round-trip, ChainIndex<=63");
+        }
 
-            // Legacy XML without TargetSlotKey must still load with an empty key.
-            string legacy = xml.Replace("<TargetSlotKey>Mod:Acc:36:n_j_ribon_00</TargetSlotKey>", string.Empty);
+        // ---- 4b. SchemaVersion < 13 の旧 XML は null を返す（N1 / クリーンスタート） ------------
+        {
+            var cfg = new SPCRSkirtConfig();
+            cfg.EnsureNonNullFields();
+            string xml = cfg.ToXml();
+            string legacy = xml.Replace("<SchemaVersion>13</SchemaVersion>", "<SchemaVersion>12</SchemaVersion>");
             var legacyLoaded = SPCRSkirtConfig.FromXml(legacy);
-            Check("config-target-slot-key-legacy", legacyLoaded != null && legacyLoaded.GrabSlots[0].TargetSlotKey == string.Empty,
-                "missing element -> empty");
+            Check("config-legacy-schema-returns-null", legacyLoaded == null,
+                "SchemaVersion 12 -> null (PresetManager の再生成条件を壊さない)");
         }
     }
 }

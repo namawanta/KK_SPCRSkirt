@@ -184,13 +184,22 @@ namespace SPCRSkirt.Core
                 {
                     var groupParent = groupOrder[g];
                     var members = groups[groupParent];
-                    // 単一 DB のノイズを弾く。UI 上 ON なのに 2 本未満でビルドされない不整合を防ぐ。
-                    if (members.Count < 2) continue;
+                    // 1 本鎖も手動登録できるようカタログへ含める。
+                    // 1 本鎖は既定 OFF（DefaultExclude = true / reason = "SingleChain"）とし、
+                    // ユーザーがグループへ明示登録したときのみ動作させる。
                     var roots = new List<Transform>(members.Count);
                     for (int i = 0; i < members.Count; i++) roots.Add(members[i].m_Root);
                     var slot = CreateIndependentSlot(owner, members, roots, groupParent, groupParent,
                         chaControl, waistBone, headBone, attachMap, config, managedDbs, minRadial, usedKeys);
-                    if (slot != null) catalog.IndependentSlots.Add(slot);
+                    if (slot != null)
+                    {
+                        if (members.Count == 1)
+                        {
+                            slot.DefaultExclude = true;
+                            slot.DiagnosticReason = "SingleChain";
+                        }
+                        catalog.IndependentSlots.Add(slot);
+                    }
                 }
             }
 
@@ -258,7 +267,10 @@ namespace SPCRSkirt.Core
                 SlotKey = key,
                 SlotRoot = owner.Root,
                 Kind = owner.Kind,
-                OwnerSlotIndex = owner.Index
+                OwnerSlotIndex = owner.Index,
+                ItemName = owner.Kind == SkirtSlotKind.IndependentCloth
+                    ? SkirtSlotScanner.ResolveClothItemName(chaControl, owner.Index)
+                    : SkirtSlotScanner.ResolveAccessoryItemName(chaControl, owner.Index)
             };
             slot.ChainCount = chainRoots.Count;
             slot.ChainRoots.AddRange(chainRoots);
@@ -628,7 +640,8 @@ namespace SPCRSkirt.Core
                 IsStandardSkirt = false,
                 Kind = slot.Kind,
                 AttachRegion = slot.AttachRegion,
-                ExplicitMaxDepth = config.GetSlotMaxDepth(slot.SlotKey)
+                ExplicitMaxDepth = config.GetSlotMaxDepth(slot.SlotKey),
+                PhysicsGroupId = config.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId)
             };
             group.SlotKeys.Add(slot.SlotKey);
             if (slot.SlotRoot != null) group.ClothObjects.Add(slot.SlotRoot);
@@ -650,7 +663,18 @@ namespace SPCRSkirt.Core
             }
 
             group.RootChainTransforms.AddRange(slot.ChainRoots);
-            if (group.RootChainTransforms.Count < 2) return group;
+            if (group.RootChainTransforms.Count < 2)
+            {
+                // 1 本鎖は手動登録解禁のため RootBone を必ず解決する（N4）。
+                if (group.RootChainTransforms.Count == 1)
+                {
+                    var chainRoot = group.RootChainTransforms[0];
+                    var parent = chainRoot != null ? chainRoot.parent : null;
+                    group.RootBone = parent ?? fallbackRootBone;
+                    group.AutoIsLoop = false;
+                }
+                return group;
+            }
 
             group.RootBone = ResolveGroupRootBone(group.RootChainTransforms, fallbackRootBone);
             SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);

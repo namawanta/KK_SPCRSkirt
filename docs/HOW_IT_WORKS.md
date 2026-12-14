@@ -61,18 +61,32 @@
 - **初期姿勢復元**: 揺れ途中やアニメーション中に `Rebuild` しても静止長（Rest Length）が歪まないよう、バニラ `DynamicBone` を無効化した直後に `DynamicBone.InitTransforms()` で装着時の正確な初期ローカル姿勢へ戻します（`m_Particles` を保持する DB が 1 つも無い場合のみ `sharedMesh.bindposes` を安全ガード付きでフォールバック使用）。
 - **未ウェイト末端トリム（`Auto Trim Unweighted Tail Bones`）**: 衣装メッシュのスキンウェイト（閾値 `>= 0.05`）が乗っていない余剰先端ボーン（ミニスカ下の透明ボーン等）を自動検出し、SPCR の拘束網からカットします。
 
-### 1.7 複数スカートのスロットモード（`Shared` / `Detach`（系統 B は `Custom`）/ `Exclude`）
-左ペインの **`Skirt Slots`** カードでは、検出された各衣装・アクセサリスロットに対して以下の動作を選べます。
+### 1.7 複数スカートの物理グループ管理（スキーマ v13）
 
-| モード | 動作と使い分け |
+スキーマ v13 で旧 3 択モード（`Shared` / `Detach` / `Exclude`）は廃止され、**ユーザー管理の物理グループ**へ一本化されました。
+左ペインの **`Skirt Slots`** カードで各スロットをグループへ割り当てます。
+
+| 状態 | 動作と使い分け |
 |---|---|
-| **`Shared`** | 同じ `cf_j_sk_*` ボーン群を共有するスロット同士を 1 つの SPCR インスタンスとしてまとめて計算します。通常の単一スカートや一体型ドレスに最適。 |
-| **`Detach`**（系統 A）/ **`Custom`**（系統 B） | 系統 A では対象スロット専用のクローンボーン階層を自動生成し、`SkinnedMeshRenderer.bones` を差し替えることで**完全に独立した物理インスタンス**として動かします。系統 B ではクローンせず、このスロット専用のプリセット／個別物理のみを適用します。 |
-| **`Exclude`** | そのスロットを SPCR 対象から外し、バニラの `DynamicBone` を維持します。系統 A 内に `Exclude` がある場合は、`Shared` 側を自動的に隔離クローンボーンへ退避させて `Exclude` 側へ一切影響が出ないようにします。 |
+| **グループ所属** | 同じグループに属する全スロットが **1 つの物理・Grab・コライダー単位** として扱われます。スロット自身のスキンはグループ内で共有されるため、二重スカートも 1 グループにまとめれば同時に掴めます。 |
+| **未所属（OFF）** | グループ ID が空のスロットは SPCR の対象外となり、バニラの `DynamicBone` がそのまま維持されます。既定で OFF の系統 B スロットは折りたたみ欄へ格納されます。 |
 
-- **`Custom` の遅延物理生成**: `Custom` に切り替えただけでは `CustomPhysics` は生成されず（`PresetName` 参照のみ）、ユーザーが実際にスライダー／トグル／プリセットを変更した瞬間だけスナップショットが生成・保存されます。大量オプトイン時の XML 肥大を防ぎます。
-- **上部アクセ（`Head` / `UpperBody`）の手動オプトイン時**: 頭・首・上胸コライダーが存在しない `BodyMesh` モードではなく `OriginalColliders` を優先使用し、Settle の太もも持ち上げ（unbury）パスも無効化して、前屈時に髪先端が太ももコライダーで跳ね上がる現象を防ぎます。
-- **2 層表示**: 既定 `Exclude` の系統 B グループは折りたたみセクション **`Other Accessory / Cloth Groups (N)`** に格納されます。折りたたんでいる間は各行を一切描画しないため、87 枠超のキャラでも UI フレームレートが落ちません。展開時は補助バッジ（`[Head]` / `[Upper]` / `[OpenSheet]` / `[Disabled]`）と共に表示され、1 クリックで `Shared` / `Custom` へオプトインできます。
+- **既定グループ `skirt`**: 最初から存在し削除できません。系統 A（体側 `cf_j_sk_*` 共有）のスロットはここへ自動所属します。
+- **グループ単位の設定**: 表示名 / プリセット名 / `Allow Grab` / `Surface Deform (L2)` / `Hand-Arm Outer Push` /
+  `Movable Limit Radius` / `Execution Order` / **23 部位 Collider マスク** をグループごとに保持します。
+- **クローン分離の自動判定**: 系統 A の全スロットが同一グループに属し、かつ未所属（OFF）が 1 つも無い場合のみ
+  体側 `sk_*` を直接 1 つの共有インスタンスとして駆動します。それ以外（グループ混在・未所属あり）は
+  グループごとにクローン分離（`DetachedSlotHandle.CreateCombined`）して相互保護します。
+- **`CustomPhysics` の遅延生成**: グループに `PresetName` を設定しただけでは `CustomPhysics` は生成されず、
+  ユーザーが実際にスライダー／トグル／プリセットを変更した瞬間だけスナップショットが生成・保存されます。
+  大量オプトイン時の XML 肥大を防ぎます。
+- **1 本鎖アクセサリ**: `ChainCount == 1` のスロットもカタログへ登録されますが、既定 OFF
+  （`DefaultExclude = true` / `DiagnosticReason = "SingleChain"`）です。`Single-Chain Accessories (M)`
+  サブ折りたたみから明示的にグループへ登録した場合のみ動作します。1 本鎖では横拘束・`RingAntiTwist`・
+  `SurfaceFace`・`_IsLoopRootPoints` がすべて強制 OFF になります。
+- **2 層表示**: 既定 OFF の系統 B グループは折りたたみセクション
+  **`Other Accessory / Cloth Groups (N)`** と **`Single-Chain Accessories (M)`** に分けて格納されます。
+  折りたたんでいる間は各行を一切描画しないため、87 枠超のキャラでも UI フレームレートが落ちません。
 
 ---
 
@@ -91,17 +105,44 @@
 [Order 21000] StudioSoftBody.SBPlugin.LateUpdate()       … 外部プラグイン（動的競合監視対象）
 ```
 
+> `Execution Order` を `AfterDefault` にしたグループは、上記の既定順序の後に実行されます。
+
 ### 2.1 第1層：SPCR ボーン物理（`SPCR/*`）
 - **役割**: 大きな揺れ、重力、風、円周ループの張り、太もも・尻・床との粗い衝突、めくれ防止角度制限、およびポーズ急変時の自動整列（`Auto Settle`）を担当します。
 - **拘束網**: 縦構造（伸びちぎれ防止）・横構造（裾幅）・曲げ拘束・`Ring Anti-Twist`（`Shear OFF` 時のフラフープねじれ防止）・`Surface Collision`（チェーン間ポリゴン面による脚押し出し）を組み合わせています。
-- **マルチスレッドと安全性の両立**: KKS ビルドでは重い物理シミュレーション本体（`JobExecuteSimulation`）を Unity JobSystem のワーカースレッドで並列実行し、KK ビルドでは互換配列＋非 Job 直列パスで安全に実行します。ボーン `Transform` の読み書き 4 箇所は両環境ともメインスレッドで親→子配列順に実行することで、複数コントローラ（`Detach` 併用時等）の競合・ボーン爆発を完全に防いでいます。
+- **`Movable Limit Radius`**: グループ単位で `0.01〜0.50 m` を指定すると、各物理点が元アニメ姿勢
+  （`PointRW.Position_CurrentTransform`）からその半径以内に拘束されます。`OFF`（既定）では無効です。
+  旧実装のような `@MovableLimitTarget` ダミー GameObject は生成しません（ゼロ GO 方式）。
+- **マルチスレッドと安全性の両立**: KKS ビルドでは重い物理シミュレーション本体（`JobExecuteSimulation`）を Unity JobSystem のワーカースレッドで並列実行し、KK ビルドでは互換配列＋非 Job 直列パスで安全に実行します。ボーン `Transform` の読み書き 4 箇所は両環境ともメインスレッドで親→子配列順に実行することで、複数コントローラ（グループ併用時等）の競合・ボーン爆発を完全に防いでいます。
 
-### 2.2 コライダー供給（`ColliderBridge`）と手・前腕の二層分離
-- **`BodyMesh` モード（推奨・既定）**: バニラ `DynamicBoneCollider` を参照せず、キャラの実体メッシュ（`o_body_a` / `o_body_cf` 等）の頂点分布から太もも・ふくらはぎ・尻・骨盤・腰（およびオプションで上腰・前腕・手）のカプセル／テーパードカプセルを自動フィットします。体型改変（ABMX 等）や `KK_Colliders` / `KKS_Colliders` の有無に左右されにくいのが特徴です。
-- **`Original` モード**: キャラの `objBodyBone` 配下にある既存の `DynamicBoneCollider` をそのままプロキシ化して使用します。
-- **手・前腕コライダー（`Include Hand/Arm Colliders`）の自動分離**:
-  - `Enable Surface Deform` が **ON** のとき、手・前腕コライダーは **第1層 SPCR では自動的に無効化** され、**第2層（片面凹み）専用** として配信されます（第1層が腕でドレス全体をドーム状に膨らませる現象を防ぐため）。
-  - `Enable Surface Deform` が **OFF** のときは従来通り第1層 SPCR のボーン衝突として働きます。
+### 2.2 コライダー供給（`ColliderBridge` / `CharacterColliderPool`）とグループ別 `Enabled` 制御
+- **共有コライダープール（既定・唯一の経路）**: キャラ単位で最大 **23 部位**（`Head` / `Neck` / `Chest` /
+  `BustL/R` / `UpperWaist` / `Waist` / `Pelvis` / `ButtL/R` / `ShoulderL/R` / `UpperArmL/R` /
+  `ForearmL/R` / `HandL/R` / `ThighL/R` / `CalfL/R` / `Floor`）のコライダープロキシを
+  **固定インデックス順**で生成します（`CharacterColliderPool`）。
+  - 生成された全プロキシは例外なく **全インスタンスの `Controller._ColliderTbl` へ同一順序で登録**されます。
+    `SPCRJointDynamicsJob` は初期化時に固定長配列を捕捉するため、グループごとに配列長を変えることはできません。
+  - 形状はキャラの実体メッシュ（`o_body_a` / `o_body_cf` 等）の頂点分布から自動フィットします。
+    体型改変（ABMX 等）や `KK_Colliders` / `KKS_Colliders` の有無に左右されにくいのが特徴です。
+  - `Colliders` タブの **`Refit Body & Head Colliders`** で手動再フィットできます
+    （`Auto Track Parent Bone Edits` 有効時は体型変化を自動検知して再フィットします）。
+- **グループ別の有効・無効**: 各グループの `ColliderMask & ~colliders.DisabledParts` で判定し、
+  **共有プロキシの `enabled` は書き換えません**。判定結果は `Controller.UpdateColliderRuntimeParams()` 経由で
+  ジョブ側の `_ColliderGroupEnabled` チャネルへ配布されるため、複数グループが同じプロキシを共有していても
+  グループごとに独立した有効・無効を保てます。
+- **`BodyColliderPartMask`（部位ビット集合）**: 部位判定の唯一の真実です。名前文字列による判定は禁止。
+- **`OuterPusher`（手・前腕の片面押し込み）**: `BodyColliderPartMask.OuterPusherParts`
+  ＝ **`ForearmL` / `ForearmR` / `HandL` / `HandR` のみ**。`UpperArm` は明示的に除外されます。
+  - グループで `Hand-Arm Outer Push` が **ON** かつ `Surface Deform (L2)` が有効なとき、
+    手・前腕コライダーは **第1層 SPCR では無効化**され、**第2層（片面凹み）専用** として配信されます
+    （第1層が腕でドレス全体をドーム状に膨らませる現象を防ぐため）。
+  - `Surface Deform (L2)` が無効なときは従来通り第1層 SPCR のボーン衝突として働きます。
+- **既知の割り切り（重要）**: 旧 `OriginalColliders` 経路（キャラの `objBodyBone` 配下にある既存
+  `DynamicBoneCollider` をプロキシ化するモード）は **完全に廃止**しました。MOD 衣装やアクセサリが付ける
+  `DynamicBoneCollider` は第1層では使用されません。これらは第2層 `SkirtSurfaceDeformManager` が
+  シーンコライダーとして参照する経路のみ残ります。バニラ `DynamicBoneCollider` 自体は破棄しないため、
+  他プラグインへの影響はありません。
+- **床**: 半径 100 m の球を `Floor` 部位として 1 つだけ保持します（第2層の対象外）。
 
 ### 2.3 第2層：Surface Deform（`Deform/*`）
 `Enable Surface Deform (Layer 2)` を ON にすると、第1層で確定したボーン姿勢に対して頂点単位の補正を行います。
@@ -126,6 +167,16 @@
 
 キャラクターごとに **4 スロット（Slot 0..3）** を持ちます（Phase 1 では Slot 0 = 自キャラ左手、Slot 1 = 自キャラ右手。Slot 2/3 は Phase 2 他キャラ手・Studio アイテム用予約枠）。
 
+- **グループ単位の Grab 可否（`AllowGrab`）**: 掴めるのは `AllowGrab == true` のグループに属するインスタンスだけです。
+  既定グループ `skirt` は既定で `AllowGrab = false` のため、Grab を使うにはグループ設定で明示的に有効化します。
+- **`Target Group` セレクタ**: `Grab` タブの各スロットで `Auto` / 各 `AllowGrab` グループを選べます。
+  - `Auto`（既定）は掴んだ瞬間に**最寄りの `AllowGrab` グループを 1 つだけ**解決し、
+    `_grabResolvedGroupId[slot]` へランタイム volatile として保持します（設定 XML へは書き戻しません）。
+    これにより複数の `AllowGrab` グループが同時に掴まれてしまうことを防ぎます。
+  - 現在バインド中のインスタンス数はスロット見出しの下に表示されます。
+- **グループ内の同時 Grab**: 1 回の Grab で、対象グループに属する **全インスタンス** が同時に掴まれます
+  （別ボーン構造を持つ二重スカートも 1 グループにまとめれば同時に持ち上がります）。
+  解決したポイントはインスタンスごとに `SetGrabAutoLock()` で個別に保持されます。
 - **手ターゲット座標**: 親指先（`cf_j_thumb03_L/R`）と人差し指先（`cf_j_index03_L/R`）の中点を自動取得します（未検出時は `cf_j_hand_L/R`）。`Local Offset` は手の回転のみ（スケール非依存）で変換して加算されます。
 - **第1層ボーン Pin 拘束**:
   - 掴んだボーンとその親チェーンの `Hardness` を `Grab Release Hardness Scale` 倍へ弱め、`Limit Angle` を最大 `175°` へ緩和することで、硬いプリセットでも大きく持ち上げられます。
@@ -135,8 +186,16 @@
   - 対象ボーンに対応する溶接グループをバインド空間基準で決定論的に特定し、平滑化の各パス後にアンカー変位を再固定することで、指先がキュッと尖り周囲 2〜3 リングがテント状に吊り上がります。
   - つまみ点から半径 `Grab Exclude Push Radius` 以内はパス 1（手コライダー押し込み）を自動除外し、掴んでいる指と布の押し返し喧嘩を防ぎます。
 - **決定論的アンカー（`Pick`）と衣装変更時の安全抑止**:
-  - **`Pick` ボタン**を押すと、現在位置から最寄りの裾ポイントを `(ChainIndex, DepthRatio, TargetSlotKey)` として保存します。`ChainIndex >= 0` の解決では `TargetSlotKey` が一致するインスタンスを最優先するため、系統 B インスタンスを追加してもシーン再読込で別グループへ誤バインドしません。`Pick` 時のインスタンス選択は**系統 A（体側共用スカート）優先タイブレーク**です。
+  - **`Pick` ボタン**を押すと、現在位置から最寄りの裾ポイントを
+    `(TargetGroupId, ChainIndex, DepthRatio, PickChainIndex, PickDepthRatio, Anchors)` として保存します。
+    各インスタンスのアンカーはスロットキーで紐付くため、グループへインスタンスを追加しても
+    シーン再読込で別グループへ誤バインドしません。
+  - **グループ内トポロジ写像**: グループ内でチェーン数が異なるインスタンス（8 本リングと 12 本リング等）へは、
+    `SkirtGrabMath.MapChainAcrossTopology()` が初期角度に基づいて対応チェーンを写像します。
+    写像元は **現在の設定値 `ChainIndex`** を使うため、UI で基準値を変えても追従します。
   - **衣装変更時**: コーデ変更・単品パーツ変更・アクセ変更・リロードのいずれが起きても、コーデ保存値を壊さずにランタイム抑止フラグ（`RearmRequired`）を立てて自動誤掴みを防ぎます。新衣装で `Pick` を押すか、`Weight = 0` / `Enabled = OFF` を経由すると再アームされます（Studio シーンロード直後の自動再適用は 30 フレームのセトリング保護により誤抑止されません）。
+  - **一括リセット**: `ResetGrabLocks()` が全スロット・全インスタンスの Auto ロック、
+    `Controller.SetGrabPin()`、第 2 層デフォーマの Grab 入力を一括クリアします。
 
 ---
 
@@ -145,8 +204,15 @@
 ### 4.1 Timeline 連携（`[O]` ボタンオンデマンド方式）
 1. Timeline 導入環境でのみ、対応項目の右端に **`[O]` ボタン** が表示されます。
 2. キーフレーム化したい項目の **`[O]`** を押すと、ボタンが水色にハイライトされ、Timeline の左ペイン（`SPCRSkirt`）に**その 1 項目だけ**が追加候補として現れます。
+   再度クリックするとハイライトが解除されます。
 3. Timeline 側でトラックを追加・キーフレーム登録します。一度追加したトラックは、別の項目の `[O]` を押した後やシーン保存・再読込後も独立して動作します。
-4. 補間コールバックは型別（`bool` / `int` / `float` / `Vector3`）のゼロ GC 専用セッターで直接反映されます（`phys.*` 系は `Shared` スロットのみへ適用され、個別物理スロット（`Detach` / `Custom`）は上書きされません）。
+4. 補間コールバックは型別（`bool` / `int` / `float` / `Vector3`）のゼロ GC 専用セッターで直接反映されます。
+   - **`phys.*` はグループ単位**で適用されます。`[O]` を押した時点で選択中だったスロットのグループ ID が
+     キーに埋め込まれ（グループ未選択時は既定グループ `skirt`）、そのグループに属するインスタンスだけが更新されます。
+     複数グループへ別々の `Wind Force` を送っても互いに上書きしません。
+   - 値の読み出しは、該当グループの稼働インスタンスがあれば**ランタイム実値を優先**します
+     （`CustomPhysics` は生成されません）。
+   - `grab.*` は従来どおりスロット番号（`SlotIndex`）で識別されます。
 
 ### 4.2 VNGE Clip（VNAnime2 / Clip2）連携（GCT 経由）
 VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本体を無改造のまま Clip2 でキーフレーム補間できます。

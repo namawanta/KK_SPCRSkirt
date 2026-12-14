@@ -2,441 +2,102 @@ using System;
 using System.Collections.Generic;
 using System.Text;
 using SPCRSkirt.Config;
+using SPCRSkirt.Core;
 using SPCRSkirt.Deform;
 using SPCR;
 using UnityEngine;
 
 namespace SPCRSkirt.Collider
 {
-    public enum ColliderRegion
-    {
-        Floor,
-        Thigh,
-        Butt,
-        Waist,
-        Other
-    }
-
+    /// <summary>
+    /// インスタンス単位のコライダー参照（<see cref="CharacterColliderPool"/> を介して共有）。
+    ///
+    /// 旧実装の「キャラ本体向け DynamicBoneCollider ブリッジ経路」と
+    /// 名前文字列による部位判定は完全廃止し、共有プールと
+    /// <see cref="BodyColliderPartMask"/> の明示判定のみに統一する。
+    /// </summary>
     public class ColliderBridge
     {
-        private class BridgedEntry
-        {
-            public DynamicBoneCollider Source;
-            public BodyMeshColliderFitter.FittedColliderSpec FittedSpec;
-            public SPCRJointDynamicsCollider Proxy;
-            public bool IsOuterPusher;
-            public ColliderRegion Region;
-        }
-
-        private GameObject _containerGo;
-        private readonly List<BridgedEntry> _entries = new List<BridgedEntry>();
-
+        private CharacterColliderPool _pool;
         private SurfaceColliderInfo[] _surfaceColliders = new SurfaceColliderInfo[0];
         private bool[] _surfaceColliderIsLimb = new bool[0];
+        private int _surfaceColliderCount;
 
-        public int BridgedCount => _entries.Count;
-        public string LastFitSummary { get; private set; } = string.Empty;
-        public bool UsingBodyMeshMode { get; private set; }
+        /// <summary>このインスタンスが参照する共有プール。</summary>
+        public CharacterColliderPool Pool => _pool;
 
+        public int BridgedCount => _pool != null ? _pool.EntryCount : 0;
+        public string LastFitSummary => _pool != null ? _pool.LastFitSummary : string.Empty;
+
+        /// <summary>第 2 層（メッシュ変形）用コライダー配列（自グループ有効部位のみ）。</summary>
         public SurfaceColliderInfo[] SurfaceColliders => _surfaceColliders;
+
+        /// <summary>各 SurfaceCollider が肢体（OuterPusher or 脚部）か。</summary>
         public bool[] SurfaceColliderIsLimb => _surfaceColliderIsLimb;
-        public int SurfaceColliderCount { get; private set; }
 
-        public SPCRJointDynamicsCollider[] Initialize(ChaControl chaControl, List<DynamicBoneCollider> sourceColliders, SPCRSkirtConfig config, bool forceOriginalColliders = false)
+        /// <summary>現在有効な第 2 層コライダーの数。</summary>
+        public int SurfaceColliderCount => _surfaceColliderCount;
+
+        /// <summary>
+        /// 共有プールへの参照を設定する。プロキシ配列はプール側（全インスタンス共通）。
+        /// </summary>
+        public void AttachPool(CharacterColliderPool pool)
         {
-            Dispose();
-
-            _containerGo = new GameObject("SPCR_ColliderProxies");
-            _containerGo.hideFlags = HideFlags.DontSave;
-            _containerGo.transform.position = Vector3.zero;
-            _containerGo.transform.rotation = Quaternion.identity;
-            _containerGo.transform.localScale = Vector3.one;
-
-            var proxies = new List<SPCRJointDynamicsCollider>();
-            UsingBodyMeshMode = false;
-            LastFitSummary = string.Empty;
-
-            if (forceOriginalColliders)
-            {
-                LastFitSummary = "Original DynamicBoneColliders (upper-body/head attached group)";
-            }
-            else if (config != null && config.ColliderSource == ColliderSourceMode.BodyMesh && chaControl != null)
-            {
-                var specs = BodyMeshColliderFitter.FitFromBodyMesh(chaControl, config, out string summary);
-                LastFitSummary = summary;
-                if (specs != null && specs.Count > 0)
-                {
-                    UsingBodyMeshMode = true;
-                    for (int i = 0; i < specs.Count; i++)
-                    {
-                        var spec = specs[i];
-                        if (spec == null || spec.HostBone == null) continue;
-
-                        var proxyGo = new GameObject(spec.Name);
-                        proxyGo.transform.SetParent(_containerGo.transform, false);
-                        proxyGo.transform.localScale = Vector3.one;
-
-                        var spcrCol = proxyGo.AddComponent<SPCRJointDynamicsCollider>();
-                        ComputeFittedGeometry(spec, config, out Vector3 center, out Quaternion rot, out float worldRadius, out float tailScale, out float worldHeight);
-                        proxyGo.transform.SetPositionAndRotation(center, rot);
-                        spcrCol._Radius = worldRadius;
-                        spcrCol._RadiusTailScale = tailScale;
-                        spcrCol._Height = worldHeight;
-                        spcrCol._Friction = config.ColliderFriction;
-                        spcrCol._IsInverseCollider = false;
-                        spcrCol._SurfaceColliderForce = config.SurfaceColliderForce;
-                        spcrCol._MonitorPoseSnap = spec.MonitorPoseSnap;
-
-                        _entries.Add(new BridgedEntry
-                        {
-                            FittedSpec = spec,
-                            Proxy = spcrCol,
-                            IsOuterPusher = ContainsAny(spec.Name, "hand", "forearm", "arm"),
-                            Region = spec.Region
-                        });
-                        proxies.Add(spcrCol);
-                    }
-                    EnsureSurfaceCapacity();
-                    return proxies.ToArray();
-                }
-
-                SpcrSkirtPlugin.Log?.LogWarning($"{summary} Falling back to OriginalColliders.");
-            }
-            else
-            {
-                LastFitSummary = "Original DynamicBoneColliders";
-            }
-
-            if (sourceColliders == null)
-            {
-                EnsureSurfaceCapacity();
-                return proxies.ToArray();
-            }
-
-            for (int i = 0; i < sourceColliders.Count; i++)
-            {
-                var dbc = sourceColliders[i];
-                if (dbc == null) continue;
-                if (ShouldExclude(dbc, config)) continue;
-
-                var proxyGo = new GameObject("Proxy_" + dbc.gameObject.name);
-                proxyGo.transform.SetParent(_containerGo.transform, false);
-                proxyGo.transform.localScale = Vector3.one;
-
-                var spcrCol = proxyGo.AddComponent<SPCRJointDynamicsCollider>();
-                ComputeWorldGeometry(dbc, config, out Vector3 center, out Quaternion rot, out float worldRadius, out float worldHeight);
-                proxyGo.transform.SetPositionAndRotation(center, rot);
-                spcrCol._Radius = worldRadius;
-                spcrCol._RadiusTailScale = 1.0f;
-                spcrCol._Height = worldHeight;
-                spcrCol._Friction = config.ColliderFriction;
-                spcrCol._IsInverseCollider = dbc.m_Bound == DynamicBoneCollider.Bound.Inside;
-                spcrCol._SurfaceColliderForce = config.SurfaceColliderForce;
-                spcrCol._MonitorPoseSnap = IsThighOrHipCollider(dbc);
-
-                _entries.Add(new BridgedEntry
-                {
-                    Source = dbc,
-                    Proxy = spcrCol,
-                    IsOuterPusher = ContainsAny(dbc.gameObject.name, "hand", "forearm", "arm"),
-                    Region = ClassifyRegion(dbc)
-                });
-                proxies.Add(spcrCol);
-            }
-
+            _pool = pool;
             EnsureSurfaceCapacity();
-            return proxies.ToArray();
         }
 
-        public bool IsBridgedSource(DynamicBoneCollider dbc)
+        /// <summary>
+        /// このインスタンスのグループ設定に合わせてコライダーを同期する。
+        /// C# 側のジオメトリ計算はプールが 1 回だけ行う（重複計算の排除）。
+        /// </summary>
+        public void SyncEveryFrame(
+            SPCRJointDynamicsController controller,
+            SPCRSkirtConfig config,
+            BodyColliderPartMask groupMask,
+            bool groupEnableSurfaceDeform,
+            bool useHandArmOuterPusher)
         {
-            if (dbc == null) return false;
-            for (int i = 0; i < _entries.Count; i++)
-            {
-                if (_entries[i].Source == dbc) return true;
-            }
-            return false;
-        }
-
-        public void SyncEveryFrame(SPCRJointDynamicsController ctrl, SPCRSkirtConfig config)
-        {
-            if (ctrl == null || config == null) return;
-
+            if (_pool == null || controller == null || config == null) return;
             EnsureSurfaceCapacity();
-            float collisionScale = ctrl.CurrentCollisionScale;
-            int surfaceCount = 0;
 
-            for (int i = 0; i < _entries.Count; i++)
+            float collisionScale = controller.CurrentCollisionScale;
+            _pool.SyncToInstance(
+                controller, config, groupMask,
+                groupEnableSurfaceDeform, useHandArmOuterPusher,
+                collisionScale, out int surfaceCount);
+
+            // 自グループ有効部位（第 2 層）だけをローカル配列へ複製する。
+            var poolSurface = _pool.SurfaceColliders;
+            var poolLimb = _pool.SurfaceColliderIsLimb;
+            int copy = surfaceCount;
+            if (copy > poolSurface.Length) copy = poolSurface.Length;
+            if (copy > _surfaceColliders.Length) copy = _surfaceColliders.Length;
+
+            for (int i = 0; i < copy; i++)
             {
-                var entry = _entries[i];
-                var proxy = entry.Proxy;
-                if (proxy == null) continue;
-
-                Vector3 center;
-                Quaternion rot;
-                float worldRadius;
-                float tailScale;
-                float worldHeight;
-                bool isInverse = false;
-                bool isFloor;
-                bool colliderEnabled;
-                bool layer1Enabled;
-
-                if (entry.FittedSpec != null)
-                {
-                    var spec = entry.FittedSpec;
-                    if (spec.HostBone == null)
-                    {
-                        proxy.enabled = false;
-                        ctrl.UpdateColliderRuntimeParams(i, 0.001f, 0f, config.ColliderFriction, false, config.SurfaceColliderForce, false, 1.0f);
-                        continue;
-                    }
-
-                    ComputeFittedGeometry(spec, config, out center, out rot, out worldRadius, out tailScale, out worldHeight);
-                    proxy.transform.SetPositionAndRotation(center, rot);
-                    proxy._Radius = worldRadius;
-                    proxy._RadiusTailScale = tailScale;
-                    proxy._Height = worldHeight;
-                    proxy._Friction = config.ColliderFriction;
-                    proxy._IsInverseCollider = false;
-                    proxy._SurfaceColliderForce = config.SurfaceColliderForce;
-                    colliderEnabled = spec.HostBone.gameObject.activeInHierarchy;
-                    layer1Enabled = colliderEnabled && !(config.EnableSurfaceDeform && entry.IsOuterPusher);
-                    proxy.enabled = layer1Enabled;
-
-                    ctrl.UpdateColliderRuntimeParams(
-                        i,
-                        worldRadius,
-                        worldHeight,
-                        config.ColliderFriction,
-                        false,
-                        config.SurfaceColliderForce,
-                        layer1Enabled,
-                        tailScale);
-
-                    isFloor = spec.Region == ColliderRegion.Floor || worldRadius >= 20f;
-                }
-                else
-                {
-                    var dbc = entry.Source;
-                    if (dbc == null)
-                    {
-                        proxy.enabled = false;
-                        ctrl.UpdateColliderRuntimeParams(i, 0.001f, 0f, config.ColliderFriction, false, config.SurfaceColliderForce, false, 1.0f);
-                        continue;
-                    }
-
-                    ComputeWorldGeometry(dbc, config, out center, out rot, out worldRadius, out worldHeight);
-                    tailScale = 1.0f;
-                    proxy.transform.SetPositionAndRotation(center, rot);
-                    proxy._Radius = worldRadius;
-                    proxy._RadiusTailScale = 1.0f;
-                    proxy._Height = worldHeight;
-                    proxy._Friction = config.ColliderFriction;
-                    isInverse = dbc.m_Bound == DynamicBoneCollider.Bound.Inside;
-                    proxy._IsInverseCollider = isInverse;
-                    proxy._SurfaceColliderForce = config.SurfaceColliderForce;
-                    colliderEnabled = dbc.isActiveAndEnabled;
-                    layer1Enabled = colliderEnabled && !(config.EnableSurfaceDeform && entry.IsOuterPusher);
-                    proxy.enabled = layer1Enabled;
-
-                    ctrl.UpdateColliderRuntimeParams(
-                        i,
-                        worldRadius,
-                        worldHeight,
-                        config.ColliderFriction,
-                        isInverse,
-                        config.SurfaceColliderForce,
-                        layer1Enabled,
-                        1.0f);
-
-                    isFloor = IsFloorCollider(dbc) || worldRadius >= 20f;
-                }
-
-                if (!colliderEnabled || isInverse || isFloor) continue;
-
-                WriteSurfaceCollider(entry, center, rot, worldRadius, tailScale, worldHeight, collisionScale, ref surfaceCount);
+                _surfaceColliders[i] = poolSurface[i];
+                _surfaceColliderIsLimb[i] = poolLimb != null && i < poolLimb.Length && poolLimb[i];
             }
-
-            SurfaceColliderCount = surfaceCount;
+            _surfaceColliderCount = copy;
         }
 
         private void EnsureSurfaceCapacity()
         {
-            if (_surfaceColliders.Length != _entries.Count)
+            int needed = _pool != null ? _pool.EntryCount : 0;
+            if (_surfaceColliders.Length != needed)
             {
-                _surfaceColliders = new SurfaceColliderInfo[_entries.Count];
-                _surfaceColliderIsLimb = new bool[_entries.Count];
+                _surfaceColliders = new SurfaceColliderInfo[needed];
+                _surfaceColliderIsLimb = new bool[needed];
             }
         }
 
-        private void WriteSurfaceCollider(
-            BridgedEntry entry,
-            Vector3 center,
-            Quaternion rotation,
-            float worldRadius,
-            float tailScale,
-            float worldHeight,
-            float collisionScale,
-            ref int writeIndex)
-        {
-            if (writeIndex >= _surfaceColliders.Length) return;
-
-            Vector3 up = rotation * Vector3.up;
-            Vector3 halfAxis = up * (worldHeight * 0.5f);
-            Vector3 head = center - halfAxis;
-            Vector3 tail = center + halfAxis;
-
-            float effHead = Mathf.Max(0.0001f, worldRadius * collisionScale);
-            float effTail = Mathf.Max(0.0001f, effHead * tailScale);
-
-            Vector3 headExtent = new Vector3(effHead, effHead, effHead);
-            Vector3 tailExtent = new Vector3(effTail, effTail, effTail);
-
-            var info = new SurfaceColliderInfo
-            {
-                Head = head,
-                Tail = tail,
-                AxisDir = tail - head,
-                RadiusHead = effHead,
-                RadiusTail = effTail,
-                AabbMin = Vector3.Min(head - headExtent, tail - tailExtent),
-                AabbMax = Vector3.Max(head + headExtent, tail + tailExtent),
-                IsOuterPusher = entry.IsOuterPusher
-            };
-            info.LengthSq = info.AxisDir.sqrMagnitude;
-
-            _surfaceColliders[writeIndex] = info;
-            _surfaceColliderIsLimb[writeIndex] =
-                entry.IsOuterPusher || entry.Region == ColliderRegion.Thigh;
-            writeIndex++;
-        }
-
-        public bool RefitBodyMeshInPlace(ChaControl chaControl, SPCRSkirtConfig config)
-        {
-            if (!UsingBodyMeshMode || chaControl == null || config == null || _entries.Count == 0)
-                return false;
-
-            var specs = BodyMeshColliderFitter.FitFromBodyMesh(chaControl, config, out string summary);
-            if (specs == null || specs.Count == 0) return false;
-
-            LastFitSummary = summary;
-            int updated = 0;
-            for (int i = 0; i < _entries.Count; i++)
-            {
-                var entry = _entries[i];
-                if (entry.FittedSpec == null) continue;
-                for (int s = 0; s < specs.Count; s++)
-                {
-                    var spec = specs[s];
-                    if (spec != null && string.Equals(spec.Name, entry.FittedSpec.Name, StringComparison.Ordinal))
-                    {
-                        entry.FittedSpec = spec;
-                        updated++;
-                        break;
-                    }
-                }
-            }
-
-            return updated > 0;
-        }
-
-        public static void ComputeFittedGeometry(
-            BodyMeshColliderFitter.FittedColliderSpec spec,
-            SPCRSkirtConfig config,
-            out Vector3 center,
-            out Quaternion rotation,
-            out float worldRadius,
-            out float tailScale,
-            out float worldHeight)
-        {
-            Transform host = spec.HostBone;
-            if (spec.Region == ColliderRegion.Floor)
-            {
-                center = host.position + host.rotation * spec.LocalCenter;
-                rotation = host.rotation * spec.LocalRotation;
-                worldRadius = 100f;
-                tailScale = 1f;
-                worldHeight = 0f;
-                return;
-            }
-
-            float scaleRatio = BodyMeshColliderFitter.MeanAbsScale(host.lossyScale) / Mathf.Max(0.001f, spec.FitHostScale);
-            center = host.position + host.rotation * (spec.LocalCenter * scaleRatio);
-            rotation = host.rotation * spec.LocalRotation;
-            float globalLenScale = config != null ? config.ColliderLengthScale : 1f;
-            float regLenScale = GetRegionLengthScale(spec.Region, config);
-            worldHeight = spec.BaseHeight * scaleRatio * Mathf.Max(0f, globalLenScale * regLenScale);
-
-            GetRegionScaleOffset(spec.Region, config, out float regScale, out float regOffset);
-            float globalScale = config != null ? config.ColliderRadiusScale : 1f;
-            float globalOffset = config != null ? config.ColliderRadiusOffset : 0f;
-
-            float effHeadR = Mathf.Max(0.0001f, spec.BaseRadius * scaleRatio * globalScale * regScale + globalOffset + regOffset);
-            float effTailR = Mathf.Max(0.0001f, spec.BaseTailRadius * scaleRatio * globalScale * regScale + globalOffset + regOffset);
-
-            worldRadius = effHeadR;
-            tailScale = (worldHeight > 1e-5f) ? Mathf.Clamp(effTailR / effHeadR, 0.2f, 3.0f) : 1.0f;
-        }
-
-        private static void GetRegionScaleOffset(ColliderRegion region, SPCRSkirtConfig config, out float regScale, out float regOffset)
-        {
-            regScale = 1.0f;
-            regOffset = 0.0f;
-            if (config == null) return;
-
-            switch (region)
-            {
-                case ColliderRegion.Thigh:
-                    regScale = config.ThighColliderRadiusScale;
-                    regOffset = config.ThighColliderRadiusOffset;
-                    break;
-                case ColliderRegion.Butt:
-                    regScale = config.ButtColliderRadiusScale;
-                    regOffset = config.ButtColliderRadiusOffset;
-                    break;
-                case ColliderRegion.Waist:
-                    regScale = config.WaistColliderRadiusScale;
-                    regOffset = config.WaistColliderRadiusOffset;
-                    break;
-            }
-        }
-
-        public void AppendDiagnostics(StringBuilder sb, SPCRSkirtConfig config)
-        {
-            if (sb == null) return;
-            sb.AppendLine($"    ColliderBridge: Mode={(UsingBodyMeshMode ? "BodyMesh" : "OriginalColliders")} Count={_entries.Count} Summary=\"{LastFitSummary}\"");
-            for (int i = 0; i < _entries.Count; i++)
-            {
-                var entry = _entries[i];
-                if (entry.FittedSpec != null)
-                {
-                    var spec = entry.FittedSpec;
-                    if (spec.HostBone == null) continue;
-                    ComputeFittedGeometry(spec, config, out _, out _, out float wr, out float ts, out float wh);
-                    sb.AppendLine($"      * '{spec.Name}' [{spec.Region}] host={spec.HostBone.name} verts={spec.SampledVertexCount} baseR={spec.BaseRadius:F4} baseTailR={spec.BaseTailRadius:F4} -> worldR={wr:F4} tailScale={ts:F3} worldH={wh:F4}");
-                }
-                else if (entry.Source != null)
-                {
-                    var dbc = entry.Source;
-                    ComputeWorldGeometry(dbc, config, out _, out _, out float wr, out float wh);
-                    sb.AppendLine($"      * '{dbc.gameObject.name}' [{ClassifyRegion(dbc)}] enabled={dbc.isActiveAndEnabled} -> worldR={wr:F4} worldH={wh:F4}");
-                }
-            }
-        }
-
-        private static float GetRegionLengthScale(ColliderRegion region, SPCRSkirtConfig config)
-        {
-            if (config == null) return 1.0f;
-            switch (region)
-            {
-                case ColliderRegion.Thigh: return config.ThighColliderLengthScale;
-                case ColliderRegion.Waist: return config.WaistColliderLengthScale;
-                default: return 1.0f;
-            }
-        }
-
-        public static void ComputeWorldGeometry(
+        /// <summary>
+        /// 外部（他キャラ・Studio）の DynamicBoneCollider を第 2 層用に読むための
+        /// 最小ワールド変換ヘルパ。キャラ本体向けのブリッジ経路は廃止し、
+        /// この_world 変換のみ独立残置する。
+        /// </summary>
+        public static void ComputeExternalDynamicBoneColliderWorldGeometry(
             DynamicBoneCollider dbc,
             SPCRSkirtConfig config,
             out Vector3 center,
@@ -446,8 +107,9 @@ namespace SPCRSkirt.Collider
         {
             Transform tr = dbc.transform;
             float scaleZ = Mathf.Abs(tr.lossyScale.z);
-            ColliderRegion region = ClassifyRegion(dbc);
-            if (region == ColliderRegion.Floor)
+            BodyColliderPartMask part = ClassifyPart(dbc);
+            BodyMeshColliderFitter.ColliderCategory category = BodyMeshColliderFitter.GetCategory(part);
+            if (category == BodyMeshColliderFitter.ColliderCategory.Floor)
             {
                 worldRadius = Mathf.Max(0.0001f, dbc.m_Radius * scaleZ);
             }
@@ -455,22 +117,25 @@ namespace SPCRSkirt.Collider
             {
                 float regScale = 1.0f;
                 float regOffset = 0.0f;
-                switch (region)
+                var cols = config != null ? config.Colliders : null;
+                if (cols != null)
                 {
-                    case ColliderRegion.Thigh:
-                        regScale = config.ThighColliderRadiusScale;
-                        regOffset = config.ThighColliderRadiusOffset;
-                        break;
-                    case ColliderRegion.Butt:
-                        regScale = config.ButtColliderRadiusScale;
-                        regOffset = config.ButtColliderRadiusOffset;
-                        break;
-                    case ColliderRegion.Waist:
-                        regScale = config.WaistColliderRadiusScale;
-                        regOffset = config.WaistColliderRadiusOffset;
-                        break;
+                    switch (category)
+                    {
+                        case BodyMeshColliderFitter.ColliderCategory.Thigh:
+                            if (cols.Thigh != null) { regScale = cols.Thigh.RadiusScale; regOffset = cols.Thigh.RadiusOffset; }
+                            break;
+                        case BodyMeshColliderFitter.ColliderCategory.Butt:
+                            if (cols.Butt != null) { regScale = cols.Butt.RadiusScale; regOffset = cols.Butt.RadiusOffset; }
+                            break;
+                        case BodyMeshColliderFitter.ColliderCategory.Waist:
+                            if (cols.Waist != null) { regScale = cols.Waist.RadiusScale; regOffset = cols.Waist.RadiusOffset; }
+                            break;
+                    }
                 }
-                worldRadius = Mathf.Max(0.0001f, dbc.m_Radius * scaleZ * config.ColliderRadiusScale * regScale + config.ColliderRadiusOffset + regOffset);
+                float globalScale = cols != null ? cols.GlobalRadiusScale : 1f;
+                float globalOffset = cols != null ? cols.GlobalRadiusOffset : 0f;
+                worldRadius = Mathf.Max(0.0001f, dbc.m_Radius * scaleZ * globalScale * regScale + globalOffset + regOffset);
             }
 
             // Exact KKS DynamicBoneCollider.Collide formula: half-length = (m_Height - m_Radius) * 0.5f
@@ -505,9 +170,9 @@ namespace SPCRSkirt.Collider
             Vector3 p1 = tr.TransformPoint(dbc.m_Center + axis * halfLocal);
             Vector3 dir = p1 - p0;
             worldHeight = dir.magnitude;
-            if (region != ColliderRegion.Floor && worldHeight > 0f && config != null)
+            if (category != BodyMeshColliderFitter.ColliderCategory.Floor && worldHeight > 0f && config != null && config.Colliders != null)
             {
-                worldHeight *= Mathf.Max(0f, config.ColliderLengthScale * GetRegionLengthScale(region, config));
+                worldHeight *= Mathf.Max(0f, config.Colliders.GlobalLengthScale * GetRegionLengthScale(category, config));
             }
             center = (p0 + p1) * 0.5f;
             if (worldHeight > 1e-5f)
@@ -522,83 +187,56 @@ namespace SPCRSkirt.Collider
             }
         }
 
-        public static ColliderRegion ClassifyRegion(DynamicBoneCollider dbc)
+        private static float GetRegionLengthScale(BodyMeshColliderFitter.ColliderCategory category, SPCRSkirtConfig config)
         {
-            if (dbc == null) return ColliderRegion.Other;
-            return ClassifyRegion(dbc.gameObject.name, dbc.m_Radius);
+            if (config == null || config.Colliders == null) return 1.0f;
+            switch (category)
+            {
+                case BodyMeshColliderFitter.ColliderCategory.Thigh: return config.Colliders.Thigh != null ? config.Colliders.Thigh.LengthScale : 1.0f;
+                case BodyMeshColliderFitter.ColliderCategory.Waist: return config.Colliders.Waist != null ? config.Colliders.Waist.LengthScale : 1.0f;
+                default: return 1.0f;
+            }
         }
 
-        public static ColliderRegion ClassifyRegion(string goName, float rawRadius)
+        /// <summary>
+        /// 外部（他キャラ・Studio）の <see cref="DynamicBoneCollider"/> を部位ビットへ写像する。
+        /// 外部コライダーはpool のフィット結果を持たないため、ここだけは名前から写像する。
+        /// ただし写像先は必ず <see cref="BodyColliderPartMask"/> とし、
+        /// OuterPusher 判定はビット集合で行う（"arm" を含むだけの広域一致は禁止）。
+        /// </summary>
+        public static BodyColliderPartMask ClassifyPart(DynamicBoneCollider dbc)
         {
-            if (rawRadius >= 50f) return ColliderRegion.Floor;
-            if (string.IsNullOrEmpty(goName)) return ColliderRegion.Other;
+            if (dbc == null) return BodyColliderPartMask.None;
+            return ClassifyPart(dbc.gameObject.name, dbc.m_Radius);
+        }
+
+        public static BodyColliderPartMask ClassifyPart(string goName, float rawRadius)
+        {
+            if (rawRadius >= 50f) return BodyColliderPartMask.Floor;
+            if (string.IsNullOrEmpty(goName)) return BodyColliderPartMask.None;
             if (goName.IndexOf("cf_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("cm_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 goName.IndexOf("Floor", StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                return ColliderRegion.Floor;
+                return BodyColliderPartMask.Floor;
             }
-            if (ContainsAny(goName, "thigh", "leg", "knee", "calf")) return ColliderRegion.Thigh;
-            if (ContainsAny(goName, "siri", "hip", "butt")) return ColliderRegion.Butt;
-            if (ContainsAny(goName, "waist", "berry", "spine", "dan", "pelvis")) return ColliderRegion.Waist;
-            return ColliderRegion.Other;
+
+            // 長い名称から先に判定する（"forearm" は "arm" より優先、UpperArm は OuterPusher ではない）。
+            if (ContainsAny(goName, "forearm")) return BodyColliderPartMask.ForearmL | BodyColliderPartMask.ForearmR;
+            if (ContainsAny(goName, "hand")) return BodyColliderPartMask.HandL | BodyColliderPartMask.HandR;
+            if (ContainsAny(goName, "upperarm", "arm00", "arm01")) return BodyColliderPartMask.UpperArmL | BodyColliderPartMask.UpperArmR;
+            if (ContainsAny(goName, "shoulder")) return BodyColliderPartMask.ShoulderL | BodyColliderPartMask.ShoulderR;
+            if (ContainsAny(goName, "bust")) return BodyColliderPartMask.BustL | BodyColliderPartMask.BustR;
+            if (ContainsAny(goName, "thigh", "leg", "knee", "calf")) return BodyColliderPartMask.ThighL | BodyColliderPartMask.ThighR;
+            if (ContainsAny(goName, "siri", "hip", "butt")) return BodyColliderPartMask.ButtL | BodyColliderPartMask.ButtR;
+            if (ContainsAny(goName, "waist", "berry", "spine", "dan", "pelvis")) return BodyColliderPartMask.Waist | BodyColliderPartMask.Pelvis | BodyColliderPartMask.UpperWaist;
+            return BodyColliderPartMask.None;
         }
 
         public static bool IsFloorCollider(DynamicBoneCollider dbc)
         {
             if (dbc == null) return false;
-            string goName = dbc.gameObject.name;
-            return dbc.m_Radius >= 50f ||
-                   goName.IndexOf("cf_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   goName.IndexOf("Floor", StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        public static bool IsThighOrHipCollider(DynamicBoneCollider dbc)
-        {
-            if (dbc == null || IsFloorCollider(dbc)) return false;
-            return ContainsAny(dbc.gameObject.name, "thigh", "hip", "leg", "knee", "calf");
-        }
-
-        private static bool ShouldExclude(DynamicBoneCollider dbc, SPCRSkirtConfig config)
-        {
-            string goName = dbc.gameObject.name;
-            bool isFloor = IsFloorCollider(dbc);
-            if (!config.IncludeFloorCollider && isFloor)
-            {
-                return true;
-            }
-
-            if (config.ExcludedColliderNames != null)
-            {
-                for (int i = 0; i < config.ExcludedColliderNames.Count; i++)
-                {
-                    string ex = config.ExcludedColliderNames[i];
-                    if (!string.IsNullOrEmpty(ex) && goName.IndexOf(ex, StringComparison.OrdinalIgnoreCase) >= 0)
-                    {
-                        return true;
-                    }
-                }
-            }
-
-            if (config.LowerBodyCollidersOnly)
-            {
-                if (isFloor) return false;
-
-                if (ContainsAny(goName, "thigh", "siri", "hip", "waist01", "leg", "calf", "knee", "dan"))
-                {
-                    return false;
-                }
-                if (config.IncludeWaistUpperColliders && ContainsAny(goName, "berry", "waist02", "waist_l", "waist_r"))
-                {
-                    return false;
-                }
-                if (config.IncludeHandArmColliders && ContainsAny(goName, "hand", "forearm", "arm"))
-                {
-                    return false;
-                }
-                return true;
-            }
-
-            return false;
+            return (ClassifyPart(dbc) & BodyColliderPartMask.Floor) != 0;
         }
 
         private static bool ContainsAny(string text, params string[] keywords)
@@ -610,17 +248,24 @@ namespace SPCRSkirt.Collider
             return false;
         }
 
+        public void AppendDiagnostics(StringBuilder sb, SPCRSkirtConfig config)
+        {
+            if (sb == null) return;
+            if (_pool != null)
+            {
+                _pool.AppendDiagnostics(sb, config);
+                return;
+            }
+            sb.AppendLine($"    ColliderBridge: Pool=<none> Count=0");
+        }
+
         public void Dispose()
         {
-            _entries.Clear();
-            SurfaceColliderCount = 0;
+            // プールは SpcrSkirtCharaController が所有するため、ここでは破棄しない。
+            _pool = null;
+            _surfaceColliderCount = 0;
             _surfaceColliders = new SurfaceColliderInfo[0];
             _surfaceColliderIsLimb = new bool[0];
-            if (_containerGo != null)
-            {
-                UnityEngine.Object.DestroyImmediate(_containerGo);
-                _containerGo = null;
-            }
         }
     }
 }

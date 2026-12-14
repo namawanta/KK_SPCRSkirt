@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using SPCRSkirt.Collider;
 using SPCRSkirt.Config;
+using SPCRSkirt.Core;
 using SPCR;
 using UnityEngine;
 
@@ -528,7 +529,7 @@ namespace SPCRSkirt.Deform
             Quaternion rotation;
             float worldRadius;
             float worldHeight;
-            ColliderBridge.ComputeWorldGeometry(
+            ColliderBridge.ComputeExternalDynamicBoneColliderWorldGeometry(
                 dbc, StudioColliderConfig, out center, out rotation, out worldRadius, out worldHeight);
             if (worldRadius >= 20f) return false;
 
@@ -539,6 +540,12 @@ namespace SPCRSkirt.Deform
             float radius = Mathf.Max(0.0001f, worldRadius);
 
             Vector3 extent = new Vector3(radius, radius, radius);
+
+            // R3 / B4 反映: OuterPusher 判定は名前文字列ではなく
+            // BodyColliderPartMask.OuterPusherParts（ForearmL/R・HandL/R のみ）で行う。
+            BodyColliderPartMask part = ColliderBridge.ClassifyPart(dbc);
+            bool isOuterPusher = (part & BodyColliderPartMask.OuterPusherParts) != 0;
+
             info = new SurfaceColliderInfo
             {
                 Head = head,
@@ -549,19 +556,15 @@ namespace SPCRSkirt.Deform
                 RadiusTail = radius,
                 AabbMin = Vector3.Min(head - extent, tail - extent),
                 AabbMax = Vector3.Max(head + extent, tail + extent),
-                IsOuterPusher = ContainsName(dbc.gameObject.name, "hand", "forearm", "arm")
+                IsOuterPusher = isOuterPusher
             };
             return true;
         }
 
         private bool IsBridgedByAnyRegistration(DynamicBoneCollider dbc)
         {
-            var list = _registrations;
-            for (int i = 0; i < list.Count; i++)
-            {
-                var bridge = list[i].Bridge;
-                if (bridge != null && bridge.IsBridgedSource(dbc)) return true;
-            }
+            // キャラ本体向けのブリッジ経路は完全廃止されたため、
+            // SPCR キャラ配下のコライダーは IsRegisteredCharacter 側で除外する。
             return false;
         }
 
@@ -576,11 +579,15 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>
+        /// 他キャラの肢体コライダーか。名前文字列の広域一致（"arm" 含むだけ）は行わず、
+        /// <see cref="BodyColliderPartMask"/> へ写像して判定する（R3 / B4 反映）。
+        /// </summary>
         private static bool ContainsLimbName(string name)
         {
-            return ContainsName(name, "hand", "forearm", "arm") ||
-                   ContainsName(name, "leg", "thigh", "calf") ||
-                   ContainsName(name, "knee", "knee", "knee");
+            BodyColliderPartMask part = ColliderBridge.ClassifyPart(name, 0f);
+            return (part & BodyColliderPartMask.LowerBodyPreset) != 0 ||
+                   (part & BodyColliderPartMask.ArmsHandsPreset) != 0;
         }
 
         private static bool IsCharacterVisible(ChaControl character)
