@@ -160,7 +160,7 @@
 
 ## 6. `Grab` ウィンドウ（スカートつまみ上げ）
 
-4 スロット（Slot 0: `Left Hand`, Slot 1: `Right Hand`, Slot 2/3: `None` [Phase 2 予約]・アコーディオン式）。
+4 スロット（Slot 0: `Left Hand`, Slot 1: `Right Hand`, Slot 2/3: 他キャラ手・Studio アイテム/FK にも対応 [Phase 2・Studio 専用]・アコーディオン式）。Maker（キャラメイク画面）では Self 左右手のみ選択でき、外部ターゲットは Muted 表示になります。
 
 | パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
@@ -168,8 +168,12 @@
 | **Target Group** | Dropdown（`Auto` / 各 `AllowGrab` グループ） | `Auto` | — | `Auto` は掴んだ瞬間に最寄りの `AllowGrab` グループを 1 つだけ解決し、ランタイム volatile（`_grabResolvedGroupId`）へ保持します（設定 XML へは書き戻しません）。特定グループを固定したい場合は明示選択します。 |
 | **Bound instances** | 表示のみ | — | — | 現在そのスロットにバインドされているインスタンス数。`AllowGrab == true` のグループに属する全インスタンスが同時に掴まれます。 |
 | **Enabled** | Toggle | `OFF` | ○ | スロットのつまみ ON/OFF。ON で第1層 Pin と第2層頂点つまみが有効になります。 |
+| **Target Type** | Dropdown（None / Self L/R / Other Chara L/R / Studio Item） | Slot 0: Self L、Slot 1: Self R、他 None | — | 掴みターゲット種別。Studio では 6 種、Maker では Self 3 種のみ（外部種別は Muted 表示）。Other Chara L↔R 間の切替では Partner キーを保持し、それ以外の種別切替では外部 Key/SubPath をリセットしてロック解除します。 |
+| **Partner / Object** | Dropdown ＋ Button（`[Pick Object]` `[×]`） | — | — | 他キャラ左右手では自キャラ以外の `OCIChar` を `#dicKey: 名前 (F/M)` でインライン列挙して選択、StudioItem では `#id: 名称`／`<Unassigned>`／`<Missing #id>` の読取専用表示と `[Pick Object]`・`[×]` を配置。`[×]` で外部参照を解除します。 |
+| **Pick Object 待機捕捉** | Button / Esc キャンセル | — | — | `[Pick Object]` 待機中はバナーと強調 `[Picking... Esc]`／`[Cancel Pick]` を表示。3D ビューまたは Workspace で他キャラ・アイテム・フォルダ・FK ボーンをクリックすると捕捉し（自分自身のキャラは除外）、FK ボーンではルートからの相対パスを自動抽出。異種クリックは D7 で対応タイプへ自動切替。Pick 成立直後の UI 乗っ取りはロックとスティッキーで防止します。 |
+| **FK SubPath / [Root]** | 相対パス表示 ＋ Button | — | — | StudioItem で FK ボーン等を指定した場合のルート Transform からの相対パス。`[Root]` でルート Transform（SubPath 空）へ戻ります。解決不能時は `<Missing bone: path>` を警告表示します。 |
 | **Weight** | `0.0 .. 1.0` | `1.00` | ○ | つまみ引き寄せ率。`0` で完全に解放（重力で自然落下）、`0.2 → 0.5 → 1.0` と上げるにつれ手先へ滑らかに追随します。 |
-| **Chain Index** | `-1 .. 31` | `-1` | ○ | 掴む放射チェーン番号。`-1` は `Weight > 0` の立ち上がり時に最寄りボーンを自動ロック。`0..` の明示値（`Pick` 推奨）にするとシーク・録画でも同じ位置を再現します。グループ内でチェーン数が異なるインスタンスへは初期角度に基づくトポロジ写像が適用されます。 |
+| **Chain Index** | `-1 .. 63` | `-1` | ○ | 掴む放射チェーン番号。`-1` は `Weight > 0` の立ち上がり時に最寄りボーンを自動ロック。Phase 2 で上限を 31→63 に統一（Timeline `grab.chain` クランプも 63）。`0..` の明示値（`Pick` 推奨）にするとシーク・録画でも同じ位置を再現します。グループ内でチェーン数が異なるインスタンスへは初期角度に基づくトポロジ写像が適用されます。 |
 | **Depth Ratio** | `0.00 .. 1.00` | `0.85` | ○ | チェーンの掴み高さ（`0.00` = 可動根元、`1.00` = 裾先端）。低いとスカートの中腹を、高いと裾の端をつまみます。 |
 | **Pinch Sharpness** | `0.0 .. 1.0` | `0.70` | — | 第2層（`Surface Deform` ON 時）の指先つまみ尖りの強さ。上げると指先がキュッと鋭く尖り、下げると第1層ボーンのみの丸い持ち上がりになります。 |
 | **Offset X / Y / Z** | `-0.30 .. 0.30` | `0, 0, 0` | ○ (`Grab N Offset` Vector3) | 手の回転を基準とした掴み位置オフセット (m)。指と布の微細な位置ズレ調整用。 |

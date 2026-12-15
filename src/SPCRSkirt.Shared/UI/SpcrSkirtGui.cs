@@ -125,6 +125,21 @@ namespace SPCRSkirt.UI
         private readonly Dictionary<string, bool> _colPartExpanded = new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly bool[] _grabSlotExpanded = { true, false, false, false };
 
+        // ---- Skirt Grab Phase 2: 外部ターゲット [Pick Object] 待機・4 ウィンドウ共通ロック・Pick 直後スティッキー ----
+        private static SpcrSkirtGui _activeInstance;
+        private static int _lastEscapeConsumedFrame = -1;
+        // [Pick Object] 待機中に編集対象キャラ A を固定するロック。
+        private SpcrSkirtCharaController _lockedTargetController;
+        // Pick 成立直後、捕捉先 B のノードが選択されている間 A へ編集対象を留めるスティッキー（E3/G4）。
+        private SpcrSkirtCharaController _postPickStickyTarget;
+        private TreeNodeObject _postPickIgnoredNode;
+        // [Pick Object] 待機状態（OnGUI 限定・1 スロットのみ）。
+        private bool _grabPickWaiting;
+        private int _grabPickSlot = -1;
+        private GuideObject _grabPickInitGuide;
+        private TreeNodeObject _grabPickInitNode;
+        private string _grabPickStatus = string.Empty;
+
         // Shared UI helpers
         private SpcrSkirtTheme _theme;
         private readonly GuiDropdown _dropdown = new GuiDropdown();
@@ -136,6 +151,7 @@ namespace SPCRSkirt.UI
 
         protected override void OnEnable()
         {
+            _activeInstance = this;
             Title = SpcrSkirtPlugin.PluginName + " v" + SpcrSkirtPlugin.Version;
             MinimumSize = new Vector2(820f, 480f);
             _pendingWin32HWheelSteps = 0;
@@ -156,11 +172,13 @@ namespace SPCRSkirt.UI
             _anySliderHoveredThisRepaint = false;
             _hoveredSliderKey = string.Empty;
             _dropdown.Close();
+            CancelGrabTargetPick();
             Win32HWheelHook.Uninstall();
         }
 
         private void OnDestroy()
         {
+            if (_activeInstance == this) _activeInstance = null;
             Win32HWheelHook.Uninstall();
             _dropdown.Close();
             _colliderPreview.Dispose();
@@ -171,8 +189,34 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>
+        /// CharaStudio の <c>ShortcutKeyCtrl.Update</c> が Esc で終了確認ダイアログを開く直前に呼ばれ、
+        /// SPCRSkirt が <c>[Pick Object]</c> 待機中（または同フレームで Esc キャンセル直後）であれば
+        /// Studio 側への Esc 伝播を抑止する。
+        /// </summary>
+        internal static bool ConsumeStudioEscapeIfPicking()
+        {
+            int frame = Time.frameCount;
+            if (_lastEscapeConsumedFrame == frame) return true;
+
+            var inst = _activeInstance;
+            if (inst != null && inst.enabled && inst._grabPickWaiting && !inst._dropdown.IsOpen)
+            {
+                _lastEscapeConsumedFrame = frame;
+                inst.CancelGrabTargetPick();
+                return true;
+            }
+            return false;
+        }
+
         private void Update()
         {
+            if (_grabPickWaiting && !_dropdown.IsOpen && Input.GetKeyDown(KeyCode.Escape))
+            {
+                _lastEscapeConsumedFrame = Time.frameCount;
+                CancelGrabTargetPick();
+            }
+
             if (!Win32HWheelHook.IsInstalled)
             {
                 Win32HWheelHook.Install();
@@ -263,6 +307,29 @@ namespace SPCRSkirt.UI
             GUI.skin = _theme.Skin;
 
             Event ev = Event.current;
+            if (_grabPickWaiting && !_dropdown.IsOpen && ev.type == EventType.KeyDown && ev.keyCode == KeyCode.Escape)
+            {
+                // SPCR ウィンドウ内にカーソルがあると EatInputInRect -> Input.ResetInputAxes() により
+                // Update() の Input.GetKeyDown(Escape) が消されるため、OnGUI 先頭の KeyDown でも受ける。
+                ev.Use();
+                _lastEscapeConsumedFrame = Time.frameCount;
+                CancelGrabTargetPick();
+            }
+
+            if (ev.type == EventType.Layout)
+            {
+                if (_grabPickWaiting && !_showGrabWindow)
+                {
+                    CancelGrabTargetPick();
+                }
+                else
+                {
+                    // [Pick Object] 待機中の選択捕捉は Layout 先頭で 1 回だけ処理し、
+                    // 全 4 ウィンドウ間のフレーム整合と Layout/Repaint コントロール一致を保つ（E8）。
+                    UpdateGrabObjectPick();
+                }
+            }
+
             if (ev.type == EventType.Repaint && _lastHoverRepaintFrame != Time.frameCount)
             {
                 if (!_anySliderHoveredThisRepaint)
@@ -357,6 +424,7 @@ namespace SPCRSkirt.UI
         {
             _showGrabWindow = !_showGrabWindow;
             if (_showGrabWindow) _bringToFrontWindowId = GrabWindowId;
+            else CancelGrabTargetPick(); // [X] / トグルで Grab ウィンドウを閉じたら Pick 待機・ロック・スティッキーを全解除。
             _dropdown.Close();
         }
 
@@ -369,6 +437,10 @@ namespace SPCRSkirt.UI
 
         public SpcrSkirtCharaController ResolveTargetController()
         {
+            // Phase 2: [Pick Object] 待機中ロック ＆ Pick 成立直後の UI 乗っ取り防止スティッキー（E3/G4）を最優先。
+            var overridden = ResolvePickOverrideTarget();
+            if (overridden != null) return overridden;
+
             if (StudioAPI.InsideStudio)
             {
                 return StudioAPI.GetSelectedControllers<SpcrSkirtCharaController>().FirstOrDefault();
@@ -389,6 +461,402 @@ namespace SPCRSkirt.UI
             if (_selectedCharaFallbackIndex >= all.Count) _selectedCharaFallbackIndex = 0;
             return all[_selectedCharaFallbackIndex];
         }
+
+        /// <summary>
+        /// Pick 待機中のロック対象、または Pick 直後スティッキー対象（編集対象キャラ A）を返す。
+        /// ロック／スティッキーが無い・解除済みなら null を返し、通常の選択解決へフォールスルーさせる。
+        /// </summary>
+        private SpcrSkirtCharaController ResolvePickOverrideTarget()
+        {
+            // 待機ロック: [Pick Object] でキャラ A をロック中。A（または ChaControl）が削除されたら待機ごと解除。
+            if (_grabPickWaiting)
+            {
+                if (IsPickControllerGone(_lockedTargetController))
+                {
+                    CancelGrabTargetPick();
+                    return null;
+                }
+                return _lockedTargetController;
+            }
+
+            // Pick 成立直後スティッキー: 捕捉先 B のノードが選択されている間は A を返し続け、
+            // 次フレームに Studio の選択が B へ乗っ取るのを防ぐ（E3/G4）。
+            if (_postPickStickyTarget != null)
+            {
+                bool stickyAlive = !IsPickControllerGone(_postPickStickyTarget);
+                bool nodeStillIgnored = false;
+                if (stickyAlive && StudioAPI.InsideStudio && Studio.Studio.IsInstance())
+                {
+                    var tree = Studio.Studio.Instance.treeNodeCtrl;
+                    var node = tree != null ? tree.selectNode : null;
+                    if (_postPickIgnoredNode == null)
+                    {
+                        // FK 3D ギズモ捕捉などで pick 時 selectNode が null だった場合: ツリー選択が無い状態
+                        // （null）が続く間は A へ留め、具体的な別ノードが選ばれたら解除する。
+                        nodeStillIgnored = (node == null);
+                    }
+                    else
+                    {
+                        nodeStillIgnored = (node == _postPickIgnoredNode);
+                    }
+                }
+
+                if (!stickyAlive || !nodeStillIgnored)
+                {
+                    // ユーザーが別ノードを選択／選択解除、または A が削除された → スティッキー解除し通常解決へ。
+                    _postPickStickyTarget = null;
+                    _postPickIgnoredNode = null;
+                    return null;
+                }
+                return _postPickStickyTarget;
+            }
+
+            return null;
+        }
+
+        /// <summary>Pick ロック／スティッキーで保持していたコントローラが Unity 的に破棄済みか（キャラ削除）。</summary>
+        private static bool IsPickControllerGone(SpcrSkirtCharaController ctrl)
+        {
+            if (ctrl == null) return true; // Unity オーバーロード == で破棄済みラッパも null 判定。
+            return ctrl.ChaControl == null;
+        }
+
+        /// <summary>
+        /// [Pick Object] 待機・ロック・Pick 直後スティッキーを全解除する。Grab ウィンドウ閉鎖・Esc・[Cancel]・
+        /// 対象キャラ削除・OnDisable の全閉鎖経路から呼ぶ（Task 2.3.1）。冪等。
+        /// </summary>
+        public void CancelGrabTargetPick()
+        {
+            _grabPickWaiting = false;
+            _grabPickSlot = -1;
+            _lockedTargetController = null;
+            _grabPickInitGuide = null;
+            _grabPickInitNode = null;
+            _grabPickStatus = string.Empty;
+            _postPickStickyTarget = null;
+            _postPickIgnoredNode = null;
+        }
+
+        /// <summary>[Pick Object] 待機中かつ指定スロットの待機か（GrabWindow のバナー／ボタン表示用）。</summary>
+        public bool IsGrabObjectPickWaiting(int slotIndex)
+        {
+            return _grabPickWaiting && _grabPickSlot == slotIndex;
+        }
+
+        /// <summary>現在の Pick 待機ステータスメッセージ（待機バナー用）。</summary>
+        public string GrabPickStatus => _grabPickStatus;
+
+        /// <summary>
+        /// 外部ターゲット（他キャラ手・Studio アイテム/FK）の [Pick Object] 待機を開始する。
+        /// 待機中は編集対象を target（キャラ A）へロックし、開いていたドロップダウンを閉じる。
+        /// </summary>
+        public void StartGrabObjectPick(SpcrSkirtCharaController target, int slotIndex)
+        {
+            if (target == null || slotIndex < 0 || slotIndex >= SPCRSkirtConfig.MaxGrabSlots) return;
+
+            _dropdown.Close();
+            _postPickStickyTarget = null;
+            _postPickIgnoredNode = null;
+
+            _lockedTargetController = target;
+            _grabPickWaiting = true;
+            _grabPickSlot = slotIndex;
+            _grabPickStatus = "Click a character, item, folder, or item FK bone in Workspace / 3D view (Esc to cancel).";
+
+            GuideObject initGuide = null;
+            TreeNodeObject initNode = null;
+            try
+            {
+                if (StudioAPI.InsideStudio && Studio.Studio.IsInstance())
+                {
+                    if (Singleton<GuideObjectManager>.IsInstance())
+                        initGuide = Singleton<GuideObjectManager>.Instance.selectObject;
+                    var tree = Studio.Studio.Instance.treeNodeCtrl;
+                    if (tree != null) initNode = tree.selectNode;
+                }
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning($"[GrabPick] start snapshot failed: {ex.Message}");
+            }
+            _grabPickInitGuide = initGuide;
+            _grabPickInitNode = initNode;
+        }
+
+        /// <summary>
+        /// [Pick Object] 待機中の選択捕捉ステートマシン（OnGUI 限定・Grab ウィンドウから毎フレーム呼ぶ）。
+        /// GuideObjectManager.selectObject / treeNodeCtrl.selectNode の getter は内部で GC を伴うため
+        /// LateUpdate では絶対に呼ばず、GUI 表示中／Pick 待機中のここでだけ呼ぶ（E8）。
+        /// </summary>
+        public void UpdateGrabObjectPick()
+        {
+            if (!_grabPickWaiting) return;
+
+            var target = _lockedTargetController;
+            if (IsPickControllerGone(target))
+            {
+                CancelGrabTargetPick();
+                return;
+            }
+
+            if (!StudioAPI.InsideStudio || !Studio.Studio.IsInstance())
+            {
+                CancelGrabTargetPick();
+                return;
+            }
+
+            var studio = Studio.Studio.Instance;
+            GuideObject guide = null;
+            TreeNodeObject node = null;
+            try
+            {
+                if (Singleton<GuideObjectManager>.IsInstance())
+                    guide = Singleton<GuideObjectManager>.Instance.selectObject;
+                if (studio.treeNodeCtrl != null)
+                    node = studio.treeNodeCtrl.selectNode;
+            }
+            catch (Exception ex)
+            {
+                _grabPickStatus = "Pick read error: " + ex.Message;
+                return;
+            }
+
+            // E12: 待機中に選択が null になったら初期スナップショットも null へ更新し、元々選択中だった
+            // オブジェクトの再クリック（null → 同オブジェクト）も「変化」として捕捉できるようにする。
+            if (guide == null) _grabPickInitGuide = null;
+            if (node == null) _grabPickInitNode = null;
+
+            var cfg = target.Config;
+            SkirtGrabSlotConfig slot = null;
+            if (cfg != null && cfg.GrabSlots != null && _grabPickSlot >= 0 && _grabPickSlot < cfg.GrabSlots.Count)
+                slot = cfg.GrabSlots[_grabPickSlot];
+            if (slot == null)
+            {
+                CancelGrabTargetPick();
+                return;
+            }
+
+            // 3D ギズモ経路（FK 多段遡り E2）。初期ガイドから変化した非 null ガイドを新規選択とみなす。
+            if (guide != null && guide != _grabPickInitGuide)
+            {
+                if (TryCaptureFromGuide(target, slot, guide, node))
+                {
+                    FinishGrabObjectPick(target, node);
+                    return;
+                }
+                // 自キャラ除外・解決不能で待機継続の場合、同じ選択を毎フレーム再処理しないよう初期値を現在へ更新。
+                _grabPickInitGuide = guide;
+                _grabPickInitNode = node;
+                return;
+            }
+
+            // Workspace ツリーフォールバック（ギズモを持たない／非表示ノード E8/E12）。
+            if (node != null && node != _grabPickInitNode)
+            {
+                ObjectCtrlInfo oci = null;
+                if (studio.dicInfo != null) studio.dicInfo.TryGetValue(node, out oci);
+                if (oci != null && TryCaptureFromOci(target, slot, oci, null, string.Empty))
+                {
+                    FinishGrabObjectPick(target, node);
+                    return;
+                }
+                _grabPickInitNode = node;
+                _grabPickInitGuide = guide;
+            }
+        }
+
+        /// <summary>3D ギズモ選択を parentGuide 多段遡りで親 OCI へ解決し、FK 子ボーンなら相対 SubPath を抽出する（E2）。</summary>
+        private bool TryCaptureFromGuide(
+            SpcrSkirtCharaController target,
+            SkirtGrabSlotConfig slot,
+            GuideObject selectGuide,
+            TreeNodeObject currentNode)
+        {
+            var studio = Studio.Studio.Instance;
+
+            // 最上位親 GuideObject へ遡る。FK ボーン GuideObject の dicKey は dicObjectCtrl に存在せず、
+            // parentGuide が親 OCIItem の GuideObject を指すため、親の dicKey で OCI を引く（E2）。安全上限付き。
+            GuideObject rootGuide = selectGuide;
+            int hop = 0;
+            while (rootGuide.parentGuide != null && hop < 64)
+            {
+                rootGuide = rootGuide.parentGuide;
+                hop++;
+            }
+
+            int rootKey = rootGuide.dicKey;
+            if (studio.dicObjectCtrl == null ||
+                !studio.dicObjectCtrl.TryGetValue(rootKey, out ObjectCtrlInfo oci) || oci == null)
+            {
+                _grabPickStatus = "Selected object is not a grabbable Studio target.";
+                return false;
+            }
+
+            // 子 FK ボーン（selectGuide が親と別）で、親が OCIItem ならアイテムルートからボーンへの相対パスを抽出。
+            string subPath = string.Empty;
+            bool isChildBone = selectGuide != rootGuide && selectGuide.transformTarget != null;
+            if (isChildBone && oci is OCIItem ociItem && ociItem.objectItem != null)
+            {
+                Transform rootTr = ociItem.objectItem.transform;
+                Transform boneTr = selectGuide.transformTarget;
+                if (rootTr == null || boneTr == null)
+                {
+                    _grabPickStatus = "Could not resolve the item FK bone transform.";
+                    return false;
+                }
+                string rel = BuildRelativeTransformPath(rootTr, boneTr);
+                if (rel == null)
+                {
+                    _grabPickStatus = "Could not build FK bone path from the item root.";
+                    return false;
+                }
+                subPath = rel;
+            }
+
+            // 他キャラ手の左右自動判定用ヒント（手 IK ギズモ／ボーン名）。
+            string sideHint = selectGuide.transformTarget != null ? selectGuide.transformTarget.name : string.Empty;
+            return TryCaptureFromOci(target, slot, oci, subPath, sideHint);
+        }
+
+        /// <summary>
+        /// 捕捉した ObjectCtrlInfo を slot へ適用する。自キャラ除外（E7）・D7 スマート自動切替・Key/SubPath 設定・ロック解除。
+        /// 成功で true。自キャラ・解決不能・Key 取得失敗は false（待機継続）。
+        /// </summary>
+        private bool TryCaptureFromOci(
+            SpcrSkirtCharaController target,
+            SkirtGrabSlotConfig slot,
+            ObjectCtrlInfo oci,
+            string forcedSubPath,
+            string sideHint)
+        {
+            if (target == null || slot == null || oci == null) return false;
+
+            var selfCha = target.ChaControl;
+
+            // 自キャラ除外（E7）: 自分自身の手を外部経路では掴まない。自キャラの手は Self Left/Right Hand を使う。
+            if (oci is OCIChar selfOc && selfOc.charInfo != null && selfOc.charInfo == selfCha)
+            {
+                _grabPickStatus = "That is this character itself. Pick another character, or use Self Left/Right Hand.";
+                return false;
+            }
+
+            int newKey = GetOciDicKey(oci);
+            if (newKey < 0)
+            {
+                _grabPickStatus = "Could not read the selected object's scene id.";
+                return false;
+            }
+
+            SkirtGrabTargetType newType;
+            string newSubPath = forcedSubPath ?? string.Empty;
+
+            if (oci is OCIChar otherOc && otherOc.charInfo != null)
+            {
+                // 他キャラ捕捉（D7）。既に OtherChara L/R ならその左右を維持（同じ相手の左右手をワンクリックで）。
+                // StudioItem 等からの異種切替では、捕捉ギズモ／ボーン名に _L / Left があれば Left、無ければ Right へ自動設定。
+                var cur = slot.TargetType;
+                if (cur == SkirtGrabTargetType.OtherCharaLeftHand || cur == SkirtGrabTargetType.OtherCharaRightHand)
+                {
+                    newType = cur;
+                }
+                else
+                {
+                    string hint = string.IsNullOrEmpty(sideHint) ? newSubPath : sideHint;
+                    newType = LooksLikeLeftSide(hint)
+                        ? SkirtGrabTargetType.OtherCharaLeftHand
+                        : SkirtGrabTargetType.OtherCharaRightHand;
+                }
+                newSubPath = string.Empty; // キャラ手に FK サブパスは使用しない。
+            }
+            else
+            {
+                // アイテム／フォルダ／ガイドを持つその他（ライト・カメラ等）→ StudioItem へスマート自動切替（D7）。
+                // 2D テキスト等 transform が一切無い OCI は弾いて待機継続（原点への急ジャンプ防止）。
+                if (ResolveOciRootTransform(oci) == null)
+                {
+                    _grabPickStatus = "That object has no movable transform (e.g. 2D text). Pick an item, folder, or FK bone.";
+                    return false;
+                }
+                newType = SkirtGrabTargetType.StudioItem;
+                // newSubPath は FK ボーン捕捉時のみ非空。ルート／ツリー選択なら ""。
+            }
+
+            slot.TargetType = newType;
+            slot.TargetObjectKey = newKey;
+            slot.TargetSubPath = newSubPath ?? string.Empty;
+
+            // 署名（Type/Key/SubPath）が変わるためロック／解決グループ／キャッシュを即リセットし再解決させる。
+            target.ResetGrabSlotLock(_grabPickSlot);
+            target.ApplyParametersInPlace();
+
+            _grabPickStatus = "Captured " + newType + " #" + newKey +
+                (string.IsNullOrEmpty(newSubPath) ? string.Empty : " [" + newSubPath + "]") + ".";
+            return true;
+        }
+
+        /// <summary>捕捉成功後に待機を終了し、Pick 直後スティッキーを設定する（E3/G4）。</summary>
+        private void FinishGrabObjectPick(SpcrSkirtCharaController target, TreeNodeObject pickedNode)
+        {
+            _grabPickWaiting = false;
+            _grabPickSlot = -1;
+            _lockedTargetController = null;
+            _grabPickInitGuide = null;
+            _grabPickInitNode = null;
+
+            // Pick 成立直後は Studio の selectNode が捕捉対象 B を指したまま残る。次フレームに
+            // ResolveTargetController が B へ乗っ取られないよう、selectNode が変わるまで A へスティッキーする。
+            _postPickStickyTarget = target;
+            _postPickIgnoredNode = pickedNode;
+        }
+
+        /// <summary>ObjectCtrlInfo の現行シーン dicKey（objectInfo.dicKey）。objectInfo 未構築なら -1。</summary>
+        private static int GetOciDicKey(ObjectCtrlInfo oci)
+        {
+            if (oci == null || oci.objectInfo == null) return -1;
+            return oci.objectInfo.dicKey;
+        }
+
+        /// <summary>StudioItem ターゲットのルート Transform 解決順（ランタイム TryResolveExternalGrabTarget と同一）。</summary>
+        private static Transform ResolveOciRootTransform(ObjectCtrlInfo oci)
+        {
+            if (oci is OCIItem ociItem && ociItem.objectItem != null) return ociItem.objectItem.transform;
+            if (oci is OCIFolder ociFolder && ociFolder.objectItem != null) return ociFolder.objectItem.transform;
+            if (oci.guideObject != null) return oci.guideObject.transformTarget;
+            return null;
+        }
+
+        /// <summary>
+        /// root から target への Unity Transform 相対パス（"Child/Grand"）を構築する。target が root の子孫でない／
+        /// ループする場合は null。Transform.Find(path) で再解決できる形式。
+        /// </summary>
+        private static string BuildRelativeTransformPath(Transform root, Transform target)
+        {
+            if (root == null || target == null) return null;
+            if (target == root) return string.Empty;
+
+            var names = new List<string>();
+            var t = target;
+            int safety = 0;
+            while (t != null && t != root && safety < 256)
+            {
+                names.Add(t.name);
+                t = t.parent;
+                safety++;
+            }
+            if (t != root) return null; // root が祖先に無い（または安全上限）→ 相対パス不能。
+
+            names.Reverse();
+            return string.Join("/", names.ToArray());
+        }
+
+        /// <summary>他キャラ手の左右判定ヒント（ボーン／サブパス名）に Left 側を示す token が含まれるか。</summary>
+        private static bool LooksLikeLeftSide(string hint)
+        {
+            if (string.IsNullOrEmpty(hint)) return false;
+            return hint.IndexOf("_L", StringComparison.OrdinalIgnoreCase) >= 0
+                || hint.IndexOf("Left", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
 
         private SpcrSkirtCharaController ResolveAndSyncTarget()
         {
@@ -669,11 +1137,17 @@ namespace SPCRSkirt.UI
                         _statusMessage = "Failed to import XML (invalid or unsupported schema < v13).";
                         return;
                     }
+
+                    // D5: 手動 XML Import は別シーン／別キャラの外部 dicKey・FK パスを含む孤立参照になるため、
+                    // 外部 3 種の Key/SubPath を -1/"" へサニタイズしてから適用する（Type/Weight 等は維持）。
+                    int unlinkedExternal = loaded.SanitizeOrphanExternalGrabTargets();
+
                     target.ApplyConfigAndRebuild(loaded);
                     _selectedGroupId = PhysicsGroupIds.Default;
                     _selectedSlotKey = string.Empty;
                     SyncTextBuffers(target);
-                    _statusMessage = $"Imported: {Path.GetFileName(selectedPath)}";
+                    _statusMessage = $"Imported: {Path.GetFileName(selectedPath)}" +
+                        (unlinkedExternal > 0 ? $" ({unlinkedExternal} external grab target(s) reset to unassigned)" : string.Empty);
                 }
                 catch (Exception ex)
                 {
@@ -1609,6 +2083,59 @@ namespace SPCRSkirt.UI
                 dst.GrabSlots[i] = s.Clone();
             }
             dst.EnsureGrabSlotsNormalized();
+        }
+
+        /// <summary>
+        /// Grab セクションの [P] ペースト／[R] リセット適用後に E7 自己参照サニタイズと全ロック／キャッシュリセットを行う
+        /// インスタンスラッパ。DrawSectionCard の copySection として渡す（[P]/[R] 両方がこのデリゲートを通る）。
+        /// </summary>
+        private void CopyGrabSectionGuarded(SpcrSkirtCharaController target, SPCRSkirtConfig src, SPCRSkirtConfig dst)
+        {
+            CopySection_GrabSettings(src, dst);
+            if (target == null || dst == null) return;
+
+            // E7: 貼り込まれた外部 TargetObjectKey が貼り付け先キャラ自身の dicKey と一致する場合、
+            // そのままでは自分自身を「他キャラの手」経路で掴む自己参照になるため -1/"" へクリアする。
+            if (TryGetControllerOwnDicKey(target, out int ownKey) && ownKey >= 0 && dst.GrabSlots != null)
+            {
+                for (int i = 0; i < dst.GrabSlots.Count; i++)
+                {
+                    var s = dst.GrabSlots[i];
+                    if (s == null || !SPCRSkirtConfig.IsExternalGrabTargetType(s.TargetType)) continue;
+                    if (s.TargetObjectKey == ownKey)
+                    {
+                        s.TargetObjectKey = -1;
+                        s.TargetSubPath = string.Empty;
+                    }
+                }
+            }
+
+            // ペースト／リセットで外部ターゲット設定が一括変化した全スロットのロック・解決グループ・キャッシュを即時リセット。
+            target.ResetAllGrabRuntimeCaches();
+        }
+
+        /// <summary>Studio 内で target キャラ自身が持つ現行シーン dicKey（OCIChar.objectInfo.dicKey）を O(n) で引く。
+        /// ペースト時のみの稀な全探索で、OnGUI 毎フレームの定常パスでは呼ばない（E8 の selectObject/selectNode は不使用）。</summary>
+        private static bool TryGetControllerOwnDicKey(SpcrSkirtCharaController target, out int dicKey)
+        {
+            dicKey = -1;
+            if (target == null || !StudioAPI.InsideStudio || !Studio.Studio.IsInstance()) return false;
+
+            var cha = target.ChaControl;
+            if (cha == null) return false;
+
+            var dic = Studio.Studio.Instance.dicObjectCtrl;
+            if (dic == null) return false;
+
+            foreach (var kv in dic)
+            {
+                if (kv.Value is OCIChar oc && oc.charInfo == cha && oc.objectInfo != null)
+                {
+                    dicKey = oc.objectInfo.dicKey;
+                    return true;
+                }
+            }
+            return false;
         }
 
         #endregion

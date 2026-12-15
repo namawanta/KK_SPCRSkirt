@@ -112,24 +112,29 @@ namespace SPCRSkirt
 
         private void OnGameQuitting(object sender, EventArgs e)
         {
-            ShutdownResources();
+            ShutdownResources("KoikatuAPI.Quitting");
         }
 
         private void OnApplicationQuit()
         {
-            ShutdownResources();
+            // CharaStudio の ExitDialog.GameEnd(isCheck: true) は終了確認ダイアログ表示のために
+            // 内部で一度 Application.Quit() を呼び wantsToQuit でキャンセルする。
+            // キャンセル時は KoikatuAPI.IsQuitting が false のままなので、ここでは誤爆させない。
+            if (!KoikatuAPI.IsQuitting) return;
+            ShutdownResources("OnApplicationQuit");
         }
 
         private void OnDestroy()
         {
-            ShutdownResources();
+            ShutdownResources("OnDestroy");
         }
 
-        private void ShutdownResources()
+        private void ShutdownResources(string reason)
         {
             if (_shutdownDone) return;
             _shutdownDone = true;
 
+            Log?.LogInfo($"[Shutdown] Releasing SPCRSkirt resources ({reason}).");
             KoikatuAPI.Quitting -= OnGameQuitting;
             SpcrSkirtPipelineRunner.DestroyInstance();
             SkirtSurfaceDeformManager.DestroyInstance();
@@ -138,6 +143,12 @@ namespace SPCRSkirt
 
         private void Update()
         {
+            if (!_shutdownDone && !SpcrSkirtPipelineRunner.IsCreated)
+            {
+                Log?.LogWarning("[Pipeline] SpcrSkirtPipelineRunner was missing; re-creating.");
+                SpcrSkirtPipelineRunner.EnsureCreated();
+            }
+
             if (_gui != null && ToggleWindowKey != null && ToggleWindowKey.Value.IsDown())
             {
                 _gui.enabled = !_gui.enabled;

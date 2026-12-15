@@ -20,6 +20,7 @@
     <Compile Include="Program.cs" />
     <Compile Include="ProgramGroupArchitecture.cs" />
     <Compile Include="ProgramNotRollsDepth.cs" />
+    <Compile Include="ProgramGrabPhase2.cs" />
     <Compile Include="OfflineTestStubs.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />

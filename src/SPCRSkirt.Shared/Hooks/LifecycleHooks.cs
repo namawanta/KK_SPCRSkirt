@@ -2,8 +2,10 @@ using System;
 using System.Collections;
 using HarmonyLib;
 using SPCRSkirt.Core;
+using SPCRSkirt.UI;
 using KKAPI.Studio;
 using Studio;
+using UnityEngine;
 
 namespace SPCRSkirt.Hooks
 {
@@ -241,6 +243,17 @@ namespace SPCRSkirt.Hooks
                 if (_mode != OICharInfo.KinematicMode.FK || __instance.charInfo == null) return;
                 var ctrl = __instance.charInfo.GetComponent<SpcrSkirtCharaController>();
                 ctrl?.OnStudioSkirtFkChanged(IsSkirtFkEnabled(__instance));
+            }
+
+            [HarmonyPrefix]
+            [HarmonyPatch(typeof(ShortcutKeyCtrl), "Update")]
+            private static bool ShortcutKeyCtrlUpdatePrefix()
+            {
+                if (Input.GetKeyDown(KeyCode.Escape) && SpcrSkirtGui.ConsumeStudioEscapeIfPicking())
+                {
+                    return false;
+                }
+                return true;
             }
         }
     }

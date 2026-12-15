@@ -323,7 +323,7 @@ namespace SPCRSkirt.Timeline
             {
             case ParamGrabChain:
                 var grabSlot = GetGrabSlot(controller, parameter);
-                if (grabSlot != null) grabSlot.ChainIndex = Mathf.Clamp(value, -1, 31);
+                if (grabSlot != null) grabSlot.ChainIndex = Mathf.Clamp(value, -1, 63);
                 break;
             }
         }

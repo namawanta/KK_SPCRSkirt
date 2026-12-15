@@ -133,8 +133,22 @@ namespace SPCRSkirt.Config
 
         public void Normalize()
         {
+            // enum 定義外の保存値（破損／将来 XML）は None へフォールバック。
+            if (TargetType < SkirtGrabTargetType.None || TargetType > SkirtGrabTargetType.StudioItem)
+            {
+                TargetType = SkirtGrabTargetType.None;
+            }
+
             if (TargetSubPath == null) TargetSubPath = string.Empty;
             if (TargetGroupId == null) TargetGroupId = string.Empty;
+
+            // 外部ターゲット（他キャラ手・Studio アイテム/FK）でないスロットはシーン参照 ID /
+            // FK サブパスを使わない。XML へ旧シーン ID が残らないよう正規化する。
+            if (!SPCRSkirtConfig.IsExternalGrabTargetType(TargetType))
+            {
+                TargetObjectKey = -1;
+                TargetSubPath = string.Empty;
+            }
             ChainIndex = Mathf.Clamp(ChainIndex, -1, 63);
             PickChainIndex = Mathf.Clamp(PickChainIndex, -1, 63);
             PickDepthRatio = Mathf.Clamp(PickDepthRatio, 0.00f, 1.00f);
@@ -591,6 +605,97 @@ namespace SPCRSkirt.Config
             GrabReleaseHardnessScale = Mathf.Clamp01(GrabReleaseHardnessScale);
             GrabExcludePushRadius = Mathf.Clamp(GrabExcludePushRadius, 0f, 0.30f);
             GrabMaxVertexOffset = Mathf.Clamp(GrabMaxVertexOffset, 0.005f, 0.20f);
+        }
+
+        /// <summary>外部 Grab ターゲット種別（他キャラ左右手・Studio アイテム/FK）か。</summary>
+        public static bool IsExternalGrabTargetType(SkirtGrabTargetType type)
+        {
+            return type == SkirtGrabTargetType.OtherCharaLeftHand
+                || type == SkirtGrabTargetType.OtherCharaRightHand
+                || type == SkirtGrabTargetType.StudioItem;
+        }
+
+        /// <summary>
+        /// カード／コーデ単体読込・手動 XML Import 時に外部シーン参照 ID を孤立値として無効化する（D5/E6）。
+        /// 外部 3 種スロットの TargetObjectKey=-1 / TargetSubPath="" のみクリアし、
+        /// TargetType・Weight・LocalOffset・PinchSharpness・TargetGroupId・Enabled・Anchors 等は維持する。
+        /// クリアしたスロット数を返す。
+        /// </summary>
+        public int SanitizeOrphanExternalGrabTargets()
+        {
+            if (GrabSlots == null) return 0;
+            int cleared = 0;
+            for (int i = 0; i < GrabSlots.Count; i++)
+            {
+                var s = GrabSlots[i];
+                if (s == null || !IsExternalGrabTargetType(s.TargetType)) continue;
+                if (s.TargetObjectKey >= 0 || !string.IsNullOrEmpty(s.TargetSubPath))
+                {
+                    s.TargetObjectKey = -1;
+                    s.TargetSubPath = string.Empty;
+                    cleared++;
+                }
+            }
+            return cleared;
+        }
+
+        /// <summary>
+        /// シーン Load/Import/複製で外部ターゲットの dicKey を新シーン ID へ一括リマップする純粋ヘルパー（Studio 非依存）。
+        /// resolveNewSceneId: (スロットの TargetType, 旧 dicKey) を受け取りリマップ後の新 SceneId を返す。
+        ///   Task 2.2 の OnSceneLoad / OnObjectsCopied では、このデリゲート内で TargetType ごとの
+        ///   型整合（OtherChara* は OCIChar / StudioItem は OCIItem・OCIFolder 等）と自己参照チェックを
+        ///   1 箇所で行い、解決不能・型不一致・自己参照・欠損なら -1 を返すこと。
+        ///   -1 のスロットは Key=-1/SubPath="" へクリアする。
+        /// 外部種別で Key>=0 のスロットのみ処理し、リマップ成功時は同一アイテム内 FK パスとして SubPath を維持する。
+        /// 処理したスロット数を返す。
+        /// </summary>
+        public int RemapExternalGrabTargetKeys(Func<SkirtGrabTargetType, int, int> resolveNewSceneId)
+        {
+            if (GrabSlots == null || resolveNewSceneId == null) return 0;
+            int processed = 0;
+            for (int i = 0; i < GrabSlots.Count; i++)
+            {
+                var s = GrabSlots[i];
+                if (s == null || !IsExternalGrabTargetType(s.TargetType)) continue;
+                if (s.TargetObjectKey < 0) continue;
+
+                int oldKey = s.TargetObjectKey;
+                int newKey = resolveNewSceneId(s.TargetType, oldKey);
+                if (newKey >= 0)
+                {
+                    s.TargetObjectKey = newKey;
+                }
+                else
+                {
+                    s.TargetObjectKey = -1;
+                    s.TargetSubPath = string.Empty;
+                }
+                processed++;
+            }
+            return processed;
+        }
+
+        /// <summary>
+        /// 指定 dicKey を参照する外部 Grab スロットを削除時に即クリアする（D4/E1: dicKey 即再利用による誤吸着防止）。
+        /// 一致スロットは Key=-1/SubPath="" になり、onClearedSlot(slotIndex) でランタイムのロック/キャッシュ解放を通知する。
+        /// TargetType/Enabled/Weight 等は維持する。クリアした件数を返す。
+        /// </summary>
+        public int ClearExternalGrabTargetsByKey(int deletedKey, Action<int> onClearedSlot = null)
+        {
+            if (GrabSlots == null || deletedKey < 0) return 0;
+            int cleared = 0;
+            for (int i = 0; i < GrabSlots.Count; i++)
+            {
+                var s = GrabSlots[i];
+                if (s == null || !IsExternalGrabTargetType(s.TargetType)) continue;
+                if (s.TargetObjectKey != deletedKey) continue;
+
+                s.TargetObjectKey = -1;
+                s.TargetSubPath = string.Empty;
+                cleared++;
+                if (onClearedSlot != null) onClearedSlot(i);
+            }
+            return cleared;
         }
 
         /// <summary>

@@ -91,6 +91,9 @@ internal static partial class Program
         Console.WriteLine("== (u2) Tail m_notRolls depth cutoff fix (pass-through / uniform ring depth / unreadable & system-B guard / minCloneDepth) ==");
         TestNotRollsTailDepthFix();
 
+        Console.WriteLine("== (v) Skirt Grab Phase 2 (external targets / sanitize / remap / duplicate / delete / transform / signature) ==");
+        TestGrabPhase2();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

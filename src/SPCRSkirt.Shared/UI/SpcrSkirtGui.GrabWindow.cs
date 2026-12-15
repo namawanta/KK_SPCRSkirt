@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using KKAPI.Studio;
+using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using SPCRSkirt.Timeline;
+using Studio;
 using UnityEngine;
 
 namespace SPCRSkirt.UI
@@ -37,7 +40,7 @@ namespace SPCRSkirt.UI
 
                 float prevScrollY = BeginSliderScrollPane(_grabScrollGuard, alwaysShowVertical: true);
 
-                DrawSectionCard("Grab", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]", cfg, baseline, CopySection_GrabSettings, () =>
+                DrawSectionCard("Grab", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]", cfg, baseline, (src, dst) => CopyGrabSectionGuarded(target, src, dst), () =>
                 {
                     bool c = false;
                     cfg.EnsureGrabSlotsNormalized();
@@ -49,10 +52,11 @@ namespace SPCRSkirt.UI
 
                         GUILayout.BeginVertical(_theme.SubCardStyle);
 
-                        // Accordion Header: ▶/▼ Slot i (Target) + [ON] badge + Pick button
+                        // Accordion Header: ▶/▼ Slot i (Target: resolved name) + [ON] badge + Pick button
                         GUILayout.BeginHorizontal();
                         string arrow = _grabSlotExpanded[i] ? "▼ " : "▶ ";
-                        string slotTitle = arrow + "Slot " + i + " (" + GrabTargetLabel(slot.TargetType) + ")";
+                        string headerDetail = GrabSlotResolvedDetail(slot);
+                        string slotTitle = arrow + "Slot " + i + " (" + GrabTargetLabel(slot.TargetType) + headerDetail + ")";
                         if (GUILayout.Button(slotTitle, _theme.AccordionHeaderStyle, GUILayout.ExpandWidth(true)))
                         {
                             _grabSlotExpanded[i] = !_grabSlotExpanded[i];
@@ -64,6 +68,9 @@ namespace SPCRSkirt.UI
                             GUILayout.Space(4f);
                         }
 
+                        // 外部ターゲット未設定／解決不能（None・自キャラ手ボーン無し・Missing ID）では [Pick] を無効化し誤操作を防ぐ。
+                        bool prevHeaderEnabled = GUI.enabled;
+                        GUI.enabled = prevHeaderEnabled && target.CanResolveGrabTargetPosition(i);
                         if (GUILayout.Button("Pick", _theme.PrimaryButtonStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
                         {
                             if (target.PickGrabSlot(i))
@@ -77,27 +84,51 @@ namespace SPCRSkirt.UI
                                 _statusMessage = "Grab Slot " + i + ": no skirt point found.";
                             }
                         }
+                        GUI.enabled = prevHeaderEnabled;
                         GUILayout.EndHorizontal();
 
                         if (_grabSlotExpanded[i])
                         {
                             GUILayout.Space(3f);
 
-                            if (target.IsGrabRearmRequired(i))
+                            if (target.IsGrabRearmRequired(i) && slot.TargetType != SkirtGrabTargetType.None)
                             {
-                                GUILayout.Label(
-                                    "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.",
-                                    _theme.WarningBannerStyle);
+                                string rearmMessage =
+                                    SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && slot.TargetObjectKey < 0
+                                        ? "External target unassigned. Select a Partner / Object first, then press Pick (or toggle Enabled) to re-arm Grab."
+                                        : "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.";
+                                GUILayout.Label(rearmMessage, _theme.WarningBannerStyle);
                             }
 
                             c |= DrawToggle("Enabled", ref slot.Enabled, false,
                                 SpcrSkirtTimeline.ParamGrabEnabled, i);
 
+                            // ---- Task 2.3.2: Target Type 行 ＋ 外部ターゲット指定行 ＋ Pick 待機バナー ----
+                            DrawGrabTargetTypeRow(target, slot, i);
+
+                            if (SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && StudioAPI.InsideStudio)
+                            {
+                                DrawGrabExternalTargetRow(target, slot, i);
+                            }
+
+                            if (IsGrabObjectPickWaiting(i))
+                            {
+                                GUILayout.Space(2f);
+                                GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle);
+                                GUILayout.BeginHorizontal();
+                                GUILayout.FlexibleSpace();
+                                if (GUILayout.Button("Cancel Pick", _theme.ButtonStyle, GUILayout.Width(110f), GUILayout.Height(20f)))
+                                {
+                                    CancelGrabTargetPick();
+                                }
+                                GUILayout.EndHorizontal();
+                            }
+
                             DrawGrabTargetGroupDropdown(target, cfg, slot, i);
 
                             c |= DrawFloatSlider("Weight", ref slot.Weight, 0f, 1f, 1f,
                                 "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f);
-                            c |= DrawIntSlider("Chain Index", ref slot.ChainIndex, -1, 31, -1,
+                            c |= DrawIntSlider("Chain Index", ref slot.ChainIndex, -1, 63, -1,
                                 "grabChain" + i, SpcrSkirtTimeline.ParamGrabChain, i, labelWidth: 124f);
                             c |= DrawFloatSlider("Depth Ratio", ref slot.DepthRatio, 0f, 1f, 0.85f,
                                 "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f);
@@ -165,6 +196,7 @@ namespace SPCRSkirt.UI
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("X", _theme.CloseButtonStyle, GUILayout.Width(24f), GUILayout.Height(22f)))
             {
+                CancelGrabTargetPick();
                 _showGrabWindow = false;
             }
             GUILayout.EndHorizontal();
@@ -224,6 +256,335 @@ namespace SPCRSkirt.UI
                 list.Add(new DropdownOption(grp.GroupId, label, sel));
             }
             return list;
+        }
+
+        // ---- Task 2.3.2: Target Type ドロップダウン ＆ 外部ターゲット指定行 ----
+
+        private static bool IsOtherHandGrabType(SkirtGrabTargetType t)
+        {
+            return t == SkirtGrabTargetType.OtherCharaLeftHand || t == SkirtGrabTargetType.OtherCharaRightHand;
+        }
+
+        private void DrawGrabTargetTypeRow(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
+        {
+            if (slot == null) return;
+
+            // Maker で外部種別がカード等から入っている場合: ミュート 1 行ラベルのみで外部選択 UI は出さない。
+            if (!StudioAPI.InsideStudio && SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType))
+            {
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Target", _theme.LabelStyle, GUILayout.Width(124f));
+                GUILayout.Label("External (Studio only - inactive in Maker)", _theme.SmallMutedStyle);
+                GUILayout.EndHorizontal();
+                return;
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Target", _theme.LabelStyle, GUILayout.Width(124f));
+            _dropdown.DrawButton(
+                "grab_target_type_" + slotIndex,
+                GrabTargetLabel(slot.TargetType),
+                () => BuildGrabTargetTypeOptions(slot),
+                selectedId =>
+                {
+                    if (!int.TryParse(selectedId, out int newTypeInt)) return;
+                    var newType = (SkirtGrabTargetType)newTypeInt;
+                    if (newType == slot.TargetType) return;
+
+                    var oldType = slot.TargetType;
+                    // Other L ↔ Other R 間のみパートナー Key を保持。それ以外の異種切替では Key/SubPath をリセット。
+                    bool keepPartnerKey = IsOtherHandGrabType(oldType) && IsOtherHandGrabType(newType);
+
+                    slot.TargetType = newType;
+                    if (!keepPartnerKey)
+                    {
+                        slot.TargetObjectKey = -1;
+                        slot.TargetSubPath = string.Empty;
+                    }
+                    if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
+                    target.ResetGrabSlotLock(slotIndex);
+                    target.ApplyParametersInPlace();
+                    _statusMessage = "Grab Slot " + slotIndex + " target: " + GrabTargetLabel(newType) + ".";
+                },
+                width: 0f,
+                buttonStyle: _theme.DropdownButtonStyle);
+            GUILayout.EndHorizontal();
+        }
+
+        private List<DropdownOption> BuildGrabTargetTypeOptions(SkirtGrabSlotConfig slot)
+        {
+            var list = new List<DropdownOption>(6);
+            AddGrabTypeOption(list, SkirtGrabTargetType.None, "None", slot.TargetType);
+            AddGrabTypeOption(list, SkirtGrabTargetType.SelfLeftHand, "Self Left Hand", slot.TargetType);
+            AddGrabTypeOption(list, SkirtGrabTargetType.SelfRightHand, "Self Right Hand", slot.TargetType);
+            if (StudioAPI.InsideStudio)
+            {
+                AddGrabTypeOption(list, SkirtGrabTargetType.OtherCharaLeftHand, "Other Chara Left Hand", slot.TargetType);
+                AddGrabTypeOption(list, SkirtGrabTargetType.OtherCharaRightHand, "Other Chara Right Hand", slot.TargetType);
+                AddGrabTypeOption(list, SkirtGrabTargetType.StudioItem, "Studio Item / Folder / FK", slot.TargetType);
+            }
+            return list;
+        }
+
+        private static void AddGrabTypeOption(List<DropdownOption> list, SkirtGrabTargetType type, string label, SkirtGrabTargetType current)
+        {
+            list.Add(new DropdownOption(((int)type).ToString(), label, type == current));
+        }
+
+        private void DrawGrabExternalTargetRow(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
+        {
+            if (slot == null || !SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType)) return;
+            bool waiting = IsGrabObjectPickWaiting(slotIndex);
+
+            if (IsOtherHandGrabType(slot.TargetType))
+            {
+                // 他キャラ左右手: インライン キャラドロップダウン ＋ [Pick Object] ＋ [×]
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Partner", _theme.LabelStyle, GUILayout.Width(124f));
+
+                _dropdown.DrawButton(
+                    "grab_partner_" + slotIndex,
+                    ResolveGrabPartnerLabel(slot),
+                    () => BuildGrabPartnerOptions(target, slot),
+                    selectedId =>
+                    {
+                        if (!int.TryParse(selectedId, out int key)) return;
+                        if (key < 0)
+                        {
+                            slot.TargetObjectKey = -1;
+                            slot.TargetSubPath = string.Empty;
+                        }
+                        else
+                        {
+                            slot.TargetObjectKey = key;
+                            slot.TargetSubPath = string.Empty;
+                        }
+                        if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
+                        target.ResetGrabSlotLock(slotIndex);
+                        target.ApplyParametersInPlace();
+                    },
+                    width: 0f,
+                    buttonStyle: _theme.DropdownButtonStyle);
+
+                DrawGrabPickObjectButton(target, slotIndex, waiting);
+                DrawGrabClearObjectButton(target, slot, slotIndex);
+                GUILayout.EndHorizontal();
+            }
+            else
+            {
+                // StudioItem: 読み取り専用表示ボックス（<Unassigned> / #id: 名称 / <Missing #id>）＋ [Pick Object] ＋ [×]
+                GUILayout.BeginHorizontal();
+                GUILayout.Label("Object", _theme.LabelStyle, GUILayout.Width(124f));
+
+                bool missing = slot.TargetObjectKey >= 0 && !IsGrabKeyPresentInScene(slot.TargetObjectKey);
+                var prevColor = GUI.color;
+                if (missing) GUI.color = new Color(1f, 0.6f, 0.5f);
+                GUILayout.Label(ResolveGrabItemDisplay(slot), _theme.DropdownButtonStyle, GUILayout.ExpandWidth(true));
+                GUI.color = prevColor;
+
+                DrawGrabPickObjectButton(target, slotIndex, waiting);
+                DrawGrabClearObjectButton(target, slot, slotIndex);
+                GUILayout.EndHorizontal();
+
+                // FK SubPath 行（StudioItem かつ非空のときのみ）: 相対パス／解決不能表示 ＋ [Root] でルートへ戻す。
+                if (!string.IsNullOrEmpty(slot.TargetSubPath))
+                {
+                    GUILayout.BeginHorizontal();
+                    GUILayout.Label("FK SubPath", _theme.LabelStyle, GUILayout.Width(124f));
+                    bool pathValid = IsGrabItemSubPathResolvable(slot);
+                    var prevPathColor = GUI.color;
+                    if (!pathValid) GUI.color = new Color(1f, 0.6f, 0.45f);
+                    GUILayout.Label(
+                        pathValid ? slot.TargetSubPath : "<Missing bone: " + slot.TargetSubPath + ">",
+                        _theme.SmallMutedStyle, GUILayout.ExpandWidth(true));
+                    GUI.color = prevPathColor;
+                    if (GUILayout.Button("Root", _theme.MiniButtonStyle, GUILayout.Width(46f), GUILayout.Height(19f)))
+                    {
+                        slot.TargetSubPath = string.Empty;
+                        target.ResetGrabSlotLock(slotIndex);
+                        target.ApplyParametersInPlace();
+                    }
+                    GUILayout.EndHorizontal();
+                }
+            }
+        }
+
+        private void DrawGrabPickObjectButton(SpcrSkirtCharaController target, int slotIndex, bool waiting)
+        {
+            if (waiting)
+            {
+                var prevBg = GUI.backgroundColor;
+                GUI.backgroundColor = new Color(1f, 0.8f, 0.4f);
+                if (GUILayout.Button("Picking... Esc", _theme.PrimaryButtonStyle, GUILayout.Width(108f), GUILayout.Height(20f)))
+                {
+                    CancelGrabTargetPick();
+                }
+                GUI.backgroundColor = prevBg;
+            }
+            else if (GUILayout.Button("Pick Object", _theme.ButtonStyle, GUILayout.Width(92f), GUILayout.Height(20f)))
+            {
+                StartGrabObjectPick(target, slotIndex);
+            }
+        }
+
+        private void DrawGrabClearObjectButton(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
+        {
+            if (GUILayout.Button("×", _theme.MiniButtonStyle, GUILayout.Width(24f), GUILayout.Height(20f)))
+            {
+                slot.TargetObjectKey = -1;
+                slot.TargetSubPath = string.Empty;
+                if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
+                target.ResetGrabSlotLock(slotIndex);
+                target.ApplyParametersInPlace();
+            }
+        }
+
+        private static bool IsGrabKeyPresentInScene(int key)
+        {
+            return key >= 0
+                && StudioAPI.InsideStudio
+                && Studio.Studio.IsInstance()
+                && Studio.Studio.Instance.dicObjectCtrl != null
+                && Studio.Studio.Instance.dicObjectCtrl.ContainsKey(key);
+        }
+
+        private static bool IsGrabItemSubPathResolvable(SkirtGrabSlotConfig slot)
+        {
+            if (slot == null || string.IsNullOrEmpty(slot.TargetSubPath)) return true;
+            if (!IsGrabKeyPresentInScene(slot.TargetObjectKey)) return false;
+            if (!Studio.Studio.Instance.dicObjectCtrl.TryGetValue(slot.TargetObjectKey, out ObjectCtrlInfo oci) || oci == null)
+                return false;
+            var rootTr = ResolveOciRootTransform(oci);
+            if (rootTr == null) return false;
+            return rootTr.Find(slot.TargetSubPath) != null;
+        }
+
+        private static string ResolveGrabItemDisplay(SkirtGrabSlotConfig slot)
+        {
+            if (slot == null || slot.TargetObjectKey < 0) return "<Unassigned>";
+            int key = slot.TargetObjectKey;
+
+            if (!StudioAPI.InsideStudio || !Studio.Studio.IsInstance() || Studio.Studio.Instance.dicObjectCtrl == null)
+                return "#" + key;
+
+            if (!Studio.Studio.Instance.dicObjectCtrl.TryGetValue(key, out ObjectCtrlInfo oci) || oci == null)
+                return "<Missing #" + key + ">";
+
+            string nm;
+            if (oci is OCIChar oc && oc.charInfo != null)
+            {
+                nm = GetOciCharLabel(oc, key);
+            }
+            else
+            {
+                var rootTr = ResolveOciRootTransform(oci);
+                nm = rootTr != null ? rootTr.name : "object";
+            }
+
+            string sub = string.IsNullOrEmpty(slot.TargetSubPath) ? string.Empty : " [" + slot.TargetSubPath + "]";
+            return "#" + key + ": " + nm + sub;
+        }
+
+        private static string ResolveGrabPartnerLabel(SkirtGrabSlotConfig slot)
+        {
+            int key = slot != null ? slot.TargetObjectKey : -1;
+            if (key < 0) return "Select partner...";
+
+            if (StudioAPI.InsideStudio && Studio.Studio.IsInstance() && Studio.Studio.Instance.dicObjectCtrl != null &&
+                Studio.Studio.Instance.dicObjectCtrl.TryGetValue(key, out ObjectCtrlInfo oci) &&
+                oci is OCIChar oc && oc.charInfo != null)
+            {
+                return GetOciCharLabel(oc, key);
+            }
+            return "#" + key + " (missing)";
+        }
+
+        private List<DropdownOption> BuildGrabPartnerOptions(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot)
+        {
+            int currentKey = slot != null ? slot.TargetObjectKey : -1;
+            var list = new List<DropdownOption>();
+            list.Add(new DropdownOption("-1", "<Unassigned>", currentKey < 0));
+
+            if (!StudioAPI.InsideStudio || !Studio.Studio.IsInstance() || Studio.Studio.Instance.dicObjectCtrl == null)
+                return list;
+
+            var selfCha = target != null ? target.ChaControl : null;
+            foreach (var kv in Studio.Studio.Instance.dicObjectCtrl)
+            {
+                if (!(kv.Value is OCIChar oc) || oc.charInfo == null) continue;
+                if (selfCha != null && oc.charInfo == selfCha) continue; // 自キャラはパートナー候補から除外（E7）。
+
+                int dicKey = kv.Key;
+                list.Add(new DropdownOption(dicKey.ToString(), GetOciCharLabel(oc, dicKey), dicKey == currentKey));
+            }
+            return list;
+        }
+
+        /// <summary>OCIChar の表示ラベル "#dicKey: フルネーム (F/M)"。性別・名前は KK/KKS の ChaFileParameter から安全に取得。</summary>
+        private static string GetOciCharLabel(OCIChar oc, int dicKey)
+        {
+            string nm = "?";
+            string sexTag = "?";
+            try
+            {
+                var cha = oc != null ? oc.charInfo : null;
+                if (cha != null)
+                {
+                    if (cha.chaFile != null && cha.chaFile.parameter != null)
+                    {
+                        nm = cha.chaFile.parameter.fullname;
+                        int sv = Convert.ToInt32(cha.chaFile.parameter.sex);
+                        sexTag = sv == 0 ? "M" : "F";
+                    }
+                    else
+                    {
+                        nm = cha.name;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+                // ラベル生成は表示専用。KK/KKS 差異や未初期化で失敗しても ? 表記で安全側に倒す。
+            }
+
+            if (CompatString.IsNullOrWhiteSpace(nm)) nm = "?";
+            return "#" + dicKey + ": " + nm + " (" + sexTag + ")";
+        }
+
+        /// <summary>アコーディオン見出し用の外部ターゲット要約（"": 非外部／未設定）。</summary>
+        private static string GrabSlotResolvedDetail(SkirtGrabSlotConfig slot)
+        {
+            if (slot == null || !SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType)) return string.Empty;
+            if (!StudioAPI.InsideStudio) return string.Empty; // Maker では外部詳細を出さず Muted 行に任せる。
+
+            int key = slot.TargetObjectKey;
+            if (key < 0) return string.Empty;
+
+            string detail;
+            if (Studio.Studio.IsInstance() && Studio.Studio.Instance.dicObjectCtrl != null &&
+                Studio.Studio.Instance.dicObjectCtrl.TryGetValue(key, out ObjectCtrlInfo oci) && oci != null)
+            {
+                if (oci is OCIChar oc && oc.charInfo != null)
+                    detail = GetOciCharLabel(oc, key);
+                else
+                {
+                    var rootTr = ResolveOciRootTransform(oci);
+                    detail = "#" + key + " " + (rootTr != null ? rootTr.name : "object");
+                }
+            }
+            else
+            {
+                detail = "<Missing #" + key + ">";
+            }
+
+            if (!string.IsNullOrEmpty(slot.TargetSubPath))
+            {
+                string p = slot.TargetSubPath;
+                int slash = p.LastIndexOf('/');
+                string bone = slash >= 0 ? p.Substring(slash + 1) : p;
+                detail += " [" + bone + "]";
+            }
+            return ": " + detail;
         }
     }
 }

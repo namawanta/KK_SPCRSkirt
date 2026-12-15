@@ -165,7 +165,9 @@
 
 ## 3. スカートつまみ上げ（Skirt Grab）の仕組み
 
-キャラクターごとに **4 スロット（Slot 0..3）** を持ちます（Phase 1 では Slot 0 = 自キャラ左手、Slot 1 = 自キャラ右手。Slot 2/3 は Phase 2 他キャラ手・Studio アイテム用予約枠）。
+キャラクターごとに **4 スロット（Slot 0..3）** を持ちます。Slot 0 = 自キャラ左手、Slot 1 = 自キャラ右手、Slot 2/3 = 他キャラ手・Studio アイテム/FK ボーンにも対応（Phase 2、Studio 専用。Maker では Self 左右手のみ選択可）。
+
+- **外部ターゲットとピッカー（Phase 2）**: 各スロットの Target Type を Other Chara Left/Right Hand または Studio Item/Folder/FK にすると、インラインの Partner ドロップダウン、または `[Pick Object]` 待機中の 3D/Workspace クリックで相手を指定できます。他キャラ手は男女ボーン（`cf_j_*` / `cm_j_*` / 簡易 `a_n_*`）を自動解決し、自分自身の手は外部経路では掴みません。相手キャラを非表示にすると掴みが一時解放され再表示で自動復帰、Studio アイテム/FK は目アイコン OFF でも追従し、FK ボーンを掴んだ場合はルート Transform からの相対パス（`TargetSubPath`）を保持します。対象オブジェクトの削除やシーン Load/Import/複製では Studio の `dicKey` を安全にリマップ／クリアし、カード・コーデ・XML 単体読込時の孤立した外部 ID は `-1` へサニタイズされます。Pick 成立直後に SPCR ウィンドウの編集対象が相手キャラへ乗り換わることもロックとスティッキーで防ぎます。
 
 - **グループ単位の Grab 可否（`AllowGrab`）**: 掴めるのは `AllowGrab == true` のグループに属するインスタンスだけです。
   既定グループ `skirt` は既定で `AllowGrab = false` のため、Grab を使うにはグループ設定で明示的に有効化します。
@@ -219,7 +221,7 @@ VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本
 
 1. Studio で対象キャラを 1 人選択し、VNGE の **SSS（Scene Save State）** → Trackable 画面で `Add selected`（未登録時）→ 下部の **`Advanced functions`** を ON → **Generic Component Tracker** を開きます。
 2. `Search:` に `SpcrSkirtCharaController` と入力し、横のチェックを **`Component` のみ ON（`Data name` は必ず OFF）** にします。
-3. `SpcrSkirtCharaController` を展開して追跡したいプロパティ（`Grab0*`, `Grab1*`, `TimelineWindForce`, `TimelineGravity`, `TimelineBlendRatio`, `TimelineSurfaceDeform*` 等）にチェックを入れ、**`Update`** を押します（一覧に `+GCT` が付与されます）。
+3. `SpcrSkirtCharaController` を展開して追跡したいプロパティ（`Grab0*`〜`Grab3*`（Phase 2 で Slot 2/3 の `Grab2*`/`Grab3*` 計 10 プロパティを追加）、`TimelineWindForce`, `TimelineGravity`, `TimelineBlendRatio`, `TimelineSurfaceDeform*` 等）にチェックを入れ、**`Update`** を押します（一覧に `+GCT` が付与されます）。
 4. **VNAnime2（Clip2）** でキャラを追加し、`gct_data` プロパティにキーフレームを登録して再生・補間します（同値書き込みは内部で自動スキップされます）。
 
 ### 4.3 保存の優先順位と Studio FK 連携
