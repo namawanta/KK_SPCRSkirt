@@ -248,6 +248,10 @@ namespace SPCRSkirt.Core
             }
             _instances.Clear();
             ClearBoneWatchers();
+            // P2-1: OFF トグル・衣装変更でインスタンスを全解放した直後の _grabActive / _grabLocked /
+            // _grabResolvedGroupId 残留をクリアする。_grabRearmRequired は ResetGrabLocks() が触れないため
+            // 再アーム ラッチは保持され、その後の UpdateGrabRearmStatesOnly() で解除条件だけが反映される。
+            ResetGrabLocks();
 
             if (disposeColliderPool && _colliderPool != null)
             {
@@ -2033,9 +2037,9 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (Config.Enabled && !IsStudioSkirtFkActive)
+            if (Config.Enabled && !IsStudioSkirtFkActive && _instances.Count > 0)
             {
-                if (Config.AutoTrackParentBoneEdits && _instances.Count > 0)
+                if (Config.AutoTrackParentBoneEdits)
                 {
                     TrackParentBoneEdits();
                 }
@@ -2054,10 +2058,52 @@ namespace SPCRSkirt.Core
                     _instances[i].SyncColliders(Config);
                 }
             }
+            else
+            {
+                // OFF / FK 一時停止 / インスタンス 0 件時はコライダー・親ボーン・外部ターゲット解決を止めつつ、
+                // 衣装変更等でラッチされた _grabRearmRequired の解除操作（Weight=0 / Enabled=false）だけは反映する。
+                UpdateGrabRearmStatesOnly();
+            }
 
             if (_sceneConfigSettleFrames > 0)
             {
                 _sceneConfigSettleFrames--;
+            }
+        }
+
+        /// <summary>
+        /// OFF / FK 一時停止 / インスタンス 0 件時の軽量 Rearm 解除パス。
+        /// 通常はラッチ済み <c>_grabRearmRequired</c> の bool[4] 読取りのみで、
+        /// 解除条件（Enabled=false / Weight &lt;= eps）を満たしたスロットだけ EvaluateGrabRearm でクリアする。
+        /// ロック解除は ReleaseAllSafe / FK 遷移の ResetGrabLocks が既に担うため、ここでは再アーム フラグのみ扱う。
+        /// </summary>
+        private void UpdateGrabRearmStatesOnly()
+        {
+            List<SkirtGrabSlotConfig> slots = null;
+            bool slotsFetched = false;
+            for (int s = 0; s < MaxGrabSlots; s++)
+            {
+                if (!_grabRearmRequired[s]) continue;
+
+                if (!slotsFetched)
+                {
+                    slots = _config != null ? _config.GrabSlots : null;
+                    slotsFetched = true;
+                }
+
+                var slot = (slots != null && s < slots.Count) ? slots[s] : null;
+                if (slot == null)
+                {
+                    _grabRearmRequired[s] = false;
+                    continue;
+                }
+
+                SkirtGrabMath.EvaluateGrabRearm(
+                    true,
+                    slot.Enabled,
+                    slot.Weight,
+                    GrabWeightEpsilon,
+                    out _grabRearmRequired[s]);
             }
         }
 

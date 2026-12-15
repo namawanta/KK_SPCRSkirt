@@ -114,6 +114,13 @@ namespace SPCR
         public static void RunEarlyUpdateIfAlive()
         {
             if (_bDestroyed || _Instance == null) return;
+            if (!_Instance.HasAnyActiveController())
+            {
+                // アクティブな Controller が 0 件なら Update_Step1/2・Stopwatch・UpdateTickCount をスキップし、
+                // 同一フレーム内で 0 -> 1 復帰しても計測スパイクが出ないよう累積だけは確実にリセットする。
+                _Instance._frameTicksAcc = 0;
+                return;
+            }
             _Instance.Update_Step1();
             _Instance.Update_Step2();
         }
@@ -121,7 +128,35 @@ namespace SPCR
         public static void TickLateUpdateIfAlive()
         {
             if (_bDestroyed || _Instance == null) return;
+            if (!_Instance.HasAnyActiveController())
+            {
+                // Step1〜4・Stopwatch 6 回・JobHandle.ScheduleBatchedJobs・LateUpdateTickCount を完全スキップ。
+                _Instance._frameTicksAcc = 0;
+                _Instance.LastFrameMs = 0.0;
+                _Instance.AvgFrameMs = 0.0;
+                return;
+            }
             _Instance.TickLateUpdate();
+        }
+
+        /// <summary>
+        /// 有効かつ <c>isActiveAndEnabled</c> な Controller が 1 件でもあるかをゼロ GC で判定する。
+        /// 登録 0 件・全 Controller が無効な場合の毎フレーム空回りを止めるためのガード（A3-1/A3-2）。
+        /// </summary>
+        private bool HasAnyActiveController()
+        {
+            if (_Controllers == null) return false;
+            for (int i = 0; i < _OrderStepCount; ++i)
+            {
+                var list = _Controllers[i];
+                if (list == null) continue;
+                for (int j = list.Count - 1; j >= 0; --j)
+                {
+                    var ctrl = list[j];
+                    if (ctrl != null && ctrl.isActiveAndEnabled) return true;
+                }
+            }
+            return false;
         }
 
         internal void TickLateUpdate()

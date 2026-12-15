@@ -9,7 +9,7 @@
     <DebugType>embedded</DebugType>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <OutputPath>$(MSBuildThisFileDirectory)bin\$(Configuration)\$(MSBuildProjectName)\</OutputPath>
-    <Version>0.1.0</Version>
+    <Version>0.1.1</Version>
     <Product>SPCR Skirt</Product>
   </PropertyGroup>
 

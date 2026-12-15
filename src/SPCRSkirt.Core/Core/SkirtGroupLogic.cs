@@ -238,5 +238,53 @@ namespace SPCRSkirt.Core
             if (chainCount < 2) return hasParentBone;
             return false;
         }
+
+        /// <summary>
+        /// 外部 DynamicBoneCollider の GameObject 名から部位マスクへの純 C# 分類。
+        /// 半径による Floor 判定は <see cref="ResolveExternalColliderPart"/> 側で行う。
+        /// 判定順・キーワードは旧 ColliderBridge.ClassifyPart(string,float) の名前分岐と完全一致させる。
+        /// </summary>
+        public static BodyColliderPartMask ClassifyExternalColliderPartByName(string goName)
+        {
+            if (string.IsNullOrEmpty(goName)) return BodyColliderPartMask.None;
+            if (goName.IndexOf("cf_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("cm_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("Floor", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return BodyColliderPartMask.Floor;
+            }
+
+            // 長い名称から先に判定する（"forearm" は "arm" より優先、UpperArm は OuterPusher ではない）。
+            if (goName.IndexOf("forearm", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.ForearmL | BodyColliderPartMask.ForearmR;
+            if (goName.IndexOf("hand", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.HandL | BodyColliderPartMask.HandR;
+            if (goName.IndexOf("upperarm", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("arm00", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("arm01", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.UpperArmL | BodyColliderPartMask.UpperArmR;
+            if (goName.IndexOf("shoulder", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.ShoulderL | BodyColliderPartMask.ShoulderR;
+            if (goName.IndexOf("bust", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.BustL | BodyColliderPartMask.BustR;
+            if (goName.IndexOf("thigh", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("leg", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("knee", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("calf", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.ThighL | BodyColliderPartMask.ThighR;
+            if (goName.IndexOf("siri", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("hip", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("butt", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.ButtL | BodyColliderPartMask.ButtR;
+            if (goName.IndexOf("waist", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("berry", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("spine", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("dan", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                goName.IndexOf("pelvis", StringComparison.OrdinalIgnoreCase) >= 0) return BodyColliderPartMask.Waist | BodyColliderPartMask.Pelvis | BodyColliderPartMask.UpperWaist;
+            return BodyColliderPartMask.None;
+        }
+
+        /// <summary>
+        /// 名前分類済みマスクと実行時半径から最終部位を確定する。
+        /// rawRadius &gt;= 50 の床球は名前によらず Floor。それ以外は名前分類結果を維持する。
+        /// </summary>
+        public static BodyColliderPartMask ResolveExternalColliderPart(BodyColliderPartMask cachedNamePart, float rawRadius)
+        {
+            if (rawRadius >= 50f) return BodyColliderPartMask.Floor;
+            return cachedNamePart;
+        }
     }
 }

@@ -94,6 +94,9 @@ internal static partial class Program
         Console.WriteLine("== (v) Skirt Grab Phase 2 (external targets / sanitize / remap / duplicate / delete / transform / signature) ==");
         TestGrabPhase2();
 
+        Console.WriteLine("== (w) Idle overhead fix (external collider classify cache / dynamic Floor / rearm release boundaries) ==");
+        TestIdleOverhead();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

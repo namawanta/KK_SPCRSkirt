@@ -40,7 +40,7 @@ namespace SPCRSkirt
 #else
         public const string PluginName = "SPCR Skirt";
 #endif
-        public const string Version = "0.1.0";
+        public const string Version = "0.1.1";
 
         internal static ManualLogSource Log { get; private set; }
         public static ConfigEntry<KeyboardShortcut> ToggleWindowKey { get; private set; }
@@ -96,6 +96,8 @@ namespace SPCRSkirt
             DontDestroyOnLoad(uiHost);
             _gui = uiHost.AddComponent<SpcrSkirtGui>();
             _debugDrawer = uiHost.AddComponent<DebugDrawer>();
+            // 起動初フレームから不要な OnRenderObject（カメラ 7〜9 個/F）を呼ばないよう、描画が必要になるまで無効化する。
+            _debugDrawer.enabled = false;
 
             SkirtSurfaceDeformManager.EnsureCreated();
             SpcrSkirtPipelineRunner.EnsureCreated();
@@ -158,19 +160,47 @@ namespace SPCRSkirt
             {
                 bool guiOpen = _gui.enabled;
                 bool showLines = ShowDebugLines != null && ShowDebugLines.Value;
-                if (guiOpen || showLines)
+                // UI 閉鎖かつ全キャラ OFF なら ResolveTargetController（配列確保＋LINQ）自体を呼ばない。
+                bool needTarget = guiOpen || (showLines && HasAnyEnabledCharaController());
+                if (needTarget)
                 {
-                    _debugDrawer.TargetController = _gui.ResolveTargetController();
+                    var target = _gui.ResolveTargetController();
+                    _debugDrawer.TargetController = target;
                     _debugDrawer.SelectedSlotOnly = _gui.DebugSelectedSlotOnly;
                     _debugDrawer.SelectedGroupId = _gui.SelectedGroupId;
                     _debugDrawer.SelectedSlotKey = _gui.SelectedSlotKey;
                     _debugDrawer.DrawSelectedSlotGizmo = guiOpen;
+
+                    bool drawPhysics = showLines && target != null && target.Config != null && target.Config.Enabled;
+                    bool drawGizmo = guiOpen && target != null && !string.IsNullOrEmpty(_gui.SelectedSlotKey);
+                    _debugDrawer.enabled = drawPhysics || drawGizmo;
                 }
                 else
                 {
+                    _debugDrawer.TargetController = null;
                     _debugDrawer.DrawSelectedSlotGizmo = false;
+                    _debugDrawer.enabled = false;
                 }
             }
+        }
+
+        /// <summary>
+        /// 有効かつ Config.Enabled なキャラコントローラが 1 件でもあるかをゼロ GC で走査する。
+        /// ShowDebugLines 単独 ON・UI 閉鎖時に、全キャラ OFF ならターゲット解決をスキップするための事前ガード（B-3/B-4）。
+        /// </summary>
+        private static bool HasAnyEnabledCharaController()
+        {
+            var controllers = SpcrSkirtCharaController.AllControllers;
+            if (controllers == null) return false;
+            for (int i = 0; i < controllers.Count; i++)
+            {
+                var ctrl = controllers[i];
+                if (ctrl != null && ctrl.isActiveAndEnabled && ctrl.Config != null && ctrl.Config.Enabled)
+                {
+                    return true;
+                }
+            }
+            return false;
         }
     }
 }

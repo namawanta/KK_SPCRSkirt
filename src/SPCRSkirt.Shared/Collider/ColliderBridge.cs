@@ -100,15 +100,17 @@ namespace SPCRSkirt.Collider
         public static void ComputeExternalDynamicBoneColliderWorldGeometry(
             DynamicBoneCollider dbc,
             SPCRSkirtConfig config,
+            BodyColliderPartMask cachedNamePart,
             out Vector3 center,
             out Quaternion rotation,
             out float worldRadius,
-            out float worldHeight)
+            out float worldHeight,
+            out BodyColliderPartMask resolvedPart)
         {
             Transform tr = dbc.transform;
             float scaleZ = Mathf.Abs(tr.lossyScale.z);
-            BodyColliderPartMask part = ClassifyPart(dbc);
-            BodyMeshColliderFitter.ColliderCategory category = BodyMeshColliderFitter.GetCategory(part);
+            resolvedPart = SkirtGroupLogic.ResolveExternalColliderPart(cachedNamePart, dbc.m_Radius);
+            BodyMeshColliderFitter.ColliderCategory category = BodyMeshColliderFitter.GetCategory(resolvedPart);
             if (category == BodyMeshColliderFitter.ColliderCategory.Floor)
             {
                 worldRadius = Mathf.Max(0.0001f, dbc.m_Radius * scaleZ);
@@ -187,6 +189,25 @@ namespace SPCRSkirt.Collider
             }
         }
 
+        /// <summary>
+        /// 事前分類マスク無しの後方互換ラッパ。名前分類をその場で 1 回行い、
+        /// <paramref name="cachedNamePart"/> 付き新オーバーロードへ委譲する。
+        /// 診断ダンプ（DumpDiagnosticsToLog）などホットパス外の呼び出し元専用。
+        /// </summary>
+        public static void ComputeExternalDynamicBoneColliderWorldGeometry(
+            DynamicBoneCollider dbc,
+            SPCRSkirtConfig config,
+            out Vector3 center,
+            out Quaternion rotation,
+            out float worldRadius,
+            out float worldHeight)
+        {
+            BodyColliderPartMask namePart = ClassifyPartByName(dbc.gameObject.name);
+            ComputeExternalDynamicBoneColliderWorldGeometry(
+                dbc, config, namePart,
+                out center, out rotation, out worldRadius, out worldHeight, out _);
+        }
+
         private static float GetRegionLengthScale(BodyMeshColliderFitter.ColliderCategory category, SPCRSkirtConfig config)
         {
             if (config == null || config.Colliders == null) return 1.0f;
@@ -210,42 +231,21 @@ namespace SPCRSkirt.Collider
             return ClassifyPart(dbc.gameObject.name, dbc.m_Radius);
         }
 
+        /// <summary>名前ベースの部位分類。半径による Floor 判定を含まない（純 C# 側へ委譲）。</summary>
+        public static BodyColliderPartMask ClassifyPartByName(string goName)
+        {
+            return SkirtGroupLogic.ClassifyExternalColliderPartByName(goName);
+        }
+
         public static BodyColliderPartMask ClassifyPart(string goName, float rawRadius)
         {
-            if (rawRadius >= 50f) return BodyColliderPartMask.Floor;
-            if (string.IsNullOrEmpty(goName)) return BodyColliderPartMask.None;
-            if (goName.IndexOf("cf_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                goName.IndexOf("cm_j_root", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                goName.IndexOf("Floor", StringComparison.OrdinalIgnoreCase) >= 0)
-            {
-                return BodyColliderPartMask.Floor;
-            }
-
-            // 長い名称から先に判定する（"forearm" は "arm" より優先、UpperArm は OuterPusher ではない）。
-            if (ContainsAny(goName, "forearm")) return BodyColliderPartMask.ForearmL | BodyColliderPartMask.ForearmR;
-            if (ContainsAny(goName, "hand")) return BodyColliderPartMask.HandL | BodyColliderPartMask.HandR;
-            if (ContainsAny(goName, "upperarm", "arm00", "arm01")) return BodyColliderPartMask.UpperArmL | BodyColliderPartMask.UpperArmR;
-            if (ContainsAny(goName, "shoulder")) return BodyColliderPartMask.ShoulderL | BodyColliderPartMask.ShoulderR;
-            if (ContainsAny(goName, "bust")) return BodyColliderPartMask.BustL | BodyColliderPartMask.BustR;
-            if (ContainsAny(goName, "thigh", "leg", "knee", "calf")) return BodyColliderPartMask.ThighL | BodyColliderPartMask.ThighR;
-            if (ContainsAny(goName, "siri", "hip", "butt")) return BodyColliderPartMask.ButtL | BodyColliderPartMask.ButtR;
-            if (ContainsAny(goName, "waist", "berry", "spine", "dan", "pelvis")) return BodyColliderPartMask.Waist | BodyColliderPartMask.Pelvis | BodyColliderPartMask.UpperWaist;
-            return BodyColliderPartMask.None;
+            return SkirtGroupLogic.ResolveExternalColliderPart(ClassifyPartByName(goName), rawRadius);
         }
 
         public static bool IsFloorCollider(DynamicBoneCollider dbc)
         {
             if (dbc == null) return false;
             return (ClassifyPart(dbc) & BodyColliderPartMask.Floor) != 0;
-        }
-
-        private static bool ContainsAny(string text, params string[] keywords)
-        {
-            for (int i = 0; i < keywords.Length; i++)
-            {
-                if (text.IndexOf(keywords[i], StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            }
-            return false;
         }
 
         public void AppendDiagnostics(StringBuilder sb, SPCRSkirtConfig config)

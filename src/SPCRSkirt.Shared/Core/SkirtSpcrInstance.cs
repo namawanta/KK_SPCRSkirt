@@ -1331,9 +1331,23 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        private static bool IsFinite(float v)
+        {
+            // net35 / net46 には float.IsFinite が存在しないため、NaN と Infinity を個別に判定する（P2-2）。
+            return !float.IsNaN(v) && !float.IsInfinity(v);
+        }
+
         public void SetRuntimeGravity(Vector3 gravity)
         {
             if (_tornDown || Controller == null) return;
+            if (!IsFinite(gravity.x) || !IsFinite(gravity.y) || !IsFinite(gravity.z)) return;
+            // ジョブ初期化済みかつ現在値と同値なら、WaitJob() と全 PointRead 書込みを伴う再適用をスキップする
+            // （Timeline の定数区間で毎フレーム同じ重力を書き続ける問題への B-5 一部対応）。
+            if (Controller.IsJobInitialized &&
+                !GctValueGate.VectorChanged(Controller._Gravity.x, Controller._Gravity.y, Controller._Gravity.z, gravity.x, gravity.y, gravity.z))
+            {
+                return;
+            }
             Controller.SetGravityInPlace(gravity);
         }
 
@@ -1346,12 +1360,16 @@ namespace SPCRSkirt.Core
         public void SetAllShrinkInPlace(float allShrink)
         {
             if (_tornDown || Controller == null) return;
+            if (!IsFinite(allShrink)) return;
+            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._AllShrink, allShrink)) return;
             Controller.SetAllShrinkInPlace(allShrink);
         }
 
         public void SetAllStretchInPlace(float allStretch)
         {
             if (_tornDown || Controller == null) return;
+            if (!IsFinite(allStretch)) return;
+            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._AllStretch, allStretch)) return;
             Controller.SetAllStretchInPlace(allStretch);
         }
 

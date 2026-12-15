@@ -39,6 +39,8 @@ namespace SPCRSkirt.Deform
         private DynamicBoneCollider[] _studioSources = new DynamicBoneCollider[0];
         private DynamicBoneCollider[] _otherCharSources = new DynamicBoneCollider[0];
         private ChaControl[] _otherCharOwners = new ChaControl[0];
+        private BodyColliderPartMask[] _studioSourceParts = new BodyColliderPartMask[0];
+        private BodyColliderPartMask[] _otherCharSourceParts = new BodyColliderPartMask[0];
         private int _sceneColliderCount;
         private int _sceneOuterPusherCount;
         private int _studioColliderCount;
@@ -49,6 +51,7 @@ namespace SPCRSkirt.Deform
         private int _studioObjectCount = -1;
 
         private float _avgFrameMs;
+        private bool _isIdle = true;
 
         public static SkirtSurfaceDeformManager Instance { get { return _instance; } }
         public static bool IsCreated { get { return _instance != null; } }
@@ -131,6 +134,8 @@ namespace SPCRSkirt.Deform
                 LastObservedSettleGeneration = controller != null ? controller.SettleGeneration : 0
             };
             list.Add(registration);
+            // 新規追加・優先度上書き置換・衣装変更 Rebuild のいずれでも、次回 Tick で即スキャンさせる。
+            _instance._studioScanCountdown = 0;
             return registration;
         }
 
@@ -139,12 +144,21 @@ namespace SPCRSkirt.Deform
             if (_instance == null || deformer == null) return;
 
             var list = _instance._registrations;
+            bool removed = false;
             for (int i = list.Count - 1; i >= 0; i--)
             {
                 if (list[i].Deformer == deformer)
                 {
                     list.RemoveAt(i);
+                    removed = true;
                 }
+            }
+
+            // 1 件以上削除されたら即再スキャン。OFF キャラを他キャラ肢体ソースへ即復帰させ、
+            // 対象不在時の無駄な再スキャンを防ぐ（1 <-> 2 遷移時の二重／自己衝突防止 A1-1）。
+            if (removed)
+            {
+                _instance._studioScanCountdown = 0;
             }
         }
 
@@ -192,6 +206,18 @@ namespace SPCRSkirt.Deform
 
         internal void TickLateUpdate()
         {
+            // 登録 0 件（全キャラ OFF / Layer2 未使用）時は計測・スキャン・ジオメトリ構築を完全スキップする。
+            // アイドル遷移 1 回だけ ResetIdleState で統計と参照をクリアし、以降の空フレームは即 return する。
+            if (_registrations.Count == 0)
+            {
+                if (!_isIdle)
+                {
+                    ResetIdleState();
+                }
+                return;
+            }
+            _isIdle = false;
+
             _frameWatch.Reset();
             _frameWatch.Start();
 
@@ -286,6 +312,41 @@ namespace SPCRSkirt.Deform
             StateSuspendedCount = suspended;
             _sceneColliderCount = maxSceneColliders;
             _sceneOuterPusherCount = maxOuterPushers;
+        }
+
+        private void ResetIdleState()
+        {
+            LastFrameMs = 0f;
+            _avgFrameMs = 0f;
+            ActiveVertexCount = 0;
+            StateRestCount = 0;
+            StateActiveCount = 0;
+            StateSettledCount = 0;
+            StateSuspendedCount = 0;
+            _sceneColliderCount = 0;
+            _sceneOuterPusherCount = 0;
+            _studioColliderCount = 0;
+            _otherColliderCount = 0;
+
+            // 次回 0 -> 1 復帰フレームで即スキャンさせる。
+            _studioScanCountdown = 0;
+            _studioObjectCount = -1;
+
+            // 破棄済み Unity オブジェクト参照を握り続けないよう、ソース配列の使用範囲だけクリアする。
+            // 並列 BodyColliderPartMask[] は値型であり count 0 への無効化で十分なためクリア不要。
+            if (_studioSourceCount > 0)
+            {
+                System.Array.Clear(_studioSources, 0, _studioSourceCount);
+                _studioSourceCount = 0;
+            }
+            if (_otherCharSourceCount > 0)
+            {
+                System.Array.Clear(_otherCharSources, 0, _otherCharSourceCount);
+                System.Array.Clear(_otherCharOwners, 0, _otherCharSourceCount);
+                _otherCharSourceCount = 0;
+            }
+
+            _isIdle = true;
         }
 
         private void BuildSceneColliderCache()
@@ -452,22 +513,30 @@ namespace SPCRSkirt.Deform
             {
                 var dbc = found[i];
                 if (dbc == null || !dbc.isActiveAndEnabled) continue;
-                if (ColliderBridge.IsFloorCollider(dbc)) continue;
+
+                // 名前取得・分類は 1 回だけ。半径による Floor 判定もここで一度だけ解決し、
+                // IsFloorCollider / ContainsLimbName / TryBuild 側での再分類と二重 name 取得を廃止する。
+                BodyColliderPartMask namePart = ColliderBridge.ClassifyPartByName(dbc.gameObject.name);
+                BodyColliderPartMask resolved = SkirtGroupLogic.ResolveExternalColliderPart(namePart, dbc.m_Radius);
+                if ((resolved & BodyColliderPartMask.Floor) != 0) continue;
                 if (dbc.m_Bound == DynamicBoneCollider.Bound.Inside) continue;
 
                 ChaControl owner = dbc.GetComponentInParent<ChaControl>();
                 if (owner != null)
                 {
                     if (IsRegisteredCharacter(owner)) continue;
-                    if (!ContainsLimbName(dbc.gameObject.name)) continue;
+                    if (!ContainsLimbPart(resolved)) continue;
                     _otherCharSources[otherCount] = dbc;
                     _otherCharOwners[otherCount] = owner;
+                    _otherCharSourceParts[otherCount] = namePart;
                     otherCount++;
                     continue;
                 }
 
                 if (IsBridgedByAnyRegistration(dbc)) continue;
-                _studioSources[studioCount++] = dbc;
+                _studioSources[studioCount] = dbc;
+                _studioSourceParts[studioCount] = namePart;
+                studioCount++;
             }
             _studioSourceCount = studioCount;
             _otherCharSourceCount = otherCount;
@@ -497,7 +566,7 @@ namespace SPCRSkirt.Deform
             {
                 var dbc = _studioSources[i];
                 if (dbc == null || !dbc.isActiveAndEnabled) continue;
-                if (!TryBuildStudioCollider(dbc, out var info)) continue;
+                if (!TryBuildStudioCollider(dbc, _studioSourceParts[i], out var info)) continue;
                 _studioColliders[count++] = info;
             }
             _studioColliderCount = count;
@@ -513,14 +582,16 @@ namespace SPCRSkirt.Deform
                 var dbc = _otherCharSources[i];
                 var owner = _otherCharOwners[i];
                 if (dbc == null || !dbc.isActiveAndEnabled) continue;
-                if (owner == null || !IsCharacterVisible(owner)) continue;
-                if (!TryBuildStudioCollider(dbc, out var info)) continue;
+                // 二重防御: スキャン後・1 <-> 2 遷移の瞬間に自キャラが登録済みになっても、
+                // そのキャラ自身のバニラ DBC との自己衝突・二重押し出しを構造的に遮断する（A1-1）。
+                if (owner == null || IsRegisteredCharacter(owner) || !IsCharacterVisible(owner)) continue;
+                if (!TryBuildStudioCollider(dbc, _otherCharSourceParts[i], out var info)) continue;
                 _otherColliders[count++] = info;
             }
             _otherColliderCount = count;
         }
 
-        private bool TryBuildStudioCollider(DynamicBoneCollider dbc, out SurfaceColliderInfo info)
+        private bool TryBuildStudioCollider(DynamicBoneCollider dbc, BodyColliderPartMask cachedNamePart, out SurfaceColliderInfo info)
         {
             info = default(SurfaceColliderInfo);
 
@@ -528,9 +599,12 @@ namespace SPCRSkirt.Deform
             Quaternion rotation;
             float worldRadius;
             float worldHeight;
+            BodyColliderPartMask resolvedPart;
             ColliderBridge.ComputeExternalDynamicBoneColliderWorldGeometry(
-                dbc, StudioColliderConfig, out center, out rotation, out worldRadius, out worldHeight);
-            if (worldRadius >= 20f) return false;
+                dbc, StudioColliderConfig, cachedNamePart,
+                out center, out rotation, out worldRadius, out worldHeight, out resolvedPart);
+            // 実行時に m_Radius >= 50 へ変更された床球も確実に除外する（名前キャッシュではなく現行半径で再解決）。
+            if ((resolvedPart & BodyColliderPartMask.Floor) != 0 || worldRadius >= 20f) return false;
 
             Vector3 up = rotation * Vector3.up;
             Vector3 halfAxis = up * (worldHeight * 0.5f);
@@ -540,10 +614,9 @@ namespace SPCRSkirt.Deform
 
             Vector3 extent = new Vector3(radius, radius, radius);
 
-            // R3 / B4 反映: OuterPusher 判定は名前文字列ではなく
-            // BodyColliderPartMask.OuterPusherParts（ForearmL/R・HandL/R のみ）で行う。
-            BodyColliderPartMask part = ColliderBridge.ClassifyPart(dbc);
-            bool isOuterPusher = (part & BodyColliderPartMask.OuterPusherParts) != 0;
+            // R3 / B4 反映: OuterPusher 判定は名前文字列の再分類ではなく、
+            // ジオメトリ計算で確定した resolvedPart の OuterPusherParts ビット（ForearmL/R・HandL/R のみ）で行う。
+            bool isOuterPusher = (resolvedPart & BodyColliderPartMask.OuterPusherParts) != 0;
 
             info = new SurfaceColliderInfo
             {
@@ -579,12 +652,11 @@ namespace SPCRSkirt.Deform
         }
 
         /// <summary>
-        /// 他キャラの肢体コライダーか。名前文字列の広域一致（"arm" 含むだけ）は行わず、
-        /// <see cref="BodyColliderPartMask"/> へ写像して判定する（R3 / B4 反映）。
+        /// 他キャラの肢体コライダーか。スキャン時に確定した部位マスクに対してビット集合で判定し、
+        /// 名前文字列の再分類（"arm" 広域一致を含む）は行わない（R3 / B4 反映・ゼロ GC）。
         /// </summary>
-        private static bool ContainsLimbName(string name)
+        private static bool ContainsLimbPart(BodyColliderPartMask part)
         {
-            BodyColliderPartMask part = ColliderBridge.ClassifyPart(name, 0f);
             return (part & BodyColliderPartMask.LowerBodyPreset) != 0 ||
                    (part & BodyColliderPartMask.ArmsHandsPreset) != 0;
         }
@@ -593,14 +665,6 @@ namespace SPCRSkirt.Deform
         {
             if (character == null || character.gameObject == null) return true;
             return character.visibleAll && character.gameObject.activeInHierarchy;
-        }
-
-        private static bool ContainsName(string name, string a, string b, string c)
-        {
-            if (string.IsNullOrEmpty(name)) return false;
-            return name.IndexOf(a, System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   name.IndexOf(b, System.StringComparison.OrdinalIgnoreCase) >= 0 ||
-                   name.IndexOf(c, System.StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private void EnsureStudioCapacity(int needed)
@@ -617,6 +681,7 @@ namespace SPCRSkirt.Deform
             int next = _studioSources.Length > 0 ? _studioSources.Length * 2 : 16;
             if (next < needed) next = needed;
             _studioSources = new DynamicBoneCollider[next];
+            _studioSourceParts = new BodyColliderPartMask[next];
         }
 
         private void EnsureOtherSourceCapacity(int needed)
@@ -626,6 +691,7 @@ namespace SPCRSkirt.Deform
             if (next < needed) next = needed;
             _otherCharSources = new DynamicBoneCollider[next];
             _otherCharOwners = new ChaControl[next];
+            _otherCharSourceParts = new BodyColliderPartMask[next];
         }
 
         private void EnsureOtherColliderCapacity(int needed)
