@@ -218,5 +218,44 @@ namespace SPCRSkirt.Core
             if (chainIndex != pickChainIndex) return false;
             return Math.Abs(depthRatio - pickDepthRatio) < epsilon;
         }
+
+        /// <summary>
+        /// StudioItem のワールド座標をスケール非依存で算出する:
+        /// <c>targetPos + targetRot * localOffset</c>。
+        /// <c>Transform.TransformPoint</c> は親の非一様／縮小スケールで LocalOffset を歪めるため使わない（E9）。
+        /// Unity 非依存の float/ref 版で、KK net35・オフラインテスト両対応。
+        /// </summary>
+        public static void ComputeGrabTargetPosition(
+            float posX, float posY, float posZ,
+            float rotX, float rotY, float rotZ, float rotW,
+            float offsetX, float offsetY, float offsetZ,
+            out float resultX, out float resultY, out float resultZ)
+        {
+            // q * v（クォータニオン回転の標準展開）。SkirtQuat.InverseRotate の共役なし版。
+            float tx = 2f * (rotY * offsetZ - rotZ * offsetY);
+            float ty = 2f * (rotZ * offsetX - rotX * offsetZ);
+            float tz = 2f * (rotX * offsetY - rotY * offsetX);
+            float rx = offsetX + rotW * tx + (rotY * tz - rotZ * ty);
+            float ry = offsetY + rotW * ty + (rotZ * tx - rotX * tz);
+            float rz = offsetZ + rotW * tz + (rotX * ty - rotY * tx);
+            resultX = posX + rx;
+            resultY = posY + ry;
+            resultZ = posZ + rz;
+        }
+
+        /// <summary>
+        /// 外部 Grab ターゲットのキャッシュ署名
+        /// (TargetType, TargetObjectKey, TargetSubPath, TargetGroupId) が前回から変化したかを値比較する。
+        /// 文字列は Ordinal・null を空文字へ正規化。キャッシュ破棄＋スロットロック解除トリガ用。
+        /// </summary>
+        public static bool ExternalSignatureChanged(
+            int typeA, int keyA, string subPathA, string groupIdA,
+            int typeB, int keyB, string subPathB, string groupIdB)
+        {
+            if (typeA != typeB || keyA != keyB) return true;
+            if (!string.Equals(subPathA ?? string.Empty, subPathB ?? string.Empty, StringComparison.Ordinal)) return true;
+            if (!string.Equals(groupIdA ?? string.Empty, groupIdB ?? string.Empty, StringComparison.Ordinal)) return true;
+            return false;
+        }
     }
 }

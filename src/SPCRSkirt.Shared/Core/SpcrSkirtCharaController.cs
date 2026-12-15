@@ -13,7 +13,9 @@ using KKAPI;
 using KKAPI.Chara;
 using KKAPI.Maker;
 using KKAPI.Studio;
+using KKAPI.Utilities;
 using SPCR;
+using Studio;
 using UnityEngine;
 
 namespace SPCRSkirt.Core
@@ -101,6 +103,28 @@ namespace SPCRSkirt.Core
         private readonly bool[] _grabRearmRequired = new bool[MaxGrabSlots];
 
         /// <summary>
+        /// 外部 Grab ターゲット（他キャラ手・Studio アイテム/FK）のランタイム解決キャッシュ。
+        /// 毎フレーム LateUpdate で dicObjectCtrl 検索・GuideObjectManager.selectObject を呼ばないための値型固定長配列（E8 ゼロ GC）。
+        /// </summary>
+        private struct ExternalGrabSlotCache
+        {
+            public SkirtGrabTargetType CachedType;
+            public int CachedObjectKey;
+            public string CachedSubPath;
+            public string CachedTargetGroupId;
+            public ObjectCtrlInfo CachedOci;
+            public ChaControl CachedOtherCha;
+            public GameObject CachedBodyBoneRoot;
+            public Transform CachedThumb;
+            public Transform CachedIndex;
+            public Transform CachedHandOrItem;
+            public int NextRetryFrame;
+            public bool IsResolved;
+        }
+
+        private readonly ExternalGrabSlotCache[] _externalGrabCache = new ExternalGrabSlotCache[MaxGrabSlots];
+
+        /// <summary>
         /// Auto 解決された対象グループ ID（ランタイム volatile・設定へ書き戻さない）。
         /// 空文字は未解決。slot.TargetGroupId が非空のときは常にその値。
         /// </summary>
@@ -163,6 +187,7 @@ namespace SPCRSkirt.Core
             _sceneConfigAppliedFrame = Time.frameCount;
             _sceneConfigSettleFrames = SceneRestoreSettleFrames;
             Config = sceneConfig.Clone();
+            Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
             ClearGrabRearmFlags();
             _hasModifiedData = true;
             SaveConfigToClothesExtData();
@@ -277,7 +302,16 @@ namespace SPCRSkirt.Core
                   .Append(":en=").Append(slot.Enabled ? 1 : 0)
                   .Append(",w=").Append(slot.Weight.ToString("F2", CultureInfo.InvariantCulture))
                   .Append(",c=").Append(slot.ChainIndex)
-                  .Append(",d=").Append(slot.DepthRatio.ToString("F2", CultureInfo.InvariantCulture));
+                  .Append(",d=").Append(slot.DepthRatio.ToString("F2", CultureInfo.InvariantCulture))
+                  .Append(",t=").Append(slot.TargetType);
+
+                // Phase 2 診断拡張: 外部種別のみ dicKey、非空の FK サブパス／ターゲットグループを追記。
+                if (SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType))
+                    sb.Append(",key=").Append(slot.TargetObjectKey);
+                if (!string.IsNullOrEmpty(slot.TargetSubPath))
+                    sb.Append(",sub=").Append(slot.TargetSubPath);
+                if (!string.IsNullOrEmpty(slot.TargetGroupId))
+                    sb.Append(",grp=").Append(slot.TargetGroupId);
             }
             return sb.ToString();
         }
@@ -309,11 +343,10 @@ namespace SPCRSkirt.Core
 
                 if (!_grabActive[i] && !configured) continue;
 
+                // E4: 衣装変化で抑制するスロットの解決グループ・全インスタンス Auto ロックも確実にクリア。
+                // _grabRearmRequired は ResetGrabSlotLock が触れないため true を維持する。
                 _grabRearmRequired[i] = true;
-                _grabActive[i] = false;
-                _grabLocked[i] = false;
-                _grabInstanceIndex[i] = -1;
-                _grabPointIndex[i] = -1;
+                ResetGrabSlotLock(i);
             }
         }
 
@@ -414,6 +447,7 @@ namespace SPCRSkirt.Core
             RefreshDetectedSlots();
             ResolveGrabBones();
             ResetGrabLocks();
+            Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
 
             if (outfitRearm && !IsSceneConfigSettling())
             {
@@ -662,6 +696,158 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(1);
+                if (slot == null) return;
+                var offset = slot.LocalOffset;
+                if (offset == null)
+                {
+                    offset = new Vector3Dto(0f, 0f, 0f);
+                    slot.LocalOffset = offset;
+                }
+                float x = Mathf.Clamp(value.x, -0.30f, 0.30f);
+                float y = Mathf.Clamp(value.y, -0.30f, 0.30f);
+                float z = Mathf.Clamp(value.z, -0.30f, 0.30f);
+                if (!GctValueGate.VectorChanged(offset.X, offset.Y, offset.Z, x, y, z)) return;
+                offset.X = x;
+                offset.Y = y;
+                offset.Z = z;
+                _hasModifiedData = true;
+            }
+        }
+
+        public bool Grab2Enabled
+        {
+            get { var slot = GetGrabSlot(2); return slot != null && slot.Enabled; }
+            set { var slot = GetGrabSlot(2); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
+        }
+
+        public float Grab2Weight
+        {
+            get { var slot = GetGrabSlot(2); return slot != null ? slot.Weight : 0f; }
+            set
+            {
+                var slot = GetGrabSlot(2);
+                if (slot == null) return;
+                float clamped = Mathf.Clamp01(value);
+                if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
+                slot.Weight = clamped;
+                _hasModifiedData = true;
+            }
+        }
+
+        public int Grab2Chain
+        {
+            get { var slot = GetGrabSlot(2); return slot != null ? slot.ChainIndex : -1; }
+            set
+            {
+                var slot = GetGrabSlot(2);
+                if (slot == null) return;
+                int clamped = Mathf.Clamp(value, -1, 63);
+                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
+                slot.ChainIndex = clamped;
+                _hasModifiedData = true;
+            }
+        }
+
+        public float Grab2Depth
+        {
+            get { var slot = GetGrabSlot(2); return slot != null ? slot.DepthRatio : 0.85f; }
+            set
+            {
+                var slot = GetGrabSlot(2);
+                if (slot == null) return;
+                float clamped = Mathf.Clamp(value, 0.00f, 1.00f);
+                if (!GctValueGate.FloatChanged(slot.DepthRatio, clamped)) return;
+                slot.DepthRatio = clamped;
+                _hasModifiedData = true;
+            }
+        }
+
+        public Vector3 Grab2Offset
+        {
+            get
+            {
+                var slot = GetGrabSlot(2);
+                return slot != null && slot.LocalOffset != null ? slot.LocalOffset.ToVector3() : Vector3.zero;
+            }
+            set
+            {
+                var slot = GetGrabSlot(2);
+                if (slot == null) return;
+                var offset = slot.LocalOffset;
+                if (offset == null)
+                {
+                    offset = new Vector3Dto(0f, 0f, 0f);
+                    slot.LocalOffset = offset;
+                }
+                float x = Mathf.Clamp(value.x, -0.30f, 0.30f);
+                float y = Mathf.Clamp(value.y, -0.30f, 0.30f);
+                float z = Mathf.Clamp(value.z, -0.30f, 0.30f);
+                if (!GctValueGate.VectorChanged(offset.X, offset.Y, offset.Z, x, y, z)) return;
+                offset.X = x;
+                offset.Y = y;
+                offset.Z = z;
+                _hasModifiedData = true;
+            }
+        }
+
+        public bool Grab3Enabled
+        {
+            get { var slot = GetGrabSlot(3); return slot != null && slot.Enabled; }
+            set { var slot = GetGrabSlot(3); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
+        }
+
+        public float Grab3Weight
+        {
+            get { var slot = GetGrabSlot(3); return slot != null ? slot.Weight : 0f; }
+            set
+            {
+                var slot = GetGrabSlot(3);
+                if (slot == null) return;
+                float clamped = Mathf.Clamp01(value);
+                if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
+                slot.Weight = clamped;
+                _hasModifiedData = true;
+            }
+        }
+
+        public int Grab3Chain
+        {
+            get { var slot = GetGrabSlot(3); return slot != null ? slot.ChainIndex : -1; }
+            set
+            {
+                var slot = GetGrabSlot(3);
+                if (slot == null) return;
+                int clamped = Mathf.Clamp(value, -1, 63);
+                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
+                slot.ChainIndex = clamped;
+                _hasModifiedData = true;
+            }
+        }
+
+        public float Grab3Depth
+        {
+            get { var slot = GetGrabSlot(3); return slot != null ? slot.DepthRatio : 0.85f; }
+            set
+            {
+                var slot = GetGrabSlot(3);
+                if (slot == null) return;
+                float clamped = Mathf.Clamp(value, 0.00f, 1.00f);
+                if (!GctValueGate.FloatChanged(slot.DepthRatio, clamped)) return;
+                slot.DepthRatio = clamped;
+                _hasModifiedData = true;
+            }
+        }
+
+        public Vector3 Grab3Offset
+        {
+            get
+            {
+                var slot = GetGrabSlot(3);
+                return slot != null && slot.LocalOffset != null ? slot.LocalOffset.ToVector3() : Vector3.zero;
+            }
+            set
+            {
+                var slot = GetGrabSlot(3);
                 if (slot == null) return;
                 var offset = slot.LocalOffset;
                 if (offset == null)
@@ -1011,6 +1197,150 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// Studio 側で外部ターゲット（他キャラ手・Studio アイテム/FK）が削除されたときに
+        /// <see cref="SpcrSkirtSceneController"/> の OnObjectDeleted から呼ばれる（D4/E1）。
+        /// Config 側の Key/SubPath は ClearExternalGrabTargetsByKey でクリア済み。
+        /// ここでは当該スロットのランタイム ロック・解決グループ・全インスタンスの Auto ピンを即解除し、
+        /// ワールド目標をゼロへ戻してから衣装 ExtData へ保存する。TargetType/Enabled/Weight 等は維持される。
+        /// </summary>
+        public void OnExternalGrabTargetDeleted(int slot)
+        {
+            if (slot < 0 || slot >= MaxGrabSlots) return;
+
+            // 外部ターゲット解決キャッシュを即時破棄し、次回 UpdateGrabTargets で再解決させる（D4）。
+            if (slot >= 0 && slot < _externalGrabCache.Length)
+            {
+                _externalGrabCache[slot] = default(ExternalGrabSlotCache);
+            }
+            ResetGrabSlotLock(slot);
+            if (_grabTargets != null && slot < _grabTargets.Length) _grabTargets[slot] = Vector3.zero;
+
+            _hasModifiedData = true;
+            SaveConfigToClothesExtData();
+        }
+
+        /// <summary>
+        /// ペースト／一括適用時に全 Grab スロットの外部ターゲット解決キャッシュ・ロック・解決グループを即時クリアする（E7）。
+        /// Config の値は変更しない。署名変化検知でも次フレームに同様のクリアが走るが、ペースト直後の残留ロック／キャッシュを
+        /// 確実に消すための明示 API。
+        /// </summary>
+        public void ResetAllGrabRuntimeCaches()
+        {
+            for (int i = 0; i < MaxGrabSlots; i++)
+            {
+                if (i < _externalGrabCache.Length)
+                {
+                    _externalGrabCache[i] = default(ExternalGrabSlotCache);
+                }
+                ResetGrabSlotLock(i);
+            }
+        }
+
+        /// <summary>
+        /// Grab ウィンドウのヘッダ [Pick] ボタン有効化用の軽量判定（Task 2.3）。
+        /// OnGUI 表示中にのみ呼ばれ、E8 の selectObject / selectNode は使わない。
+        /// 外部ターゲット未設定(-1)・Studio 外・未解決キャッシュ無しで Key も無い場合のみ false。
+        /// Missing ID 等の厳密な解決可否は Pick 実行時の TryGetGrabTarget に委ね、OnGUI での dicObjectCtrl 全探索は避ける（Level 1 軌道修正）。
+        /// </summary>
+        public bool CanResolveGrabTargetPosition(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
+            var slot = GetGrabSlot(slotIndex);
+            if (slot == null) return false;
+
+            var type = slot.TargetType;
+
+            // None は掴む対象が無いため常に false（[Pick] ボタン無効）。
+            if (type == SkirtGrabTargetType.None) return false;
+
+            // 自キャラ左右手は、その手ボーンが解決済みかどうかで判定する。
+            if (type == SkirtGrabTargetType.SelfLeftHand)
+            {
+                return (_grabLeftThumb != null && _grabLeftIndex != null) || _grabLeftHand != null;
+            }
+            if (type == SkirtGrabTargetType.SelfRightHand)
+            {
+                return (_grabRightThumb != null && _grabRightIndex != null) || _grabRightHand != null;
+            }
+
+            // 外部 3 種（他キャラ手・Studio アイテム/FK）。Studio 外・Key 未設定は解決不能。
+            if (!SPCRSkirtConfig.IsExternalGrabTargetType(type)) return false;
+            if (!StudioAPI.InsideStudio || slot.TargetObjectKey < 0) return false;
+
+            // 解決済みキャッシュが生存 Transform を保持していれば true。
+            if (slotIndex < _externalGrabCache.Length)
+            {
+                var cached = _externalGrabCache[slotIndex];
+                if (cached.IsResolved && cached.CachedHandOrItem != null) return true;
+            }
+
+            // 未キャッシュ: dicObjectCtrl へ Key が実在するか O(1) ContainsKey（ゼロ GC）で判定する。
+            // 全探索や selectObject は使わない（OnGUI 毎フレームの GC 確保を避ける）。
+            return Studio.Studio.IsInstance() &&
+                   Studio.Studio.Instance.dicObjectCtrl != null &&
+                   Studio.Studio.Instance.dicObjectCtrl.ContainsKey(slot.TargetObjectKey);
+        }
+
+        private struct HandBoneSet
+        {
+            public Transform ThumbTip;
+            public Transform IndexTip;
+            public Transform Hand;
+        }
+
+        /// <summary>
+        /// 男女両対応（cf_j_* / cm_j_* / 簡易 a_n_hand_* リグ）の手・指ボーンを初回走査で解決する。
+        /// 自キャラ <see cref="ResolveGrabBones"/> と外部他キャラ解決の両方で共用する（B.1 / G8）。
+        /// バニラ KK/KKS 男性素体は cf_j_ 命名だが、Mod 移植リグ・簡易骨格の cm_j_ / a_n_ も拾う。
+        /// cf_j_ を最優先し、無い役割のみ cm_j_ / a_n_ フォールバックで埋める。
+        /// </summary>
+        private static bool TryResolveCharacterHandBones(ChaControl cha, out HandBoneSet left, out HandBoneSet right)
+        {
+            left = default(HandBoneSet);
+            right = default(HandBoneSet);
+            if (cha == null || cha.objBodyBone == null) return false;
+
+            // a_n_hand_* は簡易リグ用の最終フォールバック。走査順で cf/cm を上書きしないよう
+            // 別変数で受け、全 Transform 走査後に Hand が未確定の場合のみ採用する
+            // （cf_j_hand > cm_j_hand > a_n_hand の優先順を走査順非依存で確定する）。
+            Transform aNLeftHand = null;
+            Transform aNRightHand = null;
+
+            var transforms = cha.objBodyBone.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < transforms.Length; i++)
+            {
+                var tr = transforms[i];
+                if (tr == null) continue;
+                switch (tr.name)
+                {
+                // Left: cf 最優先、cm は cf 未設定時のフォールバック。a_n は走査後にまとめて判定。
+                case "cf_j_thumb03_L": left.ThumbTip = tr; break;
+                case "cm_j_thumb03_L": if (left.ThumbTip == null) left.ThumbTip = tr; break;
+                case "cf_j_index03_L": left.IndexTip = tr; break;
+                case "cm_j_index03_L": if (left.IndexTip == null) left.IndexTip = tr; break;
+                case "cf_j_hand_L": left.Hand = tr; break;
+                case "cm_j_hand_L": if (left.Hand == null) left.Hand = tr; break;
+                case "a_n_hand_L": aNLeftHand = tr; break;
+                // Right
+                case "cf_j_thumb03_R": right.ThumbTip = tr; break;
+                case "cm_j_thumb03_R": if (right.ThumbTip == null) right.ThumbTip = tr; break;
+                case "cf_j_index03_R": right.IndexTip = tr; break;
+                case "cm_j_index03_R": if (right.IndexTip == null) right.IndexTip = tr; break;
+                case "cf_j_hand_R": right.Hand = tr; break;
+                case "cm_j_hand_R": if (right.Hand == null) right.Hand = tr; break;
+                case "a_n_hand_R": aNRightHand = tr; break;
+                }
+            }
+
+            if (left.Hand == null) left.Hand = aNLeftHand;
+            if (right.Hand == null) right.Hand = aNRightHand;
+
+            return left.Hand != null || right.Hand != null ||
+                   left.ThumbTip != null || right.ThumbTip != null ||
+                   left.IndexTip != null || right.IndexTip != null;
+        }
+
         private void ResolveGrabBones()
         {
             _grabLeftThumb = null;
@@ -1020,29 +1350,49 @@ namespace SPCRSkirt.Core
             _grabRightIndex = null;
             _grabRightHand = null;
 
-            if (ChaControl == null || ChaControl.objBodyBone == null) return;
-
-            var transforms = ChaControl.objBodyBone.GetComponentsInChildren<Transform>(true);
-            for (int i = 0; i < transforms.Length; i++)
+            HandBoneSet left;
+            HandBoneSet right;
+            if (TryResolveCharacterHandBones(ChaControl, out left, out right))
             {
-                var tr = transforms[i];
-                if (tr == null) continue;
-                switch (tr.name)
-                {
-                case "cf_j_thumb03_L": _grabLeftThumb = tr; break;
-                case "cf_j_index03_L": _grabLeftIndex = tr; break;
-                case "cf_j_hand_L": _grabLeftHand = tr; break;
-                case "cf_j_thumb03_R": _grabRightThumb = tr; break;
-                case "cf_j_index03_R": _grabRightIndex = tr; break;
-                case "cf_j_hand_R": _grabRightHand = tr; break;
-                }
+                _grabLeftThumb = left.ThumbTip;
+                _grabLeftIndex = left.IndexTip;
+                _grabLeftHand = left.Hand;
+                _grabRightThumb = right.ThumbTip;
+                _grabRightIndex = right.IndexTip;
+                _grabRightHand = right.Hand;
             }
         }
 
-        private bool TryGetGrabTarget(SkirtGrabTargetType targetType, out Vector3 target, out Transform basis)
+        private static bool ComputeHandTarget(Transform thumb, Transform index, Transform hand, out Vector3 target, out Transform basis)
+        {
+            if (thumb != null && index != null)
+            {
+                target = (thumb.position + index.position) * 0.5f;
+                basis = index;
+                return true;
+            }
+            if (hand != null)
+            {
+                target = hand.position;
+                basis = hand;
+                return true;
+            }
+            target = Vector3.zero;
+            basis = null;
+            return false;
+        }
+
+        private bool TryGetGrabTarget(int slotIndex, SkirtGrabSlotConfig cfg, SkirtGrabTargetType targetType, out Vector3 target, out Transform basis)
         {
             target = Vector3.zero;
             basis = null;
+
+            if (targetType == SkirtGrabTargetType.OtherCharaLeftHand ||
+                targetType == SkirtGrabTargetType.OtherCharaRightHand ||
+                targetType == SkirtGrabTargetType.StudioItem)
+            {
+                return TryResolveExternalGrabTarget(slotIndex, cfg, targetType, out target, out basis);
+            }
 
             Transform thumb;
             Transform index;
@@ -1063,19 +1413,169 @@ namespace SPCRSkirt.Core
                 return false;
             }
 
-            if (thumb != null && index != null)
+            return ComputeHandTarget(thumb, index, hand, out target, out basis);
+        }
+
+        /// <summary>
+        /// 他キャラ手・Studio アイテム/FK のランタイム解決（Studio 専用・LateUpdate/OnGUI 共通）。
+        /// E8: 毎フレームの GuideObjectManager.Instance.selectObject / TreeNodeCtrl.selectNode は使わず、
+        /// キャッシュヒット時は Transform 生存・表示のみ、新規解決は dicObjectCtrl と rootTransform.Find のみ。
+        /// parentGuide 遡りによる FK SubPath 抽出は OnGUI の [Pick Object] 待機（Task 2.3）限定で、ここでは行わない。
+        /// </summary>
+        private bool TryResolveExternalGrabTarget(int slotIndex, SkirtGrabSlotConfig cfg, SkirtGrabTargetType targetType, out Vector3 target, out Transform basis)
+        {
+            target = Vector3.zero;
+            basis = null;
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots || cfg == null) return false;
+            if (!StudioAPI.InsideStudio) return false;
+
+            ref ExternalGrabSlotCache cache = ref _externalGrabCache[slotIndex];
+            int frame = Time.frameCount;
+
+            // 署名変化（種別・Key・SubPath・GroupId）でキャッシュ破棄＋当該スロットのロック解除。
+            if (SkirtGrabMath.ExternalSignatureChanged(
+                    (int)cache.CachedType, cache.CachedObjectKey, cache.CachedSubPath, cache.CachedTargetGroupId,
+                    (int)targetType, cfg.TargetObjectKey, cfg.TargetSubPath, cfg.TargetGroupId))
             {
-                target = (thumb.position + index.position) * 0.5f;
-                basis = index;
+                cache = default(ExternalGrabSlotCache);
+                ResetGrabSlotLock(slotIndex);
+
+                // リセット直後に現在の署名を同期する。これが無いと、欠損 ID 等で解決が失敗して
+                // NextRetryFrame が 30F 先へ設定されても、次フレームに「default 署名 vs 現在の cfg」が
+                // 再び不一致と判定されて cache ごと NextRetryFrame が 0 へ戻り、30F スロットリングが
+                // 毎フレーム無効化され ResetGrabSlotLock が連発される。同期後は失敗時のみリトライ待機へ入る。
+                cache.CachedType = targetType;
+                cache.CachedObjectKey = cfg.TargetObjectKey;
+                cache.CachedSubPath = cfg.TargetSubPath ?? string.Empty;
+                cache.CachedTargetGroupId = cfg.TargetGroupId ?? string.Empty;
+            }
+
+            // ---- キャッシュヒット: dicObjectCtrl 検索なし（ゼロ GC） ----
+            if (cache.IsResolved)
+            {
+                if (targetType == SkirtGrabTargetType.StudioItem)
+                {
+                    // D2: アイテム/フォルダは目アイコン OFF でも activeInHierarchy が true のまま。Transform 生存のみで追従継続。
+                    if (cache.CachedHandOrItem != null)
+                    {
+                        target = cache.CachedHandOrItem.position;
+                        basis = cache.CachedHandOrItem;
+                        return true;
+                    }
+                    cache.IsResolved = false;
+                }
+                else
+                {
+                    bool bodyAlive = cache.CachedOtherCha != null &&
+                                    cache.CachedBodyBoneRoot == cache.CachedOtherCha.objBodyBone &&
+                                    cache.CachedHandOrItem != null;
+                    if (bodyAlive)
+                    {
+                        // D2: 他キャラは visibleAll と、ComputeHandTarget が実際に位置・basis を読む
+                        // Transform の activeInHierarchy で生存判定する。thumb+index 両在時は中点・basis=index
+                        // なので index を、それ以外はフォールバック代表（hand ?? index ?? thumb = CachedHandOrItem）
+                        // の active を見る。非表示なら一時解放し、再表示で自動復帰する。
+                        Transform hitVisibilityTr = (cache.CachedThumb != null && cache.CachedIndex != null)
+                            ? cache.CachedIndex
+                            : cache.CachedHandOrItem;
+                        if (cache.CachedOtherCha.visibleAll && hitVisibilityTr.gameObject.activeInHierarchy)
+                        {
+                            return ComputeHandTarget(cache.CachedThumb, cache.CachedIndex, cache.CachedHandOrItem, out target, out basis);
+                        }
+                        return false;
+                    }
+                    cache.IsResolved = false; // 素体差替・Transform 喪失 → 再解決へ
+                }
+            }
+
+            // ---- 新規/再解決: 30F スロットリングと Key ガード ----
+            if (frame < cache.NextRetryFrame) return false;
+            int key = cfg.TargetObjectKey;
+            if (key < 0) return false;
+
+            if (!Studio.Studio.IsInstance() ||
+                !Studio.Studio.Instance.dicObjectCtrl.TryGetValue(key, out ObjectCtrlInfo oci) || oci == null)
+            {
+                cache.NextRetryFrame = frame + 30;
+                return false;
+            }
+
+            string subPath = cfg.TargetSubPath ?? string.Empty;
+            string groupId = cfg.TargetGroupId ?? string.Empty;
+
+            if (targetType == SkirtGrabTargetType.StudioItem)
+            {
+                Transform root = null;
+                if (oci is OCIItem ociItem && ociItem.objectItem != null) root = ociItem.objectItem.transform;
+                else if (oci is OCIFolder ociFolder && ociFolder.objectItem != null) root = ociFolder.objectItem.transform;
+                else if (oci.guideObject != null) root = oci.guideObject.transformTarget;
+
+                if (root == null) { cache.NextRetryFrame = frame + 30; return false; } // OCIText 等 transform 無し
+
+                Transform itemTr = root;
+                if (subPath.Length > 0)
+                {
+                    // E10: FK パス解決失敗時はルートへフォールバックせず失敗扱い（原点への急ジャンプ防止）。
+                    Transform found = root.Find(subPath);
+                    if (found == null) { cache.NextRetryFrame = frame + 30; return false; }
+                    itemTr = found;
+                }
+
+                cache.CachedType = targetType; cache.CachedObjectKey = key;
+                cache.CachedSubPath = subPath; cache.CachedTargetGroupId = groupId;
+                cache.CachedOci = oci; cache.CachedHandOrItem = itemTr;
+                cache.CachedOtherCha = null; cache.CachedBodyBoneRoot = null;
+                cache.CachedThumb = null; cache.CachedIndex = null;
+                cache.IsResolved = true; cache.NextRetryFrame = 0;
+
+                target = itemTr.position;
+                basis = itemTr;
                 return true;
             }
-            if (hand != null)
+
+            // 他キャラ左右手
+            if (!(oci is OCIChar otherOci) || otherOci.charInfo == null || otherOci.charInfo.objBodyBone == null)
             {
-                target = hand.position;
-                basis = hand;
-                return true;
+                cache.NextRetryFrame = frame + 30;
+                return false;
             }
-            return false;
+            // 自己参照遮断（E7）: 自分自身の手を外部経路で掴まない。
+            if (otherOci.charInfo == this.ChaControl) return false;
+
+            if (!TryResolveCharacterHandBones(otherOci.charInfo, out HandBoneSet hl, out HandBoneSet hr))
+            {
+                cache.NextRetryFrame = frame + 30;
+                return false;
+            }
+
+            HandBoneSet set = targetType == SkirtGrabTargetType.OtherCharaLeftHand ? hl : hr;
+            Transform thumb = set.ThumbTip;
+            Transform index = set.IndexTip;
+            Transform hand = set.Hand;
+            // CachedHandOrItem には ComputeHandTarget の hand 引数へ渡す代表 Transform を格納する。
+            // ComputeHandTarget は thumb+index 両在時のみ中点を使い、それ以外は hand へフォールバックする
+            // ため優先順は hand ?? index ?? thumb とする。旧 index ?? hand ?? thumb では、thumb 欠落・
+            // index/hand 在時に index が hand 引数として渡り、中点不能時の位置が hand でなく index になり、
+            // キャッシュヒット時の ComputeHandTarget フォールバック優先順と食い違っていた。
+            Transform rep = hand ?? index ?? thumb;
+            if (rep == null) { cache.NextRetryFrame = frame + 30; return false; }
+
+            // 表示判定は ComputeHandTarget が実際に位置・basis を読む Transform で行う。
+            // thumb+index 両在時は basis=index なので index の active を、それ以外は代表 rep の active を見る。
+            Transform visibilityTr = (thumb != null && index != null) ? index : rep;
+            bool visible = otherOci.charInfo.visibleAll && visibilityTr.gameObject.activeInHierarchy;
+
+            cache.CachedType = targetType; cache.CachedObjectKey = key;
+            cache.CachedSubPath = subPath; cache.CachedTargetGroupId = groupId;
+            cache.CachedOci = oci; cache.CachedOtherCha = otherOci.charInfo;
+            cache.CachedBodyBoneRoot = otherOci.charInfo.objBodyBone;
+            cache.CachedThumb = thumb; cache.CachedIndex = index; cache.CachedHandOrItem = rep;
+            cache.IsResolved = true; cache.NextRetryFrame = 0;
+
+            // D2: 非表示の間は掴み位置を返さず一時解放。キャッシュと Transform は保持され再表示で自動復帰。
+            if (!visible) return false;
+
+            return ComputeHandTarget(thumb, index, rep, out target, out basis);
         }
 
         private void UpdateGrabTargets()
@@ -1096,10 +1596,10 @@ namespace SPCRSkirt.Core
 
                 if (suppress)
                 {
-                    _grabActive[s] = false;
-                    _grabLocked[s] = false;
-                    _grabInstanceIndex[s] = -1;
-                    _grabPointIndex[s] = -1;
+                    // E4: リアーム抑制（衣装変化等）では当該スロットのロック・解決グループ・
+                    // 全インスタンスの Auto ロックを ResetGrabSlotLock で確実にクリアする。
+                    // _grabRearmRequired は EvaluateGrabRearm が次フレーム値を既に設定済みのため触らない。
+                    ResetGrabSlotLock(s);
                     continue;
                 }
 
@@ -1108,7 +1608,7 @@ namespace SPCRSkirt.Core
                 {
                     Vector3 target;
                     Transform basis;
-                    if (TryGetGrabTarget(rearmSlot.TargetType, out target, out basis))
+                    if (TryGetGrabTarget(s, rearmSlot, rearmSlot.TargetType, out target, out basis))
                     {
                         var offsetDto = rearmSlot.LocalOffset;
                         if (offsetDto != null)
@@ -1129,9 +1629,9 @@ namespace SPCRSkirt.Core
                 _grabActive[s] = active;
                 if (!active)
                 {
-                    _grabLocked[s] = false;
-                    _grabInstanceIndex[s] = -1;
-                    _grabPointIndex[s] = -1;
+                    // E4: 解決失敗・非表示・対象喪失へ遷移したスロットのロックと解決グループ、
+                    // 全インスタンスの Auto ロックを残留させない（再表示・再 Pick で再解決される）。
+                    ResetGrabSlotLock(s);
                 }
             }
 
@@ -1145,7 +1645,7 @@ namespace SPCRSkirt.Core
 
             Vector3 target;
             Transform basis;
-            if (!TryGetGrabTarget(slot.TargetType, out target, out basis)) return false;
+            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out basis)) return false;
 
             if (slot.LocalOffset != null)
             {
@@ -1281,6 +1781,42 @@ namespace SPCRSkirt.Core
                 string targetGroupId = !string.IsNullOrEmpty(cfg.TargetGroupId)
                     ? cfg.TargetGroupId
                     : (_grabResolvedGroupId[slot] ?? string.Empty);
+
+                // E5: シーン再読込・Rebuild 後に Auto（TargetGroupId==""）の解決グループが空へ戻っても、
+                // 記録済みアンカーまたは最近傍 AllowGrab グループから再確定し、全 AllowGrab グループの
+                // 無差別同時掴みを防ぐ。明示 TargetGroupId 指定時はそれを優先し再確定しない。
+                if (string.IsNullOrEmpty(cfg.TargetGroupId) && string.IsNullOrEmpty(targetGroupId))
+                {
+                    string reResolved = null;
+
+                    // アンカーに一致する稼働インスタンスの PhysicsGroupId を優先採用する。
+                    for (int ii = 0; ii < _instances.Count; ii++)
+                    {
+                        var anchorInst = _instances[ii];
+                        if (anchorInst == null) continue;
+                        // 後からグループの AllowGrab が false へ変更された場合、旧アンカーを再採用せず
+                        // 最近傍 AllowGrab グループへのフォールバック（下）へ確実に流す（E5 補強）。
+                        if (!IsInstanceGrabAllowed(anchorInst, string.Empty)) continue;
+                        if (FindAnchorForInstance(cfg.Anchors, anchorInst) == null) continue;
+                        if (!string.IsNullOrEmpty(anchorInst.PhysicsGroupId))
+                        {
+                            reResolved = anchorInst.PhysicsGroupId;
+                            break;
+                        }
+                    }
+
+                    // アンカーから引けない場合は現在の手位置から最寄りの AllowGrab グループを 1 つ解決する。
+                    if (string.IsNullOrEmpty(reResolved))
+                    {
+                        reResolved = ResolveGrabTargetGroupId(cfg, target);
+                    }
+
+                    if (!string.IsNullOrEmpty(reResolved))
+                    {
+                        _grabResolvedGroupId[slot] = reResolved;
+                        targetGroupId = reResolved;
+                    }
+                }
 
                 // 記録済みアンカーがあれば決定論的に使う（Timeline シーク耐性 100%・B9 反映）。
                 bool useAnchors = SkirtGrabMath.IsPickAnchorUnchanged(
@@ -1740,6 +2276,72 @@ namespace SPCRSkirt.Core
                     $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} Depth={slot.DepthRatio:F3}" +
                     $" TargetGroup='{slot.TargetGroupId}' ResolvedGroup='{_grabResolvedGroupId[i] ?? ""}' Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
                     $" Active={_grabActive[i]} Instance={_grabInstanceIndex[i]} Point={_grabPointIndex[i]}");
+
+                // Phase 2 診断拡張: 外部参照キー/FK パス・ランタイム解決キャッシュ・ワールド目標・Anchors を追記する。
+                string subPathText = string.IsNullOrEmpty(slot.TargetSubPath) ? "<empty>" : slot.TargetSubPath;
+
+                string anchorsText;
+                if (slot.Anchors == null || slot.Anchors.Count == 0)
+                {
+                    anchorsText = "0";
+                }
+                else
+                {
+                    var anchorBuilder = new StringBuilder();
+                    anchorBuilder.Append('[');
+                    for (int ai = 0; ai < slot.Anchors.Count; ai++)
+                    {
+                        var anchor = slot.Anchors[ai];
+                        if (ai > 0) anchorBuilder.Append(';');
+                        if (anchor == null)
+                        {
+                            anchorBuilder.Append("<null>");
+                            continue;
+                        }
+                        anchorBuilder.Append('\'').Append(anchor.SlotKey ?? string.Empty).Append('\'')
+                                     .Append("/ch").Append(anchor.ChainIndex)
+                                     .Append("/d").Append(anchor.DepthRatio.ToString("F2", CultureInfo.InvariantCulture));
+                    }
+                    anchorBuilder.Append(']');
+                    anchorsText = anchorBuilder.ToString();
+                }
+
+                bool cacheResolved = false;
+                int cacheKey = -1;
+                int nextRetryFrame = 0;
+                string resolvedTarget = "<no-cache>";
+                if (i < _externalGrabCache.Length)
+                {
+                    var ec = _externalGrabCache[i];
+                    cacheResolved = ec.IsResolved;
+                    cacheKey = ec.CachedObjectKey;
+                    nextRetryFrame = ec.NextRetryFrame;
+                    if (ec.IsResolved)
+                    {
+                        if (ec.CachedOtherCha != null)
+                        {
+                            string handOrItem = ec.CachedHandOrItem != null ? ec.CachedHandOrItem.name : "<null>";
+                            resolvedTarget = $"Chara '{ec.CachedOtherCha.name}' hand='{handOrItem}'";
+                        }
+                        else if (ec.CachedHandOrItem != null)
+                        {
+                            resolvedTarget = $"Item/FK '{ec.CachedHandOrItem.name}'";
+                        }
+                        else
+                        {
+                            resolvedTarget = "<resolved but no live transform>";
+                        }
+                    }
+                    else
+                    {
+                        resolvedTarget = $"<unresolved, nextRetryFrame={nextRetryFrame}>";
+                    }
+                }
+
+                var worldPos = _grabTargets[i];
+                sb.AppendLine(
+                    $"      Key={slot.TargetObjectKey} SubPath='{subPathText}' CacheResolved={cacheResolved} (cacheKey={cacheKey})" +
+                    $" ResolvedTarget={resolvedTarget} WorldPos=({worldPos.x:F3},{worldPos.y:F3},{worldPos.z:F3}) Anchors={anchorsText}");
             }
 
             string text = sb.ToString();
@@ -1811,6 +2413,9 @@ namespace SPCRSkirt.Core
                     var loaded = SPCRSkirtConfig.FromXml(xml);
                     if (loaded != null)
                     {
+                        // D5/E6: カード／コーデ単体読込では Studio シーンの外部 dicKey を孤立参照として無効化する。
+                        // シーンロード／複製（ApplySceneConfig 経由のリマップ）では呼ばない。
+                        loaded.SanitizeOrphanExternalGrabTargets();
                         Config = loaded;
                         _hasModifiedData = true;
                         return;
