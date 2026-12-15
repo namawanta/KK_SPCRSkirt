@@ -26,6 +26,7 @@ namespace SPCRSkirt.UI
                     GUILayout.Label("No character target.", _theme.MutedLabelStyle);
                     GUILayout.EndVertical();
                     DrawSubWindowFooter();
+                    _theme?.DrawResizeGrip(_grabWindowRect);
                     GUI.DragWindow(new Rect(0f, 0f, _grabWindowRect.width, HeaderDragHeight));
                     return;
                 }
@@ -168,6 +169,7 @@ namespace SPCRSkirt.UI
                 }
 
                 DrawSubWindowFooter();
+                _theme?.DrawResizeGrip(_grabWindowRect);
             }
             catch (Exception ex)
             {

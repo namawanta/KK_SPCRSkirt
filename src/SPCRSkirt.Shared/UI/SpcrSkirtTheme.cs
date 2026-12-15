@@ -722,6 +722,25 @@ namespace SPCRSkirt.UI
             }
         }
 
+        public void DrawResizeGrip(Rect windowRect)
+        {
+            if (Event.current.type != EventType.Repaint) return;
+
+            float xMax = windowRect.width - 5f;
+            float yMax = windowRect.height - 5f;
+            Color prev = GUI.color;
+            GUI.color = IsLight ? new Color(0.28f, 0.36f, 0.42f, 0.72f) : new Color(0.76f, 0.82f, 0.90f, 0.65f);
+
+            for (int i = 0; i < 3; i++)
+            {
+                float offset = i * 4f + 2f;
+                GUI.DrawTexture(new Rect(xMax - offset, yMax - 1.5f, offset, 1.5f), _whiteTex);
+                GUI.DrawTexture(new Rect(xMax - 1.5f, yMax - offset, 1.5f, offset), _whiteTex);
+            }
+
+            GUI.color = prev;
+        }
+
         private Texture2D MakeSolidTex(Color col)
         {
             var tex = Track(new Texture2D(2, 2, TextureFormat.RGBA32, false));

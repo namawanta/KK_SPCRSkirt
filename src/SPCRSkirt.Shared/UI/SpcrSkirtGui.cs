@@ -60,6 +60,14 @@ namespace SPCRSkirt.UI
         private Rect _debugWindowRect;
         private int _bringToFrontWindowId = -1;
 
+        // Interactive window edge/corner resize state (0=none, 1=main, 2=colliders, 3=grab, 4=debug)
+        private int _resizingWindowKind;
+        private int _resizeEdges; // 1=right, 2=bottom, 3=corner
+        private Vector2 _resizeStartMouse;
+        private Rect _resizeStartRect;
+        private float _resizeMinW;
+        private float _resizeMinH;
+
         // Main navigation & selection state
         private MainTab _currentTab = MainTab.Basic;
         private LeftTab _leftTab = LeftTab.Edit;
@@ -288,6 +296,105 @@ namespace SPCRSkirt.UI
             return rect;
         }
 
+        private void UpdateWindowResize(Event ev)
+        {
+            if (ev == null || _dropdown.IsOpen)
+            {
+                if (_resizingWindowKind != 0 && ev != null && ev.type == EventType.MouseUp)
+                {
+                    _resizingWindowKind = 0;
+                    _resizeEdges = 0;
+                }
+                return;
+            }
+
+            if (_resizingWindowKind != 0)
+            {
+                if (ev.type == EventType.MouseDrag || ev.type == EventType.MouseMove)
+                {
+                    Vector2 delta = ev.mousePosition - _resizeStartMouse;
+                    Rect next = _resizeStartRect;
+                    if ((_resizeEdges & 1) != 0) next.width = _resizeStartRect.width + delta.x;
+                    if ((_resizeEdges & 2) != 0) next.height = _resizeStartRect.height + delta.y;
+                    next = ClampWindowRect(next, _resizeMinW, _resizeMinH);
+
+                    switch (_resizingWindowKind)
+                    {
+                        case 1: WindowRect = next; break;
+                        case 2: _collidersWindowRect = next; break;
+                        case 3: _grabWindowRect = next; break;
+                        case 4: _debugWindowRect = next; break;
+                    }
+                    ev.Use();
+                }
+                else if (ev.type == EventType.MouseUp)
+                {
+                    _resizingWindowKind = 0;
+                    _resizeEdges = 0;
+                    ev.Use();
+                }
+                return;
+            }
+
+            if (ev.type != EventType.MouseDown || ev.button != 0) return;
+
+            int kind = HitTestTopmostResizableWindow(ev.mousePosition, out Rect hitRect, out float minW, out float minH);
+            if (kind == 0) return;
+
+            int edges = DetectResizeEdges(hitRect, ev.mousePosition);
+            if (edges == 0) return;
+
+            _resizingWindowKind = kind;
+            _resizeEdges = edges;
+            _resizeStartMouse = ev.mousePosition;
+            _resizeStartRect = hitRect;
+            _resizeMinW = minW;
+            _resizeMinH = minH;
+
+            if (kind == 2) _bringToFrontWindowId = CollidersWindowId;
+            else if (kind == 3) _bringToFrontWindowId = GrabWindowId;
+            else if (kind == 4) _bringToFrontWindowId = DebugWindowId;
+
+            ev.Use();
+        }
+
+        private int HitTestTopmostResizableWindow(Vector2 pos, out Rect rect, out float minW, out float minH)
+        {
+            if (_showDebugWindow && _debugWindowRect.Contains(pos))
+            {
+                rect = _debugWindowRect; minW = 340f; minH = 360f; return 4;
+            }
+            if (_showGrabWindow && _grabWindowRect.Contains(pos))
+            {
+                rect = _grabWindowRect; minW = 440f; minH = 380f; return 3;
+            }
+            if (_showCollidersWindow && _collidersWindowRect.Contains(pos))
+            {
+                rect = _collidersWindowRect; minW = 500f; minH = 400f; return 2;
+            }
+            if (WindowRect.Contains(pos))
+            {
+                rect = WindowRect; minW = MinimumSize.x; minH = MinimumSize.y; return 1;
+            }
+            rect = default(Rect); minW = 0f; minH = 0f; return 0;
+        }
+
+        private static int DetectResizeEdges(Rect rect, Vector2 pos)
+        {
+            const float edgeBand = 10f;
+            const float cornerBand = 18f;
+
+            bool nearRight = pos.x >= rect.xMax - edgeBand && pos.x <= rect.xMax + 4f;
+            bool nearBottom = pos.y >= rect.yMax - edgeBand && pos.y <= rect.yMax + 4f;
+            bool inCorner = pos.x >= rect.xMax - cornerBand && pos.x <= rect.xMax + 4f
+                         && pos.y >= rect.yMax - cornerBand && pos.y <= rect.yMax + 4f;
+
+            int edges = 0;
+            if (nearRight || inCorner) edges |= 1;
+            if (nearBottom || inCorner) edges |= 2;
+            return edges;
+        }
+
         private void EnsureTheme()
         {
             bool wantLight = SpcrSkirtPlugin.UseLightTheme != null && SpcrSkirtPlugin.UseLightTheme.Value;
@@ -329,6 +436,8 @@ namespace SPCRSkirt.UI
                     UpdateGrabObjectPick();
                 }
             }
+
+            UpdateWindowResize(ev);
 
             if (ev.type == EventType.Repaint && _lastHoverRepaintFrame != Time.frameCount)
             {
@@ -919,6 +1028,7 @@ namespace SPCRSkirt.UI
                     _theme.MutedLabelStyle);
                 GUILayout.EndVertical();
                 DrawMainFooter("None");
+                _theme?.DrawResizeGrip(WindowRect);
                 return;
             }
 
@@ -937,6 +1047,7 @@ namespace SPCRSkirt.UI
             // Bottom Debug Bar + Footer
             DrawBottomDebugBar();
             DrawMainFooter(selectedSlotLabel);
+            _theme?.DrawResizeGrip(WindowRect);
         }
 
         private void EnsureSelectedGroupAndSlotValid(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)

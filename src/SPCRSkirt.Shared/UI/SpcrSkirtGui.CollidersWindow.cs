@@ -44,6 +44,7 @@ namespace SPCRSkirt.UI
                     GUILayout.Label("No character target.", _theme.MutedLabelStyle);
                     GUILayout.EndVertical();
                     DrawSubWindowFooter();
+                    _theme?.DrawResizeGrip(_collidersWindowRect);
                     GUI.DragWindow(new Rect(0f, 0f, _collidersWindowRect.width, HeaderDragHeight));
                     return;
                 }
@@ -126,6 +127,7 @@ namespace SPCRSkirt.UI
                 }
 
                 DrawSubWindowFooter();
+                _theme?.DrawResizeGrip(_collidersWindowRect);
             }
             catch (Exception ex)
             {
@@ -181,7 +183,13 @@ namespace SPCRSkirt.UI
             GUILayout.BeginHorizontal();
 
             // Left column: 3-column 23-part toggle buttons + 5 presets + Outer Push
-            GUILayout.BeginVertical(GUILayout.ExpandWidth(true));
+            // Compute explicit uniform width per column so all 3 columns align cleanly.
+            float leftAvailWidth = Mathf.Max(220f, _collidersWindowRect.width - 36f - 16f - 192f - 8f);
+            float colGap = GUI.skin.horizontalSlider != null ? 4f : 4f;
+            float colWidth = Mathf.Floor((leftAvailWidth - colGap * 2f) / 3f);
+            if (colWidth < 60f) colWidth = 60f;
+
+            GUILayout.BeginVertical(GUILayout.Width(leftAvailWidth), GUILayout.ExpandWidth(false));
 
             BodyColliderPartMask mask = group.ColliderMask;
             BodyColliderPartMask nextMask = mask;
@@ -192,6 +200,7 @@ namespace SPCRSkirt.UI
                 GUILayout.BeginHorizontal();
                 for (int c = 0; c < 3; c++)
                 {
+                    if (c > 0) GUILayout.Space(colGap);
                     int idx = i + c;
                     if (idx < ColliderGridOrder.Length)
                     {
@@ -205,14 +214,14 @@ namespace SPCRSkirt.UI
                             ? _theme.PartToggleMutedStyle
                             : (isOn ? _theme.PartToggleOnStyle : _theme.PartToggleOffStyle);
 
-                        if (GUILayout.Button(btnLabel, style, GUILayout.ExpandWidth(true), GUILayout.Height(22f)))
+                        if (GUILayout.Button(btnLabel, style, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(22f)))
                         {
                             nextMask = isOn ? (nextMask & ~part) : (nextMask | part);
                         }
                     }
                     else
                     {
-                        GUILayout.FlexibleSpace();
+                        GUILayout.Space(colWidth);
                     }
                 }
                 GUILayout.EndHorizontal();
@@ -226,19 +235,21 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(5f);
 
-            // 5 Presets (2 rows so nothing clips)
+            // 5 Presets (2 rows aligned to the exact same 3 columns)
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Lower Body", _theme.MiniButtonStyle, GUILayout.Height(21f)))
+            if (GUILayout.Button("Lower Body", _theme.MiniButtonStyle, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(21f)))
             {
                 group.ColliderMask = BodyColliderPartMask.LowerBodyPreset;
                 changed = true;
             }
-            if (GUILayout.Button("Upper Head", _theme.MiniButtonStyle, GUILayout.Height(21f)))
+            GUILayout.Space(colGap);
+            if (GUILayout.Button("Upper Head", _theme.MiniButtonStyle, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(21f)))
             {
                 group.ColliderMask = BodyColliderPartMask.UpperHeadPreset;
                 changed = true;
             }
-            if (GUILayout.Button("Arms + Hands", _theme.MiniButtonStyle, GUILayout.Height(21f)))
+            GUILayout.Space(colGap);
+            if (GUILayout.Button("Arms + Hands", _theme.MiniButtonStyle, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(21f)))
             {
                 group.ColliderMask = BodyColliderPartMask.ArmsHandsPreset;
                 changed = true;
@@ -246,16 +257,19 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
 
             GUILayout.BeginHorizontal();
-            if (GUILayout.Button("Full Body", _theme.MiniButtonStyle, GUILayout.Height(21f)))
+            if (GUILayout.Button("Full Body", _theme.MiniButtonStyle, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(21f)))
             {
                 group.ColliderMask = BodyColliderPartMask.FullBodyPreset;
                 changed = true;
             }
-            if (GUILayout.Button("Clear", _theme.MiniButtonStyle, GUILayout.Height(21f)))
+            GUILayout.Space(colGap);
+            if (GUILayout.Button("Clear", _theme.MiniButtonStyle, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(21f)))
             {
                 group.ColliderMask = BodyColliderPartMask.None;
                 changed = true;
             }
+            GUILayout.Space(colGap);
+            GUILayout.Space(colWidth);
             GUILayout.EndHorizontal();
 
             GUILayout.Space(5f);
@@ -263,7 +277,7 @@ namespace SPCRSkirt.UI
             // Hand / Forearm Outer Push (L2)
             GUIStyle outerStyle = group.UseHandArmOuterPusher ? _theme.PartToggleOnStyle : _theme.PartToggleOffStyle;
             string outerLabel = "Hand / Forearm Outer Push (L2): " + (group.UseHandArmOuterPusher ? "ON" : "OFF");
-            if (GUILayout.Button(outerLabel, outerStyle, GUILayout.ExpandWidth(true), GUILayout.Height(23f)))
+            if (GUILayout.Button(outerLabel, outerStyle, GUILayout.Width(leftAvailWidth), GUILayout.ExpandWidth(false), GUILayout.Height(23f)))
             {
                 group.UseHandArmOuterPusher = !group.UseHandArmOuterPusher;
                 changed = true;
