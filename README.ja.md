@@ -1,0 +1,150 @@
+# KK_SPCRSkirt
+
+**Language:** [English](README.md) | 日本語
+
+**コイカツ！（KK）** および **コイカツ！サンシャイン（KKS）** 向けのスカート物理プラグイン（BepInEx 5）です。  
+標準の揺れ表現では起きやすいスカートの割れ・脚の突き抜け・座りポーズでのめり込みを抑え、布らしい自然な揺れと接触表現を実現します。
+
+---
+
+## このプラグインで出来ること
+
+- **自然で割れにくい布の揺れ**
+  - スカート全体をひと続きの布としてシミュレーションするため、ターンや座りポーズでも裾が不自然に割れにくく、脚の貫通を軽減します。
+  - 標準スカートだけでなく、MOD 衣装やアクセサリ（マント・リボン・1 本鎖アクセなど）にも対応しています。
+- **手・腕・アイテムによる凹みと細かい貫通軽減（Surface Deform）**
+  - 手や腕、他のキャラ、Studio のアイテムがスカートに触れたときに布が自然に凹む表現を追加できます。
+  - 太ももや尻まわりのわずかな貫通もメッシュ単位で抑えられます。
+- **スカートをつまんで持ち上げる（Skirt Grab）**
+  - 自キャラの手だけでなく、他のキャラの手や Studio のアイテム・FK ボーンを使ってスカートの裾をつまみ上げられます（最大 4 箇所、二重スカートもまとめて掴めます）。
+- **パーツ別の物理グループ管理 ＆ 全身コライダー調整**
+  - 衣装やアクセサリをグループ分けして、パーツごとに別の揺れ方やプリセットを適用できます。
+  - キャラの体型に合わせて自動生成される全身コライダーも、プレビューを見ながら部位ごとの ON/OFF やサイズを細かく調整できます。
+- **アニメーション連携 ＆ 自動保存**
+  - Timeline（`[O]` ボタン）や VNGE Clip でのキーフレームアニメーション、VideoExport での録画に対応しています。
+  - 設定は Studio シーンやキャラカード・コーデへ自動保存されるほか、XML ファイルでの書き出し／読み込みも可能です。
+
+![メインウィンドウ（Basic タブ）](docs/images/ui_main_basic.png)
+
+---
+
+## インストール
+
+お使いのゲームに対応する DLL を、ゲームフォルダ内の `BepInEx\plugins\` に配置してください。
+
+- **コイカツ！（KK）**: `KK_SPCRSkirt.dll`
+- **コイカツ！サンシャイン（KKS）**: `KKS_SPCRSkirt.dll`
+
+---
+
+## 基本的な操作方法
+
+### まずは動かしてみる
+
+1. キャラを選択した状態で **`LeftAlt + S`** を押して設定ウィンドウを開きます（キーは BepInEx 設定の `Toggle Window Key` で変更できます）。
+2. ウィンドウ左上のトグルスイッチを **ON** にすると、そのキャラのスカートが SPCR 物理に切り替わります。
+3. 左ペイン **`Edit`** タブ上部の **`Preset`** から好みの質感（`MMDD_PleatedSkirt` / `MMDD_FlareSkirt` / `TightSkirt` / `SoftCloth`）を選び、**`Load`** を押すと手早く調整を始められます。
+4. 右ペイン **`Basic`** タブで揺れの硬さ・重さ・風などを好みに合わせて調整します。座りポーズなどで初期位置がめり込んでいる場合は、右ペイン上部の **`Settle`** を押すと太ももの上へ整列します。
+
+### よく使う機能
+
+- **MOD 衣装やアクセサリを対象に追加・グループ分けする**
+  - 左ペインの **`Assign`** タブから、未割り当ての衣装・アクセサリをグループへ追加できます。
+  - 別々の揺れ方をさせたい場合は、右ペイン **`Settings`** タブの `Physics Groups` から新しいグループを作成します。
+- **手やアイテムの凹み・細かい貫通軽減を使う（Surface Deform）**
+  - 右ペイン **`Settings`** タブで **`Enable Surface Deform (Layer 2)`** を ON にし、あわせて対象グループの **`Surface Deform (L2)`** も ON にします。
+- **コライダーを調整する**
+  - 左ペイン下部の **`Colliders`** ボタンで専用ウィンドウを開き、部位ごとの ON/OFF やサイズ・位置、左右別 Mute を調整できます。
+  - メインウィンドウ下部の **`Debug Lines`** を ON にすると、コライダーや拘束線を 3D 画面上で確認できます。
+- **スカートをつまみ上げる（Skirt Grab）**
+  1. 右ペイン **`Settings`** タブの `Physics Groups` で、対象グループの **`Allow Grab`** を ON にします。
+  2. 左ペイン下部の **`Grab`** ボタンで専用ウィンドウを開き、使いたいスロット（Slot 0〜3）を展開します。
+  3. キャラの手（Studio では他キャラの手やアイテムも指定可能）をスカートの裾に近づけて **`Pick`** を押し、**`Enabled`** を ON にすると手先に合わせて持ち上がります。
+- **Timeline でアニメーションさせる**
+  - Timeline 導入環境では、対応項目の右端に **`[O]`** ボタンが表示されます。ボタンを押した項目だけが Timeline の追加候補に現れるため、そのままトラックを追加してキーフレームを打てます。
+- **設定の保存・共有**
+  - Studio のシーン保存やキャラカード／コーデ保存を行うと、設定も自動で一緒に保存されます（シーン保存が最優先されます）。
+  - ウィンドウ右上の **`Export`** / **`Import`** から、1 キャラ分の設定を XML ファイルとして保存・読み込みすることもできます。
+
+| Colliders ウィンドウ | Skirt Grab ウィンドウ |
+|---|---|
+| ![Colliders ウィンドウ](docs/images/ui_colliders.png) | ![Skirt Grab ウィンドウ](docs/images/ui_grab.png) |
+
+### UI 操作のコツ
+
+- スライダー右側の数値欄は直接キーボード入力に対応しています。
+- マウスホイール（左右チルトホイール対応）で数値を増減できます（**`Shift`** で微調整、**`Ctrl`** で大きく調整）。
+- 各項目やセクション右上の **`[C]`**（コピー）/ **`[P]`**（ペースト）/ **`[R]`**（リセット）で値の複製や初期化ができます。
+- ウィンドウ上部の **`Dark`** / **`Light`** ボタンで見た目のテーマを切り替えられます。
+
+---
+
+## 設定・プリセットの保存場所（KK / KKS 共通）
+
+- **BepInEx 設定ファイル**: `BepInEx\config\spcr.skirt.cfg`
+- **内蔵／ユーザープリセット**: `BepInEx\config\SPCRSkirt\Presets\`
+- **XML エクスポート既定先**: `BepInEx\config\SPCRSkirt\Exports\`（`Export` / `Import` で前回フォルダを記憶）
+- **診断ログ出力先**: `BepInEx\config\SPCRSkirt\diagnostics.txt`
+
+---
+
+## 動作環境・導入要件
+
+| 項目 | KK (`KK_SPCRSkirt.dll`) | KKS (`KKS_SPCRSkirt.dll`) |
+|---|---|---|
+| **対象ゲーム** | コイカツ！（KK）本体・VR・CharaStudio | コイカツ！サンシャイン（KKS）本体・VR・CharaStudio |
+| **OS** | Windows | Windows |
+
+### 必須プラグイン
+
+本プラグインの動作には、お使いのゲーム向けの以下が必要です（HF Patch 等に通常含まれています）。
+
+| プラグイン | 必須バージョン等 | 役割 |
+|---|---|---|
+| **BepInEx 5**（HarmonyX 同梱） | `5.x`（Mono 版） | プラグインローダーおよびフック基盤 |
+| **IllusionModdingAPI (`KKAPI` / `KKSAPI`)** | **`1.45` 以上** | キャラ／シーン拡張、Studio 保存連携、Timeline 連携 API |
+| **BepisPlugins (`ExtensibleSaveFormat`)** | KK 版 / KKS 版 | キャラカード・コーデ・Studio シーンへの自動保存 |
+
+### 任意連携・共存プラグイン（未導入でも動作可能）
+
+| プラグイン | 連携・共存内容 |
+|---|---|
+| **Timeline** | 導入時のみ UI に `[O]` ボタンが表示され、Grab・風・重力・BlendRatio・Surface Deform などをキーフレーム補間できます |
+| **VideoExport** | 録画時（`Exact Capture Step` ON）にフレームレート差のない安定したシミュレーション結果を得られます |
+| **VNGE（VNAnime2 / Clip2）** | VNGE 標準の `Generic Component Tracker (GCT)` 経由でキーフレーム補間に対応します |
+| **ABMX（`KK_ABMX`）** | 体型・ボーンの変更を自動検知してコライダーや制約長を追従させます |
+| **MoreAccessories** | 拡張アクセサリスロット（20 枠超）の衣装・アクセサリも自動で検出します |
+| **KKShadersPlus** | `Surface Deform Update Tangents` を ON にすることで法線マップ等の陰影品質を保ちます |
+| **StudioSoftBody** | 同一メッシュへの適用競合を自動検知し、第2層（Surface Deform）のみ安全に休止して共存します |
+| **IllusionFixes** | 衣装差し替え時の動作と協調して安全に動作します |
+
+---
+
+## 詳細ドキュメント
+
+仕組みの技術解説や全パラメーターの一覧は `docs/` 配下をご覧ください。
+
+| ドキュメント | 内容 |
+|---|---|
+| [`docs/HOW_IT_WORKS.ja.md`](docs/HOW_IT_WORKS.ja.md) | 対象衣装・ボーンの選ばれ方、二層物理の仕組み、コライダー、Grab、Timeline / VNGE 連携、保存仕様の詳細解説 |
+| [`docs/PARAMETERS_REFERENCE.ja.md`](docs/PARAMETERS_REFERENCE.ja.md) | 全パラメーターの名前・範囲・初期値・動き、内蔵プリセット比較、目的別の調整レシピ |
+| [`docs/REFERENCES.ja.md`](docs/REFERENCES.ja.md) | 参考とした技術・物理エンジン・アルゴリズム・関連プラグインへのリンク一覧 |
+
+---
+
+## ソースからのビルド（開発者向け）
+
+.NET SDK 環境があれば、参照アセンブリを NuGet から自動取得するためローカルのゲームパス設定なしでビルドできます。
+
+```powershell
+dotnet build src/KK_SPCRSkirt/KK_SPCRSkirt.csproj -c Release
+dotnet build src/KKS_SPCRSkirt/KKS_SPCRSkirt.csproj -c Release
+dotnet run --project tests/SkirtSurfaceSolverTests/SkirtSurfaceSolverTests.csproj -c Release
+```
+
+---
+
+## ライセンス
+
+- 本リポジトリのコードは **MIT License**（[`LICENSE`](LICENSE)）の下で公開されています。
+- サードパーティ表記および参照アルゴリズムの一覧は [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) をご覧ください。

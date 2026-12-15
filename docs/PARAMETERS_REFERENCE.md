@@ -1,275 +1,297 @@
-# 全パラメーターリファレンス ＆ 想定される動き（Parameters Reference）
+# Parameters Reference & Expected Behavior
 
-対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.0（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
+**Language:** English | [日本語](PARAMETERS_REFERENCE.ja.md)
 
----
-
-## 1. UI 操作と共通コントロール
-
-- **4 ウィンドウ構成**:
-  - **Main Window**: 左ペイン（`Edit` / `Assign (N)` 2 タブ・検索フィルタ・Group ドロップダウン・グループ単位 Preset・スロット一覧・`Colliders` / `Grab` 起動ボタン）、右ペイン（`Basic` / `Advanced` / `Settings` 3 タブ）、下部 Debug バー（`Debug Lines` / `Selected Only` ＋ 13 色凡例）、フッタ（`Debug` 起動ボタン）。
-  - **独立サブウィンドウ 3 枚**: **`Colliders`** / **`Grab`** / **`Debug & Info`**（それぞれ独立ドラッグ・開閉可能）。
-- **スロット選択 ＆ XYZ 軸ギズモ**: 左ペイン（`Edit` / `Assign` 共通）でスロットカードをクリックすると、モデル上の対象パーツ位置に小さい XYZ 軸ギズモが表示されます（`Debug Lines` OFF でもウィンドウ表示中のみ表示）。
-- **スライダー／直接入力**: スライダーのトラック／ツマミ上をドラッグして連続調整でき、右端の数値欄へ直接キーボード入力（`Enter` で確定）も可能です。
-- **マウスホイール ＆ 左右チルトホイール**:
-  - **左右チルトホイール（Win32 `WM_MOUSEHWHEEL`）**: Main / `Colliders` / `Grab` 全ウィンドウのスライダー／数値欄上で右チルト＝増加、左チルト＝減少（ペインスクロール直後でも即反応）。
-  - **縦ホイール**: 誤爆防止のため、ペイン縦スクロール直後（`0.45s`）や通過中（静止 `0.20s` 未満）はペインスクロールが優先されます。項目上で少し止めるか、`Shift` / `Ctrl` を押しながら回すと数値変更できます。
-  - 修飾キー: **`Shift`** = 1/10 微調整、**`Ctrl`** = 5 倍大調整。
-- **`[C]` / `[P]` / `[R]` ボタン**:
-  - セクションヘッダ／部位アコーディオン右端: セクション単位・部位単位のコピー／ペースト／ベースラインへリセット。
-  - 各行右端: 単一値のクリップボードコピー／ペースト（範囲自動クランプ）／リセット。
-- **`[O]` ボタン（Timeline 導入時のみ）**: 押した項目だけを Timeline の候補一覧へ送出（選択中はハイライト、再クリックで解除）。
-  物理パラメータ（`phys.*`）は**グループ単位**で送出されます。
-- **2 段カーブ項目（`Root (腰側 / t=0)` / `Tip (裾側 / t=1)`）**: 腰側と裾側の 2 点を指定し、中間ボーンは線形補間されます。
+Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.0 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
 
 ---
 
-## 2. Main ヘッダ・左ペイン・スロット管理
+## 1. UI Layout & Common Controls
 
-| 項目名 | 種類 / 選択肢 | スコープ | 内容と想定される動き |
+- **4-Window Layout**:
+  - **Main Window**: Left pane (`Edit` / `Assign (N)` tabs, search filter, Group dropdown, per-group Preset bar, slot list, and `Colliders` / `Grab` launchers), right pane (`Basic` / `Advanced` / `Settings` tabs), bottom Debug bar (`Debug Lines` / `Selected Only` + 13-color legend), and footer (`Debug` launcher).
+  - **3 Independent Sub-Windows**: **`Colliders`**, **`Grab`**, and **`Debug & Info`** (each can be dragged and toggled independently).
+- **Slot Selection & XYZ Axis Gizmo**: Clicking a slot card in the left pane (`Edit` or `Assign`) draws a small XYZ axis gizmo at that part's position on the character (visible while the window is open, even with `Debug Lines` OFF).
+- **Sliders & Direct Input**: Drag along a slider track/thumb for continuous adjustment, or type directly into the numeric box on the right (`Enter` to confirm).
+- **Mouse Wheel & Horizontal Tilt Wheel**:
+  - **Horizontal tilt wheel (Win32 `WM_MOUSEHWHEEL`)**: Tilt right to increase or left to decrease over any slider or numeric field across Main, `Colliders`, and `Grab` windows (responds immediately even right after vertical scrolling).
+  - **Vertical wheel**: Protected against accidental changes during pane scrolling (`0.45s` after scrolling or `< 0.20s` hover). Pause briefly on the control, or hold `Shift` / `Ctrl` while scrolling to adjust the value.
+  - Modifiers: **`Shift`** = 1/10 fine step, **`Ctrl`** = 5× coarse step.
+- **`[C]` / `[P]` / `[R]` Buttons**:
+  - On section headers / collider part accordions: Copy, Paste, or Reset the entire section or part to baseline.
+  - On individual rows: Copy, Paste (auto-clamped to valid range), or Reset that single value.
+- **`[O]` Button (Timeline installed only)**: Sends only that parameter to Timeline's addable list (highlighted while active; click again to deselect). Physics parameters (`phys.*`) are sent **per physics group**.
+- **2-Point Curves (`Root (t=0)` → `Tip (t=1)`)**: Set values at the waist/root and hem/tip; intermediate bones interpolate linearly.
+
+---
+
+## 2. Main Header, Left Pane & Slot Management
+
+| Control | Type / Options | Scope | Description & Expected Behavior |
 |---|---|---|---|
-| **Enable SPCR Skirt**（ヘッダ左上トグル） | Toggle（既定 `OFF`） | キャラ共通 | ON でバニラ `DynamicBone` を停止し、SPCR スカート物理へ切り替えます。OFF でバニラへ復帰します。 |
-| **Export / Import**（ヘッダ右上） | Button（ネイティブダイアログ） | キャラ全体 | キャラ 1 人分の全グループ＋全スロット割り当て＋全共通設定を Windows ファイル保存／開くダイアログで XML 出力・読込します（前回フォルダを自動記憶）。旧 `SchemaVersion <= 12` の XML は読み込まれません。 |
-| **Settle / Warp / Reset / Rebuild**（右ペイン上部） | 4 Buttons | キャラ共通 | `Settle`: 現在ポーズで太もも上へ強制整列。<br>`Warp`: 瞬間移動時の慣性リセット。<br>`Reset`: 第1層・第2層を初期状態へリセット。<br>`Rebuild`: 衣装検出・ボーン構築・コライダー・第2層を完全再構築。 |
-| **Edit / Assign (N)**（左ペイン 2 タブ） | Tab | 表示切替 | `Edit`: 選択中グループに所属するスロットの管理・プリセット適用。<br>`Assign (N)`: 未所属（OFF）スロット（`Other Accessory / Cloth Groups`・`Single-Chain Accessories`）の一覧とグループ割当。両タブとも衣装／アクセサリ名を含む検索フィルタ（`Filter:`）に対応。 |
-| **Group セレクタ**（`Edit` 上部） | Dropdown | 編集対象グループ | 編集対象の物理グループを選択します（スクロール対応で多数グループも選択可能）。所属スロットが 0 件の空グループでも選択して事前設定できます。 |
-| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset 操作 | 選択グループ物理のみ | 選択中グループの `Basic` / `Advanced` 物理値のみを上書きします（`Settings` の共通設定や `Enabled` は変更しません）。`CustomPhysics` は実際に値を変更した瞬間にのみ遅延生成されます。 |
-| **スロット行のグループ割り当て** | Dropdown | スロット別（要 Rebuild） | スロットを `OFF (Unassigned)` または任意の物理グループへ割り当てます。1 本鎖アクセ（`Single-Chain Accessories`）は既定 OFF で、明示登録時のみ動作し横拘束・`RingAntiTwist`・ループが自動 OFF になります。 |
-| **Max Depth** (`Auto` / `2`..`6`) | 6 択（既定 `Auto`） | スロット別（要 Rebuild） | スカートチェーンを何段目のボーンまで物理計算するかの上限。ミニスカや上着の裾だけ浅く動かしたいときに `2`〜`3` へ絞ると安定します。 |
-| **Colliders / Grab / Debug** ランチャー | Button（トグル） | ウィンドウ開閉 | それぞれ独立サブウィンドウを開閉します（左ペイン下部に `Colliders` / `Grab`、フッタ右端に `Debug`）。 |
+| **Enable SPCR Skirt** (top-left toggle) | Toggle (default `OFF`) | Character global | Turns ON SPCR skirt physics and pauses vanilla `DynamicBone`. Turns OFF to restore vanilla behavior. |
+| **Export / Import** (top-right) | Button (native dialog) | Full character | Exports/imports all groups, slot assignments, and global settings for the selected character via native Windows file dialogs (remembers last folder). Legacy XML with `SchemaVersion <= 12` is not loaded. |
+| **Settle / Warp / Reset / Rebuild** (top of right pane) | 4 Buttons | Character global | `Settle`: Force-drapes the skirt over the thighs for the current pose.<br>`Warp`: Clears velocity/inertia after teleporting.<br>`Reset`: Resets Layer 1 and Layer 2 to initial state.<br>`Rebuild`: Re-runs outfit detection, bone build, colliders, and Layer 2 setup. |
+| **Edit / Assign (N)** (left pane tabs) | Tab | View switch | `Edit`: Manage slots assigned to the selected group and load group presets.<br>`Assign (N)`: Browse unassigned (OFF) slots (`Other Accessory / Cloth Groups` and `Single-Chain Accessories`) and assign them to groups. Both tabs support `Filter:` search across slot names and clothing/accessory item names. |
+| **Group Selector** (top of `Edit`) | Dropdown | Active group | Selects the physics group to edit (scrollable for many groups). Empty groups with 0 slots can still be selected and configured ahead of time. |
+| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset bar | Selected group physics only | Overwrites the selected group's `Basic` / `Advanced` physics values without touching `Settings` or `Enabled`. `CustomPhysics` is created lazily only when values are edited afterward. |
+| **Per-Slot Group Assignment** | Dropdown | Per slot (Rebuild) | Assigns a slot to `OFF (Unassigned)` or any physics group. Single-chain accessories (`Single-Chain Accessories`) default to OFF; when assigned manually, horizontal constraints, `RingAntiTwist`, and loop closure are automatically disabled. |
+| **Max Depth** (`Auto` / `2`..`6`) | 6-way selector (default `Auto`) | Per slot (Rebuild) | Limits how many bone levels down each chain are simulated. Useful to restrict mini-skirts or jacket hems to `2`–`3` for stability. |
+| **Colliders / Grab / Debug** Launchers | Toggle buttons | Windows | Opens/closes each independent sub-window (`Colliders` and `Grab` at bottom of left pane; `Debug` at bottom-right footer). |
 
 ---
 
-## 3. `Basic` タブ（選択スロットの基本物理）
+## 3. `Basic` Tab (Selected Group Core Physics)
+
+![Main Window - Basic Tab](images/ui_main_basic.png)
 
 ### Core Physics
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
+| Parameter | Range / Options | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **SubSteps** | `1 .. 8` | `2` | — | 1 ステップの時間分割数。**上げる**と高速ダンス・急旋回でも貫通や暴れが減り安定しますが CPU 負荷が増えます。通常 `2`〜`4`。 |
-| **Relaxation** | `1 .. 8` | `3` | — | 1 サブステップ内の拘束・衝突反復回数。**上げる**と布が伸び縮みしにくくなり脚貫通も減りますが、やや硬い質感になり負荷が増えます。 |
-| **Hardness (Root→Tip)** | `0.0 .. 30.0` | `3.00 → 0.15` | — | 元のボーン姿勢へ戻ろうとする復元バネ。**上げる**と元ポーズに張り付いて動かなくなり、**下げる**と重力・風・つまみに素直に垂れ・なびきます（Root 高め・Tip 低めが自然）。 |
-| **Resistance (Root→Tip)** | `0.0 .. 20.0` | `1.50 → 4.50` | — | 空気抵抗・減衰ブレーキ。**下げる**と軽くヒラヒラ揺れ続け、**上げる**としっとり重く動きがすぐ収束します。 |
-| **Gravity Y** | `-25.0 .. 25.0` | `-9.80` | Vector3 行 | 上下方向の重力加速度 (m/s²)。**負の値を強くする**ほど重く真下へ垂れ、**`-4 〜 -6`** で軽いシフォン調、**正の値**で上へめくれ上がります。 |
-| **All Shrink (Flare Lim)** | `0.0 .. 1.5` | `0.35` | ○ (グループ) | 横方向・曲げ方向で**裾が広がりすぎたときに元幅へ引き戻す力**（縦長には既定で非適用）。**「ふわっと感・めくれやすさ」の最重要値**。下げると大きく広がり・めくれ、上げるとタイトに締まります。 |
-| **All Stretch (Volume)** | `0.0 .. 1.5` | `0.70` | ○ (グループ) | 横方向・曲げ方向で**裾が内側に潰れすぎたときに元幅へ押し返す張り**。下げるとプリーツ同士が折り重なって細くなり、上げると筒のボリューム・丸みを保ちます。 |
-| **Point Radius** | `0.000 .. 0.050` | `0.008` | — | 各ボーン点の衝突半径 (m)。**上げる**と体との隙間が広がって貫通しにくくなりますが、上げすぎるとスカートが体から浮いて見えます。 |
-| **Surface Collision (Pushout)** | Toggle | `ON` | — | 隣接チェーン間の**面（ポリゴン）単位で太もも等の貫通を押し出す**機能。ON でボーン間隙からの脚突き抜けを大幅に抑えます。 |
-| **Loop Mode** | `Auto` / `Loop` / `Open` | `Auto` | — | 円周を閉じるか。`Auto` は全周スカートを自動で閉じ、前開きコート等を自動で開きます。意図と異なる場合のみ手動指定します。 |
-| **Angle Limit (Prevent Flip)** | Toggle | `ON` | — | 過度な折れ曲がり・めくれ固着を防ぐ角度制限の ON/OFF。 |
-| **Limit Angle (deg)** | `45 .. 160`（Adv: `0..180`） | `115` | — | 許容する最大曲がり角 (°)。狭すぎる（`45°` 等）と座ったとき太ももに乗れず下へ潜り、広すぎる（`160°` 等）と急回転で裏返りやすくなります。座位対応は `95 〜 125°` 推奨。 |
-| **Auto Settle on Init** | Toggle | `ON` | — | 有効化・Rebuild 直後に自動で `Settle` を実行し、座りポーズ等での初期貫通を解消します。 |
-| **Auto Settle on Pose Snap** | Toggle | `ON` | — | ポーズ切替・VMD ジャンプ等の急激な姿勢変化を検知した瞬間に自動で `Settle` を走らせ、めり込みや暴れを抑えます。 |
+| **SubSteps** | `1 .. 8` | `2` | — | Time subdivisions per physics step. **Higher** values reduce clipping and jitter during fast dances or turns at the cost of CPU time. Typical: `2`–`4`. |
+| **Relaxation** | `1 .. 8` | `3` | — | Constraint and collision solver iterations per substep. **Higher** values resist stretching and reduce leg clipping but feel stiffer and cost more CPU. |
+| **Hardness (Root→Tip)** | `0.0 .. 30.0` | `3.00 → 0.15` | — | Spring force pulling bones back toward their animated pose. **Higher** keeps the skirt rigid to the animation; **lower** lets gravity, wind, and grabs move it freely (higher Root, lower Tip looks most natural). |
+| **Resistance (Root→Tip)** | `0.0 .. 20.0` | `1.00 → 5.00` (default preset: `1.50 → 4.50`) | — | Air drag / damping. **Lower** creates light, fluttering motion; **higher** feels heavier and settles quickly. |
+| **Gravity Y** | `-25.0 .. 25.0` | `-9.80` | Vector3 row | Vertical gravity acceleration (m/s²). **More negative** hangs heavier; **`-4` to `-6`** gives a light chiffon feel; **positive** values lift the skirt upward. |
+| **All Shrink (Flare Lim)** | `0.0 .. 1.5` | `0.35` | Yes (group) | Horizontal/bending force pulling an over-expanded hem back toward rest width (not applied vertically by default). **Primary control for fullness and lift**: lower allows wider flaring/lifting; higher keeps the hem tight. |
+| **All Stretch (Volume)** | `0.0 .. 1.5` | `0.70` | Yes (group) | Horizontal/bending force pushing an inward-collapsed hem back out to rest width. Lower lets pleats fold inward; higher preserves cylindrical volume. |
+| **Point Radius** | `0.000 .. 0.050` | `0.008` | — | Collision radius (m) of each bone point. **Higher** adds clearance and reduces clipping, but too high makes the skirt float off the body. |
+| **Surface Collision (Pushout)** | Toggle | `ON` | — | Resolves body collisions against **polygon faces** between adjacent chains, strongly reducing legs poking through gaps between bone chains. |
+| **Loop Mode** | `Auto` / `Loop` / `Open` | `Auto` | — | Controls whether the circumference closes. `Auto` closes full skirts and leaves open coats/panels open; override manually only if detection disagrees. |
+| **Angle Limit (Prevent Flip)** | Toggle | `ON` | — | Enables bend-angle limits to prevent extreme folding or permanent flip-ups. |
+| **Limit Angle (deg)** | `45 .. 160` (Adv: `0..180`) | `115` | — | Maximum allowed bend angle (°). Too small (e.g., `45°`) prevents draping over thighs when sitting; too large (e.g., `160°`) makes sudden spins flip more easily. Recommended for sitting: `95–125°`. |
+| **Auto Settle on Init** | Toggle | `ON` | — | Runs `Settle` automatically right after enabling or rebuilding to clear initial penetration in seated poses. |
+| **Auto Settle on Pose Snap** | Toggle | `ON` | — | Automatically runs `Settle` when a sudden pose change (pose load, VMD jump) is detected. |
 
 ### Wind
 
-| パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
+| Parameter | Range | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Wind X / Y / Z** | `-20.0 .. 20.0` | `0, 0, 0` | ○ (`Wind Force` Vector3, グループ) | ワールド座標系の風ベクトル。`All Shrink` が低いほど風に大きくたなびき、高いほど微動になります。 |
+| **Wind X / Y / Z** | `-20.0 .. 20.0` | `0, 0, 0` | Yes (`Wind Force` Vector3, group) | World-space wind vector. Lower `All Shrink` produces larger wind billow; higher `All Shrink` yields subtle sway. |
 
 ---
 
-## 4. `Advanced` タブ（選択スロットの詳細物理）
+## 4. `Advanced` Tab (Selected Group Advanced Physics)
 
 ### Solver & Limits
 
-| パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
+![Advanced Tab - Solver & Limits](images/ui_main_advanced_solver.png)
+
+| Parameter | Range | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Stabilization FPS** | `30 .. 144` | `60` | — | 物理固定タイムステップの基準 FPS。基本は `60` 固定で問題ありません。 |
-| **Max Loop Count** | `1 .. 6` | `2` | — | FPS 低下時に 1 フレームで追いつくための最大追加ステップ数。上げるほど低 FPS でもスローになりにくい一方、重くなります。 |
-| **Max DeltaTime** | `0.016 .. 0.100` | `0.05` | — | 1 フレームの経過時間クランプ上限 (秒)。ロード直後のヒッチでスカートが吹き飛ぶのを防ぎます。 |
-| **Animation BlendRatio** | `0.0 .. 1.0` | `0.0` | ○ (グループ) | 元アニメーション姿勢とのブレンド率。`0` = 完全物理、`1` = 元アニメそのまま。激しい動きの瞬間だけ Timeline で `0.3 〜 0.6` へ上げると破綻を防げます。 |
-| **Root Slide Limit** | `-1.0 .. 10.0` | `2.0` | — | キャラが高速平行移動したときにスカートが後方へ引きずられすぎないよう追従補正する移動速度閾値 (`-1` で無効)。 |
-| **Root Rotate Limit** | `-1.0 .. 720.0` | `360.0` | — | キャラが急旋回したときに追従補正する角速度閾値 (°/s, `-1` で無効)。 |
-| **Constraint Shrink Limit** | `-1.0 .. 5.0` | `-1.0` | — | 横・曲げ・シアー拘束の縮み戻し力の上限 (`-1` で無制限)。 |
-| **Reset Delay (sec)** | `0.0 .. 2.0` | `0.0` | — | 有効化／リセット後に物理開始を遅らせる秒数。 |
-| **Gravity X / Z** | `-20.0 .. 20.0` | `0.0` | ○ (`Gravity` Vector3, グループ) | 横方向の重力成分。傾いた世界表現や特殊演出用。 |
-| **Wind -> Anim Blend** | Toggle | `OFF` | — | 風の強さに応じて `BlendRatio` を変調します。通常 `OFF`。 |
+| **Stabilization FPS** | `30 .. 144` | `60` | — | Target fixed simulation step rate. Leave at `60` for normal use. |
+| **Max Loop Count** | `1 .. 6` | `2` | — | Maximum catch-up steps per frame when frame rate drops. Higher avoids slow-motion at low FPS at higher CPU cost. |
+| **Max DeltaTime** | `0.016 .. 0.100` | `0.05` | — | Maximum frame delta clamp (sec) to prevent explosions during loading hitches. |
+| **Animation BlendRatio** | `0.0 .. 1.0` | `0.0` | Yes (group) | Blend toward animated pose (`0` = full physics, `1` = pure animation). Keyframing to `0.3–0.6` in Timeline during extreme motion prevents breakups. |
+| **Root Slide Limit** | `-1.0 .. 10.0` | `2.0` | — | Linear speed threshold for clamping excessive trailing during fast character translation (`-1` disables). |
+| **Root Rotate Limit** | `-1.0 .. 720.0` | `360.0` | — | Angular speed threshold (°/s) for clamping excessive trailing during rapid spins (`-1` disables). |
+| **Constraint Shrink Limit** | `-1.0 .. 5.0` | `-1.0` | — | Cap on horizontal/bending/shear shrink correction force (`-1` = unlimited). |
+| **Reset Delay (sec)** | `0.0 .. 2.0` | `0.0` | — | Delay (sec) before resuming physics after enable or reset. |
+| **Gravity X / Z** | `-20.0 .. 20.0` | `0.0` | Yes (`Gravity` Vector3, group) | Horizontal gravity components for tilted scenes or stylized effects. |
+| **Wind -> Anim Blend** | Toggle | `OFF` | — | Modulates `BlendRatio` based on wind magnitude. Normally `OFF`. |
 
 ### Curves (Root → Tip)
 
-| パラメータ名 | 範囲 | 初期値 | 内容と値を変えたときの想定される動き |
+![Advanced Tab - Curves](images/ui_main_advanced_curves.png)
+
+| Parameter | Range | Default | Description & Expected Behavior |
 |---|---|---|---|
-| **Mass Scale** | `0.01 .. 10.0` | `1.0 → 1.0` | 質量倍率。**上げる**と風力（`WindForce / Mass`）の影響を受けにくくなり重厚な動きになります。 |
-| **Gravity Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | 重力倍率。Tip 側を大きくすると裾だけ重く下へ引かれます。 |
-| **Wind Force Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | 風力倍率（内部で深さ率も乗算）。Tip 側を上げると裾先だけが強く翻ります。 |
-| **Friction Curve** | `0.0 .. 1.0` | `0.7 → 0.7` | `Collider Friction` に対する部位別倍率。 |
-| **Slider Joint Length** | `0.0 .. 0.20` | `0.0 → 0.0` | 横・曲げ拘束に許す「ゆるみ・遊び (m)」。`All Shrink` 高めのまま裾の広がり幅だけ増やしたいときに Tip を `0.03 〜 0.08` にします。 |
-| **All Shrink Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | `All Shrink` に対する Root→Tip 倍率。 |
-| **All Stretch Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | `All Stretch` に対する Root→Tip 倍率。 |
+| **Mass Scale** | `0.01 .. 10.0` | `1.0 → 1.0` | Mass multiplier. **Higher** reduces wind acceleration (`WindForce / Mass`) for heavier motion. |
+| **Gravity Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | Gravity multiplier. Increasing Tip pulls only the hem downward more heavily. |
+| **Wind Force Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | Wind multiplier (also scaled internally by depth). Higher Tip flutters the hem edge more strongly. |
+| **Friction Curve** | `0.0 .. 1.0` | `0.7 → 0.7` | Per-depth multiplier on global `Collider Friction`. |
+| **Slider Joint Length** | `0.0 .. 0.20` | `0.0 → 0.0` | Slack allowance (m) on horizontal/bending constraints. Raise Tip to `0.03–0.08` to allow wider hem flare while keeping `All Shrink` firm. |
+| **All Shrink Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | Root→Tip multiplier on `All Shrink`. |
+| **All Stretch Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | Root→Tip multiplier on `All Stretch`. |
 
 ### Constraints Compute & Individual
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 内容と値を変えたときの想定される動き |
+![Advanced Tab - Constraints & Edge Collisions](images/ui_main_advanced_constraints.png)
+
+| Parameter | Range / Options | Default | Description & Expected Behavior |
 |---|---|---|---|
-| **Compute Structural Vertical** | Toggle | `ON` | 縦方向の骨長拘束。**OFF にするとスカートが縦に伸びちぎれるため常に ON 推奨**。 |
-| **Compute Structural Horizontal** | Toggle | `ON` | 隣接チェーン間の横距離拘束。ON でスカート全体の筒形状を維持します。 |
-| **Compute Shear (Rigid Truss; OFF rec.)** | Toggle | **`OFF`** | 斜め対角線拘束。閉じたスカートで ON にすると三角トラス化してガチガチに固まり重力も効きにくくなるため **OFF 推奨**。 |
-| **Ring Anti-Twist (Stop Spin)** | `0.0 .. 1.0` | `0.35` | `Shear OFF` 時に発生する「腰軸まわりの横回転（フラフープねじれ）」だけを抑える専用補正。重力や広がりを邪魔せずにねじれを防ぎます（目安 `0.25 〜 0.55`）。 |
-| **Compute Bending Vertical / Horizontal** | Toggle | `ON` / `ON` | 1 つ飛ばしボーン間の曲げ拘束。ON で折れ目や円筒の凹み潰れを防ぎます。 |
-| **All->Struct / Shear / Bend** ＆ 個別スライダー | Toggle / `0.0 .. 1.5` | 縦 Struct のみ OFF (`1.0`)、他 ON | ON 時は `All Shrink` / `All Stretch` を参照。OFF にすると該当拘束だけ個別に硬さを指定できます。 |
+| **Compute Structural Vertical** | Toggle | `ON` | Vertical bone-length constraint. **Keep ON** to prevent the skirt from stretching vertically. |
+| **Compute Structural Horizontal** | Toggle | `ON` | Horizontal distance constraint between adjacent chains; maintains ring cohesion. |
+| **Compute Shear (Rigid Truss; OFF rec.)** | Toggle | **`OFF`** | Diagonal shear constraint. On closed skirts this forms rigid triangles that resist gravity and bending—**keep OFF**. |
+| **Ring Anti-Twist (Stop Spin)** | `0.0 .. 1.0` | `0.35` | Dedicated anti-spin correction that stops hula-hoop twisting when `Shear` is OFF without blocking gravity or flaring (typical `0.25–0.55`). |
+| **Compute Bending Vertical / Horizontal** | Toggle | `ON` / `ON` | Skip-one bending constraints; prevent sharp creases and cylinder collapse. |
+| **All->Struct / Shear / Bend** & Individual Sliders | Toggle / `0.0 .. 1.5` | Vertical Struct OFF (`1.0`), others ON | When ON, uses `All Shrink` / `All Stretch`. Turn OFF to tune that constraint's stiffness independently. |
 
 ### Edge Collisions & Angle Lock
 
-| パラメータ名 | 範囲 | 初期値 | 内容と値を変えたときの想定される動き |
+| Parameter | Range | Default | Description & Expected Behavior |
 |---|---|---|---|
-| **Collide Struct V / H / Shear** | Toggle | `ON` | 頂点だけでなく各拘束エッジ（線分）でも体コライダー衝突を判定します。 |
-| **Collision Return Start / Speed** | `0.0 .. 1.0` / `0.0 .. 5.0` | `0.5` / `0.5` | `BlendRatio` が高い状態から物理へ戻るときのコライダー半径復帰タイミングと速度。 |
-| **Use Limit Angles / Limit Angle / Limit From Root / Limit Power** | Toggle / `0..180` / Toggle / `0..1` | `ON` / `115` / `ON` / `1.0→1.0` | `Limit From Root` ON で常に親のレスト姿勢基準で角度制限、OFF で 1 段上のシミュ結果基準。`Limit Power` は引き戻し強度。 |
+| **Collide Struct V / H / Shear** | Toggle | `ON` | Tests body collisions along constraint edges (segments) in addition to point spheres. |
+| **Collision Return Start / Speed** | `0.0 .. 1.0` / `0.0 .. 5.0` | `0.5` / `0.5` | Threshold and speed for restoring collider radius when returning from high `BlendRatio` to physics. |
+| **Use Limit Angles / Limit Angle / Limit From Root / Limit Power** | Toggle / `0..180` / Toggle / `0..1` | `ON` / `115` / `ON` / `1.0→1.0` | `Limit From Root` ON measures angle limits against the parent rest pose; OFF measures against the previous simulated segment. `Limit Power` controls return strength. |
 
 ### Settle / Unbury
 
-| パラメータ名 | 範囲 | 初期値 | 内容と値を変えたときの想定される動き |
+![Advanced Tab - Edge Collisions, Settle & Fake Wave](images/ui_main_advanced_settle.png)
+
+| Parameter | Range | Default | Description & Expected Behavior |
 |---|---|---|---|
-| **Settle Steps** | `4 .. 60` | `24` | `Settle` 時の事前物理計算ステップ数。増やすとより確実に落ち着きます。 |
-| **Settle Flare Angle (deg)** | `0 .. 45` | `30` | `Settle` 開始時に太ももの上へ逃がすための初期開き角度 (°)。座位で貫通が残るときは `35°` 前後へ上げます。 |
-| **Settle Damping** | `0.50 .. 0.98` | `0.82` | `Settle` 中の速度減衰率。低いほど跳ねずに素早く静止します。 |
-| **Pose Snap Root Dist / Root Angle / Thigh Angle** | `0.05..2.0` / `15..180` / `15..180` | `0.25` / `50` / `55` | 「ポーズが急変した」とみなして `Auto Settle` を発火させる閾値（腰移動距離 m・腰回転角 °・太もも回転角 °）。ダンス中に誤発火する場合は値を上げます。 |
+| **Settle Steps** | `4 .. 60` | `24` | Number of pre-simulation steps during `Settle`. Higher settles more thoroughly. |
+| **Settle Flare Angle (deg)** | `0 .. 45` | `30` | Initial outward flare angle (°) at the start of `Settle` to lift the hem clear of the thighs. Raise to ~`35°` if seated clipping remains. |
+| **Settle Damping** | `0.50 .. 0.98` | `0.82` | Velocity damping during `Settle`. Lower comes to rest faster without bouncing. |
+| **Pose Snap Root Dist / Root Angle / Thigh Angle** | `0.05..2.0` / `15..180` / `15..180` | `0.25` / `50` / `55` | Thresholds (waist move m, waist rotation °, thigh rotation °) that trigger `Auto Settle on Pose Snap`. Raise these if it triggers falsely during fast dances. |
 
 ### Fake Wave
 
-| パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
+| Parameter | Range | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Is Fake Wave** | Toggle | `OFF` | — | 静止ポーズでも裾をわずかに波打たせる擬似風アニメーションの ON/OFF。 |
-| **Fake Wave Speed / Power** | `0..30` / `0..0.5` | `0` / `0` | ○ (グループ) | 擬似波の周期速度と振幅。微風演出なら `Power 0.01 〜 0.03` が目安。 |
+| **Is Fake Wave** | Toggle | `OFF` | — | Adds a subtle procedural ripple to the hem even in still poses. |
+| **Fake Wave Speed / Power** | `0..30` / `0..0.5` | `10.0` / `0.02` | Yes (group) | Wave frequency and amplitude. `Power 0.01–0.03` gives a gentle breeze look. |
 
 ---
 
-## 5. `Colliders` ウィンドウ（グループ別部位マスク ＋ キャラ共通形状）
+## 5. `Colliders` Window (Per-Group Part Mask + Character Global Shapes)
 
-### Group Colliders（選択中グループ・右側に T-Pose カラーワイヤープレビュー付）
+![Colliders Window](images/ui_colliders.png)
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 即時反映 | 内容と値を変えたときの想定される動き |
+### Group Colliders (Selected Group, with T-Pose Color Wireframe Preview on the Right)
+
+| Parameter | Range / Options | Default | Immediate | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Collider Parts (this group)** | 23 部位 3 列トグルボタン | `LowerBodyPreset` | ○ | このグループが使用する共有コライダー部位を選びます（`Head` / `Neck` / `Chest` / `BustL/R` / `ShoulderL/R` / `UpperArmL/R` / `ForearmL/R` / `HandL/R` / `UpperWaist` / `Waist` / `Pelvis` / `ButtL/R` / `ThighL/R` / `CalfL/R` / `Floor`）。Master Mute 中の部位は `(M)` 表記・赤系で連動表示されます。 |
-| **Lower Body / Upper Head / Arms + Hands / Full Body / Clear** | Button | — | ○ | 部位マスクの一括プリセット。`Lower Body` は前屈時の干渉回避のため `UpperWaist` を含まず、`Floor` を含みます。 |
-| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | ○ | ON かつ `Surface Deform (L2)` 有効時、`ForearmL/R`・`HandL/R` は第1層では無効化され第2層の片面押し込み専用になります。`UpperArm` は対象外です。 |
+| **Collider Parts (this group)** | 23-part 3-column toggle buttons | `LowerBodyPreset` | Yes | Chooses which shared body collider parts affect this group (`Head`, `Neck`, `Chest`, `BustL/R`, `ShoulderL/R`, `UpperArmL/R`, `ForearmL/R`, `HandL/R`, `UpperWaist`, `Waist`, `Pelvis`, `ButtL/R`, `ThighL/R`, `CalfL/R`, `Floor`). Master-muted parts show `(M)` in red. |
+| **Lower Body / Upper Head / Arms + Hands / Full Body / Clear** | Buttons | — | Yes | Quick mask presets. `Lower Body` omits `UpperWaist` (to avoid interference while bending forward) and includes `Floor`. |
+| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | Yes | When ON and `Surface Deform (L2)` is active, `ForearmL/R` and `HandL/R` are disabled in Layer 1 and routed exclusively to Layer 2 one-sided indentation (`UpperArm` is excluded). |
 
-### Colliders [Character Global]（`Global` ＋ 14 部位アコーディオン）
+### Colliders [Character Global] (`Global` + 14-Part Accordions)
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 即時反映 | 内容と値を変えたときの想定される動き |
+| Parameter | Range / Options | Default | Immediate | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Refit Colliders**（上部ツールバー） | Button | — | ○ | 体型変更後に `BodyMesh` コライダーを現在の体・頭メッシュから再計測・再配置します（プロキシのインデックスは維持）。 |
-| **Global: Radius Scale / Offset / Length Scale / Friction** | `0.5..2.0` / `-0.05..0.05` / `0.2..1.8` / `0..1` | `1.00` / `0.000` / `1.00` / `0.12` | ○ | 床を除く全コライダーの基準倍率・加算値・軸長倍率・表面摩擦。スカートが浮きすぎるときは Offset を `-0.005 〜 -0.015` へ下げます。 |
-| **Floor Collider (`Mute`)** | Toggle Button (`Global` 内) | `OFF` | ○ | 床コライダー（半径 100 m 球）のキャラ全体マスターミュート。 |
-| **14 部位個別アコーディオン** (`Head`, `Neck`, `Chest`, `Bust`, `Shoulder`, `UpperArm`, `Forearm`, `Hand`, `UpperWaist`, `Waist`, `Pelvis`, `Butt`, `Thigh`, `Calf`) | `Radius Scale` (`0.4..2.0`, `Butt` は `0.5..3.0`) / `Length Scale` (`0..1.8`, `Bust`・`Butt` 除く) / `Radius Offset` (`-0.05..0.05`) / `Offset X,Y,Z` (`-0.15..0.15`) ＋ 部位単位 `[C][P][R]` | `1.0` / `1.0` / `0.0` / `0,0,0` | ○ | 部位ごとの形状・ローカル位置を個別に微調整します（左右対称ペア部位は左側のみ X オフセットが自動ミラーされます）。 |
-| **部位別 Master Mute** (`Mute` / `Mute L`・`Mute R`) | 各部位見出し横の赤トグルボタン | すべて OFF | ○ | キャラ共通で該当部位を完全に無効化します（左右ペア 8 部位は左右独立でミュート可）。グループの `Collider Parts` より優先され、Debug Lines からも非表示になります。 |
-| **Surface Force** | `Off` / `Push` / `Pull` | `Off` | ○ | `Surface Collision` 時の軸方向強制押し出し方向。基本は `Off`。 |
+| **Refit Colliders** (top toolbar) | Button | — | Yes | Re-measures and refits `BodyMesh` colliders from the current body and head meshes after body edits (keeps fixed proxy indices). |
+| **Global: Radius Scale / Offset / Length Scale / Friction** | `0.5..2.0` / `-0.05..0.05` / `0.2..1.8` / `0..1` | `1.00` / `0.000` / `1.00` / `0.12` | Yes | Base scale, additive offset, axis-length scale, and surface friction for all non-floor colliders. Lower Offset to `-0.005` to `-0.015` if the skirt floats above the legs. |
+| **Floor Collider (`Mute`)** | Toggle Button (inside `Global`) | `OFF` | Yes | Character-wide master mute for the floor collider (100 m radius sphere). |
+| **14-Part Accordions** (`Head`, `Neck`, `Chest`, `Bust`, `Shoulder`, `UpperArm`, `Forearm`, `Hand`, `UpperWaist`, `Waist`, `Pelvis`, `Butt`, `Thigh`, `Calf`) | `Radius Scale` (`0.4..2.0`, `Butt`: `0.5..3.0`) / `Length Scale` (`0..1.8`, except `Bust` & `Butt`) / `Radius Offset` (`-0.05..0.05`) / `Offset X,Y,Z` (`-0.15..0.15`) + per-part `[C][P][R]` | `1.0` / `1.0` / `0.0` / `0,0,0` | Yes | Fine-tunes collider size and local offset per body part (left side automatically mirrors X offset on paired parts). |
+| **Per-Part Master Mute** (`Mute` / `Mute L` & `Mute R`) | Red toggle buttons on accordion headers | All `OFF` | Yes | Completely disables the part across all groups on the character (8 paired parts can be muted independently left/right). Overrides group `Collider Parts` and hides the part from `Debug Lines`. |
+| **Surface Force** | `Off` / `Push` / `Pull` | `Off` | Yes | Directional push/pull bias during `Surface Collision`. Normally `Off`. |
 
 ---
 
-## 6. `Grab` ウィンドウ（スカートつまみ上げ）
+## 6. `Grab` Window (Skirt Grab)
 
-4 スロット（Slot 0: `Left Hand`, Slot 1: `Right Hand`, Slot 2/3: 他キャラ手・Studio アイテム/FK にも対応 [Phase 2・Studio 専用]・アコーディオン式）。Maker（キャラメイク画面）では Self 左右手のみ選択でき、外部ターゲットは Muted 表示になります。
+![Skirt Grab Window](images/ui_grab.png)
 
-| パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
+Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left Hand, `Slot 1` = Self Right Hand, `Slot 2/3` = `None`). In Studio, all slots support Self hands, Other Chara hands, and Studio Items / Folders / FK bones; in Maker, only Self hands are selectable (external types display as muted).
+
+| Parameter | Range | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Pick**（スロットヘッダ右） | Button | — | — | 現在の手位置（`Local Offset` 加算後）に最も近い裾ポイントを自動探索し、`Target Group`・`Chain Index`・`Depth Ratio`・`Anchors` へ書き込みます。衣装変更後の再アームも同時に解除します。 |
-| **Target Group** | Dropdown（`Auto` / 各 `AllowGrab` グループ） | `Auto` | — | `Auto` は掴んだ瞬間に最寄りの `AllowGrab` グループを 1 つだけ解決し、ランタイム volatile（`_grabResolvedGroupId`）へ保持します（設定 XML へは書き戻しません）。特定グループを固定したい場合は明示選択します。 |
-| **Bound instances** | 表示のみ | — | — | 現在そのスロットにバインドされているインスタンス数。`AllowGrab == true` のグループに属する全インスタンスが同時に掴まれます。 |
-| **Enabled** | Toggle | `OFF` | ○ | スロットのつまみ ON/OFF。ON で第1層 Pin と第2層頂点つまみが有効になります。 |
-| **Target Type** | Dropdown（None / Self L/R / Other Chara L/R / Studio Item） | Slot 0: Self L、Slot 1: Self R、他 None | — | 掴みターゲット種別。Studio では 6 種、Maker では Self 3 種のみ（外部種別は Muted 表示）。Other Chara L↔R 間の切替では Partner キーを保持し、それ以外の種別切替では外部 Key/SubPath をリセットしてロック解除します。 |
-| **Partner / Object** | Dropdown ＋ Button（`[Pick Object]` `[×]`） | — | — | 他キャラ左右手では自キャラ以外の `OCIChar` を `#dicKey: 名前 (F/M)` でインライン列挙して選択、StudioItem では `#id: 名称`／`<Unassigned>`／`<Missing #id>` の読取専用表示と `[Pick Object]`・`[×]` を配置。`[×]` で外部参照を解除します。 |
-| **Pick Object 待機捕捉** | Button / Esc キャンセル | — | — | `[Pick Object]` 待機中はバナーと強調 `[Picking... Esc]`／`[Cancel Pick]` を表示。3D ビューまたは Workspace で他キャラ・アイテム・フォルダ・FK ボーンをクリックすると捕捉し（自分自身のキャラは除外）、FK ボーンではルートからの相対パスを自動抽出。異種クリックは D7 で対応タイプへ自動切替。Pick 成立直後の UI 乗っ取りはロックとスティッキーで防止します。 |
-| **FK SubPath / [Root]** | 相対パス表示 ＋ Button | — | — | StudioItem で FK ボーン等を指定した場合のルート Transform からの相対パス。`[Root]` でルート Transform（SubPath 空）へ戻ります。解決不能時は `<Missing bone: path>` を警告表示します。 |
-| **Weight** | `0.0 .. 1.0` | `1.00` | ○ | つまみ引き寄せ率。`0` で完全に解放（重力で自然落下）、`0.2 → 0.5 → 1.0` と上げるにつれ手先へ滑らかに追随します。 |
-| **Chain Index** | `-1 .. 63` | `-1` | ○ | 掴む放射チェーン番号。`-1` は `Weight > 0` の立ち上がり時に最寄りボーンを自動ロック。Phase 2 で上限を 31→63 に統一（Timeline `grab.chain` クランプも 63）。`0..` の明示値（`Pick` 推奨）にするとシーク・録画でも同じ位置を再現します。グループ内でチェーン数が異なるインスタンスへは初期角度に基づくトポロジ写像が適用されます。 |
-| **Depth Ratio** | `0.00 .. 1.00` | `0.85` | ○ | チェーンの掴み高さ（`0.00` = 可動根元、`1.00` = 裾先端）。低いとスカートの中腹を、高いと裾の端をつまみます。 |
-| **Pinch Sharpness** | `0.0 .. 1.0` | `0.70` | — | 第2層（`Surface Deform` ON 時）の指先つまみ尖りの強さ。上げると指先がキュッと鋭く尖り、下げると第1層ボーンのみの丸い持ち上がりになります。 |
-| **Offset X / Y / Z** | `-0.30 .. 0.30` | `0, 0, 0` | ○ (`Grab N Offset` Vector3) | 手の回転を基準とした掴み位置オフセット (m)。指と布の微細な位置ズレ調整用。 |
-| **Grab Release Hardness Scale** | `0.01 .. 1.00` | `0.15` | — | つまみ中に元形状復元力（`Hardness`）へ掛ける倍率。小さいほど硬いスカートでも大きくめくり上がります。 |
-| **Grab Exclude Push Radius** | `0.00 .. 0.30` | `0.06` | — | つまみ点周辺で第2層パス 1（手コライダー押し込み）を除外する半径 (m)。掴んだ指が布を押し返してチラつくのを防ぎます。 |
-| **Grab Max Vertex Offset** | `0.005 .. 0.200` | `0.06` | — | 第2層つまみアンカー頂点の最大移動量 (m)。`Surface Deform Max Offset` より大きく設定でき、指先への追従性を確保します。 |
+| **Pick** (slot header right) | Button | — | — | Finds the skirt point nearest to the current target position (including `Local Offset`) and saves `Target Group`, `Chain Index`, `Depth Ratio`, and `Anchors`. Also clears outfit-change re-arm guards. |
+| **Target Group** | Dropdown (`Auto` / `AllowGrab` groups) | `Auto` | — | `Auto` locks onto the single nearest `AllowGrab` group at grab start and keeps it in runtime memory without writing back to XML. Pick a specific group to fix the target group. |
+| **Bound instances** | Read-only | — | — | Number of active instances currently bound to this slot. All instances in an `AllowGrab` group are grabbed together. |
+| **Enabled** | Toggle | `OFF` | Yes | Turns the grab slot ON/OFF (enables Layer 1 Pin and Layer 2 vertex pinch). |
+| **Target Type** | Dropdown (`None` / `Self Left` / `Self Right` / `Other Chara Left` / `Other Chara Right` / `Studio Item`) | Slot 0: Self L, Slot 1: Self R, others: `None` | — | Selects what grabs the skirt. Switching between `Other Chara Left` and `Other Chara Right` keeps the selected partner; other type switches reset external Key/SubPath and release locks. |
+| **Partner / Object** | Dropdown + Buttons (`[Pick Object]` `[×]`) | — | — | For `Other Chara*`, lists other characters (`#dicKey: Name (F/M)`) in an inline dropdown alongside `[Pick Object]` and `[×]`. For `Studio Item`, displays `#id: Name` / `<Unassigned>` / `<Missing #id>` with `[Pick Object]` and `[×]` to clear. |
+| **Pick Object Mode** | Button / `Esc` to cancel | — | — | While active, displays a status banner with `[Picking... Esc]` / `[Cancel Pick]`. Click another character, item, folder, or FK bone in the 3D viewport or Workspace to capture it (ignores self; auto-extracts FK relative path; auto-switches target type if a different kind is clicked). |
+| **FK SubPath / `[Root]`** | Relative path + Button | — | — | Displays the relative path from the item root when an FK bone is selected; click `[Root]` to return to the item root transform. Shows `<Missing bone: ...>` if unresolved. |
+| **Weight** | `0.0 .. 1.0` | `1.00` | Yes | Grab pull strength. `0` releases completely (falls naturally under gravity); ramping `0.2 → 0.5 → 1.0` smoothly pulls the hem to the target. |
+| **Chain Index** | `-1 .. 63` | `-1` | Yes | Radial chain index to grab. `-1` auto-locks onto the nearest bone when `Weight > 0` starts. Using an explicit index (`0..63`, set via `Pick`) ensures reproducible grabs when scrubbing Timeline or recording with `VideoExport`. Differing chain counts within the same group are mapped automatically by angle. |
+| **Depth Ratio** | `0.00 .. 1.00` | `0.85` | Yes | Vertical grab position along the chain (`0.00` = movable root, `1.00` = hem tip). |
+| **Pinch Sharpness** | `0.0 .. 1.0` | `0.70` | — | Strength of the Layer 2 fingertip peak when `Surface Deform` is active. Higher forms a sharper pinched point; lower falls back to the rounder Layer 1 bone lift. |
+| **Offset X / Y / Z** | `-0.30 .. 0.30` | `0, 0, 0` | Yes (`Grab 1..4 Offset` Vector3) | Rotation-aligned target position offset (m) for fine alignment between fingers/items and cloth. |
+| **Grab Release Hardness Scale** | `0.01 .. 1.00` | `0.15` | — | Multiplier applied to `Hardness` on grabbed chains while grabbing. Lower lets stiff skirts lift higher. |
+| **Grab Exclude Push Radius** | `0.00 .. 0.30` | `0.06` | — | Radius (m) around the grab point where Layer 2 Pass 1 hand push-in is excluded, preventing finger-cloth fighting/flicker. |
+| **Grab Max Vertex Offset** | `0.005 .. 0.200` | `0.06` | — | Maximum Layer 2 vertex displacement (m) for grab anchors (can exceed `Surface Deform Max Offset` to track fingertips cleanly). |
 
 ---
 
-## 7. `Settings` タブ（プリセット作成・グループ管理・キャラクター共通設定）
+## 7. `Settings` Tab (Presets, Physics Groups & Character Global Settings)
+
+![Settings Tab - Presets, Physics Groups & Surface Deform](images/ui_main_settings_groups.png)
 
 ### Create Preset
 
-| 項目名 | 種類 | 内容と想定される動き |
+| Control | Type | Description & Expected Behavior |
 |---|---|---|
-| **Preset Name ＋ Save Preset** | TextField + Button | 現在選択中グループの有効物理設定を新規 XML プリセットとして保存します。 |
-| **プリセット削除（Dropdown ＋ `Delete` → `YES`/`NO`）** | Dropdown + Button | カスタムプリセットをインライン確認付きで削除します。内蔵 4 種（`MMDD_PleatedSkirt`, `MMDD_FlareSkirt`, `TightSkirt`, `SoftCloth`）は保護され削除不可です。 |
-| **Restore Built-in** | Button | 内蔵 4 プリセットファイルをディスクへ再生成します。 |
+| **Preset Name + Save Preset** | TextField + Button | Saves the currently selected group's active physics settings as a new XML preset. |
+| **Delete Preset (Dropdown + `Delete` → `YES`/`NO`)** | Dropdown + Button | Deletes a custom preset with inline confirmation. The 4 built-in presets (`MMDD_PleatedSkirt`, `MMDD_FlareSkirt`, `TightSkirt`, `SoftCloth`) are protected. |
+| **Restore Built-in** | Button | Regenerates the 4 built-in preset XML files on disk. |
 
-### Physics Groups（グループ管理）
+### Physics Groups
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 要 Rebuild | 内容と値を変えたときの想定される動き |
+| Parameter | Range / Options | Default | Rebuild | Description & Expected Behavior |
 |---|---|---|---|---|
-| **グループ一覧 / Display Name** | Text | — | — | グループの表示名。`GroupId` は `[` `]` 内に表示され、英数字と `_` のみ使用できます。 |
-| **Preset** | 読取専用表示 | `(Default)` | — | 現在グループに適用されているプリセット名（個別編集済みは `(Modified)` / `Custom`）。適用は左ペイン `Edit` の Preset バーで行います。 |
-| **Allow Grab** | Toggle | `OFF` | ○ | このグループを Grab 対象にするか。`OFF` のグループは掴まれません。 |
-| **Surface Deform (L2)** | Toggle | `OFF` | ○ | このグループの第2層変形を有効にします。キャラ共通 `Enable Surface Deform` との **AND** で確定します。 |
-| **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | —（即時） | 各物理点を元アニメ姿勢からこの半径以内に拘束します（ゼロ GO 方式）。 |
-| **Execution Order** | `Default` / `AfterDefault` | `Default` | ○ | 物理の実行順。干渉する他プラグインがある場合に `AfterDefault` へ送れます。 |
-| **Delete** | Button | — | ○ | グループを削除します（既定グループ `skirt` は削除不可）。所属スロットと Grab スロットの `TargetGroupId` は OFF / 空へ倒されます。 |
-| **Add Group** | Text + Button | — | ○ | 新しいグループを追加します。名前は英数字と `_` に正規化され、重複時はサフィックスが付きます。 |
+| **Group List / Display Name** | Text | — | — | Editable display label. `GroupId` is shown in `[...]` (ASCII letters, digits, and `_` only). |
+| **Preset** | Read-only | `(Default)` | — | Shows the preset applied to this group (`(Modified)` / `Custom` if edited). Load presets from the left pane's `Edit` tab. |
+| **Allow Grab** | Toggle | `OFF` | Yes | Allows Skirt Grab slots to grab instances in this group. Groups with `Allow Grab` OFF cannot be grabbed. |
+| **Surface Deform (L2)** | Toggle | `OFF` | Yes | Enables Layer 2 vertex deformation for this group (combined via **AND** with character-global `Enable Surface Deform (Layer 2)`). |
+| **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | No (immediate) | Constrains each physics point within this radius of its animated pose (zero-GameObject implementation). |
+| **Execution Order** | `Default` / `AfterDefault` | `Default` | Yes | Execution stage; use `AfterDefault` if another plugin interferes during the default pass. |
+| **Delete** | Button | — | Yes | Deletes the group (the default `skirt` group is protected). Assigned slots revert to OFF and matching Grab `TargetGroupId` clears to empty. |
+| **Add Group** | Text + Button | — | Yes | Creates a new physics group (ID is sanitized to ASCII letters/digits/`_` with numeric suffix on collision). |
 
 ### Surface Deform (Layer 2) [Character Global]
 
-| パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
+| Parameter | Range | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Enable Surface Deform (Layer 2)** | Toggle | `OFF` | ○ | 第2層頂点変形の**キャラ共通ゲート**。グループ側の `Surface Deform (L2)` と AND で評価されます。 |
-| **Surface Deform Margin** | `0.000 .. 0.015` | `0.003` | ○ | 体コライダー表面からの押し出し余裕 (m)。上げると太ももから少し余裕を持って離れ、下げると肌にピタッと沿います。 |
-| **Surface Deform Max Offset** | `0.005 .. 0.080` | `0.035` | ○ | 1 頂点の最大変位量 (m)。大きくすると深い貫通や深い手の凹みまで対応しますが、大きすぎるとメッシュが伸びて見えます。 |
-| **Surface Deform Smooth Passes** | `1 .. 6` | `3` | — | 接触境界のコタンジェント平滑化反復回数。増やすと凹みや押し出しの輪郭がなだらかになります（負荷増）。 |
-| **Surface Deform Smooth Strength** | `0.0 .. 1.0` | `0.50` | — | 1 パスあたりの平滑化強度。低いと局所的でシャープ、高いと広範囲へ柔らかく馴染みます。 |
-| **Surface Deform Return Speed** | `2.0 .. 30.0` | `12.0` | — | 手や脚が離れた後に元のメッシュ形状へ戻る指数減衰速度 (1/s)。低いと凹みが余韻を持ってゆっくり戻り、高いと即座に戻ります。 |
-| **Surface Deform Update Tangents** | Toggle | `OFF` | — | 法線回転後に Tangent も Gram-Schmidt 再直交化します。`KKShadersPlus` 等の法線マップ・Tangent 依存シェーダーで陰影ズレが気になるときに ON にします。 |
+| **Enable Surface Deform (Layer 2)** | Toggle | `OFF` | Yes | Character-global gate for Layer 2 vertex deformation (evaluated with each group's `Surface Deform (L2)` via AND). |
+| **Surface Deform Margin** | `0.000 .. 0.015` | `0.003` | Yes | Push-out clearance (m) from body collider surfaces. Higher leaves slight air gap; lower hugs the skin tightly. |
+| **Surface Deform Max Offset** | `0.005 .. 0.080` | `0.035` | Yes | Maximum displacement (m) per vertex. Higher handles deeper clipping or deeper hand dents, though too high can stretch triangles. |
+| **Surface Deform Smooth Passes** | `1 .. 6` | `3` | — | Number of cotangent smoothing passes around contact boundaries. Higher makes dents/pushouts smoother at extra CPU cost. |
+| **Surface Deform Smooth Strength** | `0.0 .. 1.0` | `0.50` | — | Smoothing blend per pass. Lower stays sharp and local; higher blends softly across a wider area. |
+| **Surface Deform Return Speed** | `2.0 .. 30.0` | `12.0` | — | Exponential decay rate (1/s) when returning to the undeformed mesh after contact ends. Lower gives slower cloth recovery. |
+| **Surface Deform Update Tangents** | Toggle | `OFF` | — | Re-orthogonalizes mesh tangents via Gram-Schmidt after normal rotation. Turn ON if normal-mapped shaders (e.g., `KKShadersPlus`) show shading shifts. |
 
 ### Detection & Tracking / Capture
 
-| パラメータ名 | 範囲 / 選択肢 | 初期値 | 要 Rebuild | 内容と想定される動き |
+![Settings Tab - Detection & Tracking / Capture](images/ui_main_settings_detection.png)
+
+| Parameter | Range / Options | Default | Rebuild | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Include Top / Bot / Accessory** | Toggle | 全 `ON` | ○ | それぞれの衣装部位をスカート検出対象に含めるか。 |
-| **Enable MOD Skirt Heuristic** | Toggle | `ON` | ○ | 独自ボーン名の MOD スカートを構造ヒューリスティックで自動検出するか。 |
-| **Auto Trim Unweighted Tail Bones** | Toggle | `ON` | ○ | ウェイトの乗っていない末端余剰ボーンを自動カットするか。ミニスカ下が不自然に床へ当たる現象を防ぎます。 |
-| **Auto Track Parent Bone Edits** | Toggle | `ON` | — | ABMX / BoneSlider / Timeline 等による親ボーン・体型ボーン変更を検知して制約長と共有コライダー（`RefitInPlace`）を自動追従させます。 |
-| **MOD Min Radial Chains** | `2 .. 16` | `4` | ○ | MOD スカートと判定する最小放射チェーン数。これ未満の系統 B グループは既定 OFF（折りたたみ欄）へ回ります。 |
-| **Excluded Bone Keywords** | CSV + `Apply` | **空** | ○ | 検出から手動除外するボーン名キーワード。誤検出防止は構造判定（アタッチ領域＋スケール正規化 3D 幾何＋既定 OFF）へ一本化しているため**既定は空**です。 |
-| **Exact Capture Step (VideoExport)** | Toggle | `ON` | — | `VideoExport` 録画中（`Time.captureFramerate > 0`）に固定ステップでシミュレーションを進め、コマ落ちやフレームレート差のない決定論的な出力を得ます。 |
+| **Include Top / Bot / Accessory** | Toggle | All `ON` | Yes | Includes each outfit slot category in skirt detection. |
+| **Enable MOD Skirt Heuristic** | Toggle | `ON` | Yes | Automatically detects non-vanilla MOD skirts via structural/geometric heuristics. |
+| **Auto Trim Unweighted Tail Bones** | Toggle | `ON` | Yes | Automatically trims unweighted tip bones beyond the mesh's deepest weighted bone (prevents mini-skirts from colliding with the floor via invisible tail bones). |
+| **Auto Track Parent Bone Edits** | Toggle | `ON` | — | Automatically detects parent/body bone scale and position edits (ABMX / BoneSlider / Timeline) and updates rest lengths and shared colliders (`RefitInPlace`). |
+| **MOD Min Radial Chains** | `2 .. 16` | `4` | Yes | Minimum radial chains required for automatic MOD skirt opt-in; fewer chains default to OFF in the `Assign` tab. |
+| **Excluded Bone Keywords** | CSV + `Apply` | **Empty** | Yes | Optional manual keyword exclusion list. Defaults to empty since false positives are handled by structural heuristics. |
+| **Exact Capture Step (VideoExport)** | Toggle | `ON` | — | Runs fixed-step deterministic simulation while `VideoExport` is recording (`Time.captureFramerate > 0`). |
 
 ---
 
-## 8. Main 下部 Debug バー ＆ `Debug & Info` ウィンドウ
+## 8. Main Bottom Debug Bar & `Debug & Info` Window
 
-| 項目名 | 内容と用途 |
+![Debug & Info Window](images/ui_debug.png)
+
+| Item | Description & Purpose |
 |---|---|
-| **Debug Lines / Selected Only**（Main 下部バー） | 選択キャラの拘束線とコライダーワイヤーを描画します（Mute 中部位は自動非表示）。<br>**白**: 頭 / **ピンク**: 首 / **紫**: 胸郭 / **濃ピンク**: 胸 / **明緑**: 肩 / **緑**: 上腕 / **青緑**: 前腕 / **アクア**: 手 / **シアン**: 腰・骨盤 / **橙**: 尻 / **黄**: 太もも / **マゼンタ**: 反転コライダー / **灰**: ふくらはぎ・その他。<br>`Selected Only` ON 時は選択中グループの拘束線・有効部位のみを描画します。 |
-| **Performance (All Active SPCR)**（`Debug & Info` ウィンドウ） | 全 SPCR コントローラの処理時間（Last / Avg ms）、Tick 数、総ボーン数・コライダー数、`captureFramerate` を表示します。 |
-| **Force Main-Thread (No JobSystem)** | 物理演算本体（`JobExecuteSimulation`）もメインスレッド実行へ切り替えるデバッグスイッチ（通常 OFF のままで問題ありません）。 |
-| **Surface Deform (Layer 2)** | 第2層の処理時間（Last / Avg ms）、アクティブ頂点数、登録デフォーマ数、`Rest / Active / Settled / Suspended` の状態内訳を表示します。 |
-| **Dump Skirt & Collider Info to Log** | 検出グループ、チェーン周回ソート結果、テレメトリ、コライダープール（23 部位）、第2層 `maxOffset`、Grab スロット状態、実行パイプライン状態を `BepInEx\config\SPCRSkirt\diagnostics.txt` とログへ書き出します。 |
-| **Active Groups on Target** | 対象キャラで稼働中の全インスタンスの点数・トリム数・拘束数・コライダー数・Depth・ジョブテレメトリをカード表示します。 |
+| **Debug Lines / Selected Only** (Main bottom bar) | Draws cloth constraints and collider wireframes for the selected character (muted parts are hidden automatically).<br>**White**: Head / **Pink**: Neck / **Purple**: Chest / **Deep Pink**: Bust / **Light Green**: Shoulder / **Green**: UpperArm / **Teal**: Forearm / **Aqua**: Hand / **Cyan**: Waist & Pelvis / **Orange**: Butt / **Yellow**: Thigh / **Magenta**: Inverse collider / **Gray**: Calf & Other.<br>Enabling `Selected Only` filters the wireframe to the currently selected physics group. |
+| **Performance (All Active SPCR)** (`Debug & Info` window) | Displays total SPCR solver time (`Last / Avg ms`), tick counts, active bone/collider totals, and `captureFramerate`. |
+| **Force Main-Thread (No JobSystem)** | Debug toggle that runs `JobExecuteSimulation` on the main thread (normally leave `OFF`). |
+| **Surface Deform (Layer 2)** | Shows Layer 2 timing (`Last / Avg ms`), active vertex count, registered deformers, and `Rest / Active / Settled / Suspended` breakdown. |
+| **Dump Skirt & Collider Info to Log** | Writes full diagnostics (detected groups, radial sort results, telemetry, 23-part collider pool, Layer 2 `maxOffset`, Grab slot state, pipeline state) to `BepInEx\config\SPCRSkirt\diagnostics.txt` and the BepInEx log. |
+| **Active Groups on Target** | Cards showing per-instance point count, trimmed bones, constraint count, collider count, effective depth, and job telemetry. |
 
 ---
 
-## 9. 内蔵プリセット 4 種の比較
+## 9. Built-in Preset Comparison
 
-| プリセット名 | `Hardness (R→T)` | `Resistance (R→T)` | `All Shrink` | `All Stretch` | `Ring Anti-Twist` | `Limit Angle` | 想定される動き・向き |
+| Preset | `Hardness (R→T)` | `Resistance (R→T)` | `All Shrink` | `All Stretch` | `Ring Anti-Twist` | `Limit Angle` | Best For |
 |---|---|---|---|---|---|---|---|
-| **`MMDD_PleatedSkirt`** | `3.00 → 0.15` | `1.50 → 4.50` | `0.35` | `0.70` | `0.35` | `115°` | バランス型。プリーツの輪郭を保ちつつダンス・座位どちらにも自然に対応。 |
-| **`MMDD_FlareSkirt`** | `2.00 → 0.15` | `0.80 → 2.50` | `0.20` | `0.65` | `0.35` | `120°` | 軽快・広がり重視。ターンや風で裾が大きく華やかに翻るフレア・ロングスカート向け。 |
-| **`TightSkirt`** | `6.00 → 0.35` | `3.00 → 6.00` | `0.85` | `0.90` | `0.45` | `95°` | 張り・抑制重視。タイトスカートや制服の控えめな揺れ向け。 |
-| **`SoftCloth`** | `1.50 → 0.15` | `1.00 → 3.00` | `0.15` | `0.50` | `0.35` | `115°` | しっとり柔らかい布。ナイトドレスや薄手のワンピース向け。 |
+| **`MMDD_PleatedSkirt`** | `3.00 → 0.15` | `1.50 → 4.50` | `0.35` | `0.70` | `0.35` | `115°` | Balanced all-rounder; keeps pleat silhouette while handling both dances and sitting poses naturally. |
+| **`MMDD_FlareSkirt`** | `2.00 → 0.15` | `0.80 → 2.50` | `0.20` | `0.65` | `0.35` | `120°` | Light and airy; flares widely on turns and wind for flared or long skirts. |
+| **`TightSkirt`** | `6.00 → 0.35` | `3.00 → 6.00` | `0.85` | `0.90` | `0.45` | `95°` | Firm and restrained; suited for tight skirts or controlled uniform sway. |
+| **`SoftCloth`** | `1.50 → 0.15` | `1.00 → 3.00` | `0.15` | `0.50` | `0.35` | `115°` | Soft, silky drape; great for nightdresses and thin one-pieces. |
 
 ---
 
-## 10. 目的別クイック調整レシピ
+## 10. Quick Tuning Recipes by Goal
 
-- **スカートをふわっと柔らかく・風になびきやすくしたい**
-  1. `All Shrink` を **`0.15 〜 0.30`** に下げる（最も変化が大きい）
-  2. `Hardness Tip` を **`0.05 〜 0.15`**、`Resistance Tip` を `2.0 〜 3.5` に下げる
-- **座ったときスカートが太ももから浮きすぎる**
-  1. `Colliders` タブ → `Radius Offset` を **`-0.005 〜 -0.015`** に下げる
-  2. `Point Radius` を **`0.004 〜 0.006`**、`Collider Friction` を `0.02 〜 0.08` にして **`Settle`** を押す
-- **太ももや尻が薄く貫通する／手を当てた凹みを出したい**
-  1. `Settings` タブ → **`Enable Surface Deform (Layer 2)`** を ON（手・腕を当てたい場合は グループの **`Hand / Forearm Outer Push (L2)`** も ON）
-  2. 押し出しが足りない場合は `Surface Deform Margin`（`0.004 〜 0.006`）や `Max Offset`（`0.045 〜 0.060`）を少し上げる
-- **スカートが腰まわりにねじれる（フラフープ現象）**
-  1. `Advanced` → `Ring Anti-Twist` を **`0.40 〜 0.60`** に上げる（`Compute Shear` は **OFF** のままにする）
-- **スカートをつまんで綺麗に持ち上げたい（動画・Timeline 向け）**
-  1. キャラの手を裾付近へ近づけ、`Grab` タブ → Slot 0（左手）で **`Pick`** を押す
-  2. `Enabled` ON、`Weight = 1.0` で追従確認後、Timeline で **`Weight`** の **`[O]`** ボタンを押して `0.0 → 1.0 → 0.0` のキーフレームを打つ
-  3. 尖りを出したい場合は `Enable Surface Deform` ON ＋ `Pinch Sharpness = 0.6 〜 0.8` に調整する
+- **Make the skirt softer, fuller, and more responsive to wind**
+  1. In **`Basic`**, lower `All Shrink` to **`0.15–0.30`** (largest visual effect).
+  2. Lower `Hardness Tip` to **`0.05–0.15`** and `Resistance Tip` to `2.0–3.5`.
+- **Reduce floating over the thighs when sitting**
+  1. In the **`Colliders`** window → `Global`, lower `Radius Offset` to **`-0.005` to `-0.015`**.
+  2. In **`Basic`**, lower `Point Radius` to **`0.004–0.006`**, set `Global` → `Friction` to `0.02–0.08`, and click **`Settle`**.
+- **Eliminate minor thigh/butt clipping or add hand indentation**
+  1. In **`Settings`**, turn ON **`Enable Surface Deform (Layer 2)`** and the target group's **`Surface Deform (L2)`** (for hand/forearm dents, also ensure **`Hand / Forearm Outer Push (L2)`** is ON in the **`Colliders`** window).
+  2. If slight clipping persists, raise `Surface Deform Margin` (`0.004–0.006`) or `Max Offset` (`0.045–0.060`).
+- **Stop waist-axis twisting (hula-hoop spinning)**
+  1. In **`Advanced`**, raise `Ring Anti-Twist` to **`0.40–0.60`** (keep `Compute Shear` **OFF**).
+- **Grab and lift a skirt cleanly (for videos / Timeline)**
+  1. In **`Settings`** → `Physics Groups`, turn ON **`Allow Grab`** for the target group.
+  2. Move the character's hand (or selected partner hand / Studio item) close to the hem, open the **`Grab`** window, and click **`Pick`** on `Slot 0`.
+  3. Confirm tracking with `Enabled` ON and `Weight = 1.0`, then click **`[O]`** on **`Weight`** to keyframe `0.0 → 1.0 → 0.0` in Timeline.
+  4. For a crisp fingertip pinch, enable `Enable Surface Deform (Layer 2)` + the group's `Surface Deform (L2)` and set `Pinch Sharpness` to `0.6–0.8`.
