@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Reflection;
 using HarmonyLib;
 using SPCRSkirt.Core;
 using SPCRSkirt.UI;
@@ -11,12 +12,194 @@ namespace SPCRSkirt.Hooks
 {
     internal static class LifecycleHooks
     {
+        private const BindingFlags TargetMethodFlags =
+            BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+
         public static void Apply(Harmony harmony)
         {
-            harmony.PatchAll(typeof(ChaControlHooks));
+            ApplyChaControlHooks(harmony);
             if (StudioAPI.InsideStudio)
             {
-                harmony.PatchAll(typeof(StudioHooks));
+                ApplyStudioHooks(harmony);
+            }
+        }
+
+        private static void ApplyChaControlHooks(Harmony harmony)
+        {
+            var chaType = typeof(ChaControl);
+            var syncPrefix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.SyncChangePrefix));
+            var syncPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.SyncChangePostfix));
+            var accessoryPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AccessoryStateChangePostfix));
+            var asyncPrefix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AsyncChangePrefix));
+            var asyncPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AsyncChangePostfix));
+
+#if KKS
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesTopNoAsync),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesTopPartsNoAsync),
+                new[] { typeof(int), typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesBotNoAsync),
+                new[] { typeof(int), typeof(bool), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeAccessoryNoAsync),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ReloadNoAsync),
+                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesNoAsync),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesGlovesNoAsync),
+                new[] { typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+#elif KK
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesTop),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesTopParts),
+                new[] { typeof(int), typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesBot),
+                new[] { typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothes),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothes),
+                new[] { typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesGloves),
+                new[] { typeof(int), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeAccessory),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeAccessory),
+                new[] { typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.Reload),
+                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+#endif
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeCoordinateType),
+                new[] { typeof(ChaFileDefine.CoordinateType), typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeCoordinateType),
+                new[] { typeof(bool) },
+                prefix: syncPrefix, postfix: syncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.SetClothesState),
+                new[] { typeof(int), typeof(byte), typeof(bool) },
+                postfix: syncPostfix);
+
+            // ChangeShakeAccessory was added in KK Darkness; non-Darkness KK builds do not have it.
+            TryPatch(harmony, chaType, "ChangeShakeAccessory",
+                new[] { typeof(int) },
+                postfix: accessoryPostfix,
+                optional: true);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeAccessoryParent),
+                new[] { typeof(int), typeof(string) },
+                postfix: accessoryPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.SetAccessoryState),
+                new[] { typeof(int), typeof(bool) },
+                postfix: accessoryPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.SetAccessoryStateAll),
+                new[] { typeof(bool) },
+                postfix: accessoryPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.SetAccessoryStateCategory),
+                new[] { typeof(int), typeof(bool) },
+                postfix: accessoryPostfix);
+
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesAsync),
+                new[] { typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesAsync),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesTopAsync),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesTopPartsAsync),
+                new[] { typeof(int), typeof(int), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesBotAsync),
+                new[] { typeof(int), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesGlovesAsync),
+                new[] { typeof(int), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeAccessoryAsync),
+                new[] { typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ChangeAccessoryAsync),
+                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+            TryPatch(harmony, chaType, nameof(ChaControl.ReloadAsync),
+                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) },
+                prefix: asyncPrefix, postfix: asyncPostfix);
+        }
+
+        private static void ApplyStudioHooks(Harmony harmony)
+        {
+            TryPatch(harmony, typeof(OCIChar), nameof(OCIChar.ActiveFK),
+                new[] { typeof(OIBoneInfo.BoneGroup), typeof(bool), typeof(bool) },
+                postfix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ActiveFKPostfix)));
+            TryPatch(harmony, typeof(OCIChar), nameof(OCIChar.ActiveKinematicMode),
+                new[] { typeof(OICharInfo.KinematicMode), typeof(bool), typeof(bool) },
+                postfix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ActiveKinematicModePostfix)));
+            TryPatch(harmony, typeof(ShortcutKeyCtrl), "Update",
+                Type.EmptyTypes,
+                prefix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ShortcutKeyCtrlUpdatePrefix)));
+        }
+
+        private static void TryPatch(
+            Harmony harmony,
+            Type targetType,
+            string methodName,
+            Type[] parameters,
+            HarmonyMethod prefix = null,
+            HarmonyMethod postfix = null,
+            bool optional = false)
+        {
+            MethodInfo target;
+            try
+            {
+                target = parameters != null
+                    ? targetType.GetMethod(methodName, TargetMethodFlags, null, parameters, null)
+                    : targetType.GetMethod(methodName, TargetMethodFlags);
+            }
+            catch (AmbiguousMatchException ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning(
+                    $"[Hooks] Ambiguous match for {targetType.Name}.{methodName}: {ex.Message}");
+                return;
+            }
+
+            if (target == null)
+            {
+                if (optional)
+                {
+                    SpcrSkirtPlugin.Log?.LogInfo(
+                        $"[Hooks] Optional method {targetType.Name}.{methodName} not found; skipping.");
+                }
+                else
+                {
+                    SpcrSkirtPlugin.Log?.LogWarning(
+                        $"[Hooks] Target method {targetType.Name}.{methodName} not found; skipping.");
+                }
+                return;
+            }
+
+            try
+            {
+                harmony.Patch(target, prefix: prefix, postfix: postfix);
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning(
+                    $"[Hooks] Failed to patch {targetType.Name}.{methodName}: {ex.Message}");
             }
         }
 
@@ -71,153 +254,27 @@ namespace SPCRSkirt.Hooks
 
         internal static class ChaControlHooks
         {
-            [HarmonyPrefix]
-#if KKS
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopNoAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopPartsNoAsync),
-                new[] { typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesBotNoAsync),
-                new[] { typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryNoAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ReloadNoAsync),
-                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesNoAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesGlovesNoAsync),
-                new[] { typeof(int), typeof(bool) })]
-#elif KK
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTop),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopParts),
-                new[] { typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesBot),
-                new[] { typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothes),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothes),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesGloves),
-                new[] { typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessory),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessory),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.Reload),
-                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-#endif
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeCoordinateType),
-                new[] { typeof(ChaFileDefine.CoordinateType), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeCoordinateType),
-                new[] { typeof(bool) })]
-            private static void SyncChangePrefix(ChaControl __instance)
+            internal static void SyncChangePrefix(ChaControl __instance)
             {
                 ReleaseChara(__instance);
             }
 
-            [HarmonyPostfix]
-#if KKS
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopNoAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopPartsNoAsync),
-                new[] { typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesBotNoAsync),
-                new[] { typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryNoAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ReloadNoAsync),
-                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesNoAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesGlovesNoAsync),
-                new[] { typeof(int), typeof(bool) })]
-#elif KK
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTop),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopParts),
-                new[] { typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesBot),
-                new[] { typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothes),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothes),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesGloves),
-                new[] { typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessory),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessory),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.Reload),
-                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-#endif
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeCoordinateType),
-                new[] { typeof(ChaFileDefine.CoordinateType), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeCoordinateType),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.SetClothesState),
-                new[] { typeof(int), typeof(byte), typeof(bool) })]
-            private static void SyncChangePostfix(ChaControl __instance)
+            internal static void SyncChangePostfix(ChaControl __instance)
             {
                 ScheduleCharaRebuild(__instance);
             }
 
-            [HarmonyPostfix]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeShakeAccessory), new[] { typeof(int) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryParent), new[] { typeof(int), typeof(string) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.SetAccessoryState), new[] { typeof(int), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.SetAccessoryStateAll), new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.SetAccessoryStateCategory), new[] { typeof(int), typeof(bool) })]
-            private static void AccessoryStateChangePostfix(ChaControl __instance)
+            internal static void AccessoryStateChangePostfix(ChaControl __instance)
             {
                 ScheduleCharaRebuild(__instance);
             }
 
-            [HarmonyPrefix]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesAsync),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopPartsAsync),
-                new[] { typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesBotAsync),
-                new[] { typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesGlovesAsync),
-                new[] { typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryAsync),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ReloadAsync),
-                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-            private static void AsyncChangePrefix(ChaControl __instance)
+            internal static void AsyncChangePrefix(ChaControl __instance)
             {
                 ReleaseChara(__instance);
             }
 
-            [HarmonyPostfix]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesAsync),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesTopPartsAsync),
-                new[] { typeof(int), typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesBotAsync),
-                new[] { typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeClothesGlovesAsync),
-                new[] { typeof(int), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryAsync),
-                new[] { typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ChangeAccessoryAsync),
-                new[] { typeof(int), typeof(int), typeof(int), typeof(string), typeof(bool), typeof(bool) })]
-            [HarmonyPatch(typeof(ChaControl), nameof(ChaControl.ReloadAsync),
-                new[] { typeof(bool), typeof(bool), typeof(bool), typeof(bool), typeof(bool) })]
-            private static void AsyncChangePostfix(ChaControl __instance, ref IEnumerator __result)
+            internal static void AsyncChangePostfix(ChaControl __instance, ref IEnumerator __result)
             {
                 __result = WrapAsyncRebuild(__result, __instance);
             }
@@ -225,29 +282,21 @@ namespace SPCRSkirt.Hooks
 
         internal static class StudioHooks
         {
-            [HarmonyPostfix]
-            [HarmonyPatch(typeof(OCIChar), nameof(OCIChar.ActiveFK),
-                new[] { typeof(OIBoneInfo.BoneGroup), typeof(bool), typeof(bool) })]
-            private static void ActiveFKPostfix(OCIChar __instance, OIBoneInfo.BoneGroup _group)
+            internal static void ActiveFKPostfix(OCIChar __instance, OIBoneInfo.BoneGroup _group)
             {
                 if ((_group & OIBoneInfo.BoneGroup.Skirt) == 0 || __instance.charInfo == null) return;
                 var ctrl = __instance.charInfo.GetComponent<SpcrSkirtCharaController>();
                 ctrl?.OnStudioSkirtFkChanged(IsSkirtFkEnabled(__instance));
             }
 
-            [HarmonyPostfix]
-            [HarmonyPatch(typeof(OCIChar), nameof(OCIChar.ActiveKinematicMode),
-                new[] { typeof(OICharInfo.KinematicMode), typeof(bool), typeof(bool) })]
-            private static void ActiveKinematicModePostfix(OCIChar __instance, OICharInfo.KinematicMode _mode)
+            internal static void ActiveKinematicModePostfix(OCIChar __instance, OICharInfo.KinematicMode _mode)
             {
                 if (_mode != OICharInfo.KinematicMode.FK || __instance.charInfo == null) return;
                 var ctrl = __instance.charInfo.GetComponent<SpcrSkirtCharaController>();
                 ctrl?.OnStudioSkirtFkChanged(IsSkirtFkEnabled(__instance));
             }
 
-            [HarmonyPrefix]
-            [HarmonyPatch(typeof(ShortcutKeyCtrl), "Update")]
-            private static bool ShortcutKeyCtrlUpdatePrefix()
+            internal static bool ShortcutKeyCtrlUpdatePrefix()
             {
                 if (Input.GetKeyDown(KeyCode.Escape) && SpcrSkirtGui.ConsumeStudioEscapeIfPicking())
                 {

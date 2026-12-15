@@ -40,7 +40,7 @@ namespace SPCRSkirt
 #else
         public const string PluginName = "SPCR Skirt";
 #endif
-        public const string Version = "0.1.1";
+        public const string Version = "0.1.2";
 
         internal static ManualLogSource Log { get; private set; }
         public static ConfigEntry<KeyboardShortcut> ToggleWindowKey { get; private set; }
