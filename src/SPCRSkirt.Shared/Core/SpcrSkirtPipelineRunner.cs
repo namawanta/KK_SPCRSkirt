@@ -49,7 +49,6 @@ namespace SPCRSkirt.Core
             if (_instance != null) return;
 
             var go = new GameObject("SPCRSkirt_Pipeline");
-            go.hideFlags = HideFlags.HideAndDontSave;
             DontDestroyOnLoad(go);
             go.AddComponent<SpcrSkirtEarlyRunner>();
             _instance = go.AddComponent<SpcrSkirtPipelineRunner>();

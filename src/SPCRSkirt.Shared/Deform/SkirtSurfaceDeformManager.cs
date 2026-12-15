@@ -70,7 +70,6 @@ namespace SPCRSkirt.Deform
             if (_instance != null) return;
 
             var go = new GameObject("SPCR_SurfaceDeformManager");
-            go.hideFlags = HideFlags.DontSave;
             DontDestroyOnLoad(go);
             _instance = go.AddComponent<SkirtSurfaceDeformManager>();
         }
