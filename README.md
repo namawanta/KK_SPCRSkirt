@@ -88,6 +88,21 @@ Place the DLL matching your game into `BepInEx\plugins\` inside your game direct
 
 ---
 
+## Bug Reports
+
+When reporting an issue, please include as much of the following information as possible:
+
+- **Environment**: Game (`KK` or `KKS`), mode (`Main`, `Maker`, `CharaStudio`, or `VR`), and plugin version
+- **Steps to reproduce**: What actions trigger the issue (e.g., outfit/accessory change, loading a preset, clicking `Settle` or `Rebuild`, Grab `Pick`, saving/loading a scene)
+- **Expected vs. actual behavior**: What you expected to happen and what actually happened
+- **Log file**: `BepInEx\LogOutput.log` after reproducing the issue
+- **Helpful extras**:
+  - `BepInEx\config\SPCRSkirt\diagnostics.txt`, generated via **`Dump Skirt & Collider Info to Log`** in the `Debug & Info` window
+  - Screenshots of UI or visual/physics issues, or an exported XML config if applicable
+  - Relevant outfit/accessory mods and notable installed plugins (such as `IllusionFixes`, `KKABMX`, `MoreAccessories`, `Timeline`, `VideoExport`, `VNGE`, or `StudioSoftBody`)
+
+---
+
 ## Requirements & Compatibility
 
 | Item | KK (`KK_SPCRSkirt.dll`) | KKS (`KKS_SPCRSkirt.dll`) |

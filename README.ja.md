@@ -88,6 +88,21 @@
 
 ---
 
+## 不具合・エラー報告について
+
+不具合を報告される際は、以下の情報を添えていただけると原因の特定と修正がスムーズになります。
+
+- **環境**: ゲーム（KK / KKS）、モード（Main / Maker / CharaStudio / VR）、プラグインのバージョン
+- **再現手順**: どのような操作を行うと発生するか（着替え、プリセット読込、`Settle` / `Rebuild`、Grab `Pick`、シーン保存／読込など）
+- **期待する動作と実際の動作**: 本来どうなってほしいか、実際にどうなったか
+- **ログファイル**: 現象を再現した後の `BepInEx\LogOutput.log`
+- **あると助かる情報**:
+  - `Debug & Info` ウィンドウの **`Dump Skirt & Collider Info to Log`** で出力される `BepInEx\config\SPCRSkirt\diagnostics.txt`
+  - 再現時のスクリーンショットや、問題が起きている設定の Export XML
+  - 関連しそうな MOD・衣装構成や、導入中の主要プラグイン（`IllusionFixes`、`KKABMX`、`MoreAccessories`、`Timeline`、`VideoExport`、`VNGE`、`StudioSoftBody` など）
+
+---
+
 ## 動作環境・導入要件
 
 | 項目 | KK (`KK_SPCRSkirt.dll`) | KKS (`KKS_SPCRSkirt.dll`) |
