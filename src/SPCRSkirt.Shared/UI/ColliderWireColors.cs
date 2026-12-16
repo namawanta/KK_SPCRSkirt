@@ -1,5 +1,6 @@
 using SPCRSkirt.Collider;
 using SPCRSkirt.Core;
+using SPCRSkirt.Localization;
 using UnityEngine;
 
 namespace SPCRSkirt.UI
@@ -12,13 +13,20 @@ namespace SPCRSkirt.UI
     {
         internal struct LegendEntry
         {
-            public readonly string Label;
+            public readonly string Key;
+            public readonly string FallbackLabel;
             public readonly Color Color;
 
-            public LegendEntry(string label, Color color)
+            public LegendEntry(string key, string fallbackLabel, Color color)
             {
-                Label = label;
+                Key = key;
+                FallbackLabel = fallbackLabel;
                 Color = color;
+            }
+
+            public string GetLabel()
+            {
+                return Loc.T(Key, FallbackLabel);
             }
         }
 
@@ -38,19 +46,19 @@ namespace SPCRSkirt.UI
 
         public static readonly LegendEntry[] LegendEntries =
         {
-            new LegendEntry("Head", Head),
-            new LegendEntry("Neck", Neck),
-            new LegendEntry("Chest", Chest),
-            new LegendEntry("Bust", Bust),
-            new LegendEntry("Shoulder", Shoulder),
-            new LegendEntry("UpperArm", UpperArm),
-            new LegendEntry("Forearm", Forearm),
-            new LegendEntry("Hand", Hand),
-            new LegendEntry("Waist", Waist),
-            new LegendEntry("Butt", Butt),
-            new LegendEntry("Thigh", Thigh),
-            new LegendEntry("Inverse", Inverse),
-            new LegendEntry("Other", Other)
+            new LegendEntry("wire.head", "Head", Head),
+            new LegendEntry("wire.neck", "Neck", Neck),
+            new LegendEntry("wire.chest", "Chest", Chest),
+            new LegendEntry("wire.bust", "Bust", Bust),
+            new LegendEntry("wire.shoulder", "Shoulder", Shoulder),
+            new LegendEntry("wire.upperArm", "UpperArm", UpperArm),
+            new LegendEntry("wire.forearm", "Forearm", Forearm),
+            new LegendEntry("wire.hand", "Hand", Hand),
+            new LegendEntry("wire.waist", "Waist", Waist),
+            new LegendEntry("wire.butt", "Butt", Butt),
+            new LegendEntry("wire.thigh", "Thigh", Thigh),
+            new LegendEntry("wire.inverse", "Inverse", Inverse),
+            new LegendEntry("wire.other", "Other", Other)
         };
 
         public static Color GetPartColor(BodyColliderPartMask mask, bool isInverse = false)

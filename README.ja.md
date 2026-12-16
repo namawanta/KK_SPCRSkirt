@@ -23,6 +23,8 @@
 - **アニメーション連携 ＆ 自動保存**
   - Timeline（`[O]` ボタン）や VNGE Clip でのキーフレームアニメーション、VideoExport での録画に対応しています。
   - 設定は Studio シーンやキャラカード・コーデへ自動保存されるほか、XML ファイルでの書き出し／読み込みも可能です。
+- **日本語・英語 UI 標準対応**
+  - OS 言語に自動追従（`auto`）して日本語／英語を切り替えられるほか、`設定` タブや BepInEx の F1 メニューから手動切替・カスタム言語 JSON の追加ができます。`XUnity.AutoTranslator` による誤訳やエラーを抑止するガードも内蔵しています。
 
 ![メインウィンドウ（Basic タブ）](docs/images/ui_main_basic.png)
 
@@ -75,7 +77,8 @@
 - スライダー右側の数値欄は直接キーボード入力に対応しています。
 - マウスホイール（左右チルトホイール対応）で数値を増減できます（**`Shift`** で微調整、**`Ctrl`** で大きく調整）。
 - 各項目やセクション右上の **`[C]`**（コピー）/ **`[P]`**（ペースト）/ **`[R]`**（リセット）で値の複製や初期化ができます。
-- ウィンドウ上部の **`Dark`** / **`Light`** ボタンで見た目のテーマを切り替えられます。
+- ウィンドウ上部の **`ダーク` / `ライト`**（`Dark` / `Light`）ボタンで見た目のテーマを切り替えられます。
+- 表示言語（`自動` / `English (en)` / `日本語 (ja)`）および **`AutoTranslatorを除外`** は、**`設定`（`Settings`）タブ** の `インターフェース` カードまたは BepInEx の F1 メニューから切り替えられます。
 
 ---
 
@@ -83,6 +86,7 @@
 
 - **BepInEx 設定ファイル**: `BepInEx\config\spcr.skirt.cfg`
 - **内蔵／ユーザープリセット**: `BepInEx\config\SPCRSkirt\Presets\`
+- **カスタム言語 JSON（任意）**: `BepInEx\config\SPCRSkirt\lang\`（または DLL と同じフォルダ内の `lang\`）
 - **XML エクスポート既定先**: `BepInEx\config\SPCRSkirt\Exports\`（`Export` / `Import` で前回フォルダを記憶）
 - **診断ログ出力先**: `BepInEx\config\SPCRSkirt\diagnostics.txt`
 
@@ -132,6 +136,7 @@
 | **KKShadersPlus** | `Surface Deform Update Tangents` を ON にすることで法線マップ等の陰影品質を保ちます |
 | **StudioSoftBody** | 同一メッシュへの適用競合を自動検知し、第2層（Surface Deform）のみ安全に休止して共存します |
 | **IllusionFixes** | 衣装差し替え時の動作と協調して安全に動作します |
+| **XUnity.AutoTranslator** | 内蔵の IMGUI ガード（`AutoTranslatorを除外`、既定 ON）により、SPCR Skirt ウィンドウの誤訳・改行崩れ・大量未翻訳リクエストによるエラーを抑止します |
 
 ---
 

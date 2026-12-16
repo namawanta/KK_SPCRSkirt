@@ -294,6 +294,7 @@ namespace SPCRSkirt.UI
                 fontSize = 12,
                 alignment = TextAnchor.MiddleLeft,
                 wordWrap = false,
+                clipping = TextClipping.Clip,
                 padding = new RectOffset(2, 2, 1, 1),
                 margin = new RectOffset(0, 0, 1, 1)
             };

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Xml;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
+using SPCRSkirt.Localization;
 using KKAPI.Utilities;
 using Studio;
 using UnityEngine;
@@ -134,6 +135,20 @@ namespace SPCRSkirt.Timeline
         {
             _selectedTarget = null;
             if (!IsAvailable) return;
+            try
+            {
+                TimelineCompatibility.RefreshInterpolablesList();
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[Timeline] RefreshInterpolablesList failed: " + ex.Message);
+            }
+        }
+
+        public static void NotifyLanguageChanged()
+        {
+            if (!IsAvailable || _selectedTarget == null) return;
+            _selectedTarget.DisplayName = GetDisplayName(_selectedTarget.ParamId, _selectedTarget.SlotIndex);
             try
             {
                 TimelineCompatibility.RefreshInterpolablesList();
@@ -465,27 +480,33 @@ namespace SPCRSkirt.Timeline
         private static string GetDisplayName(SkirtTimelineParam parameter)
         {
             if (parameter == null) return string.Empty;
-            int slot = parameter.SlotIndex + 1;
+            return GetDisplayName(parameter.ParamId, parameter.SlotIndex);
+        }
 
-            switch (parameter.ParamId)
+        internal static string GetDisplayName(string paramId, int slotIndex)
+        {
+            if (string.IsNullOrEmpty(paramId)) return string.Empty;
+            int slot = slotIndex + 1;
+
+            switch (paramId)
             {
-            case ParamGrabEnabled: return "Grab " + slot + " Enabled";
-            case ParamGrabWeight: return "Grab " + slot + " Weight";
-            case ParamGrabChain: return "Grab " + slot + " Chain";
-            case ParamGrabDepth: return "Grab " + slot + " Depth";
-            case ParamGrabOffset: return "Grab " + slot + " Offset";
-            case ParamPhysWind: return "Wind Force";
-            case ParamPhysGravity: return "Gravity";
-            case ParamPhysBlendRatio: return "Blend Ratio";
-            case ParamPhysAllShrink: return "All Shrink";
-            case ParamPhysAllStretch: return "All Stretch";
-            case ParamPhysFakeWavePower: return "Fake Wave Power";
-            case ParamPhysFakeWaveSpeed: return "Fake Wave Speed";
-            case ParamDeformEnabled: return "Surface Deform Enabled";
-            case ParamDeformMaxOffset: return "Surface Deform Max Offset";
-            case ParamDeformMargin: return "Surface Deform Margin";
+            case ParamGrabEnabled: return Loc.F("timeline.grabEnabled", "Grab {0} Enabled", slot);
+            case ParamGrabWeight: return Loc.F("timeline.grabWeight", "Grab {0} Weight", slot);
+            case ParamGrabChain: return Loc.F("timeline.grabChain", "Grab {0} Chain", slot);
+            case ParamGrabDepth: return Loc.F("timeline.grabDepth", "Grab {0} Depth", slot);
+            case ParamGrabOffset: return Loc.F("timeline.grabOffset", "Grab {0} Offset", slot);
+            case ParamPhysWind: return Loc.T("timeline.physWind", "Wind Force");
+            case ParamPhysGravity: return Loc.T("timeline.physGravity", "Gravity");
+            case ParamPhysBlendRatio: return Loc.T("timeline.physBlendRatio", "Blend Ratio");
+            case ParamPhysAllShrink: return Loc.T("timeline.physAllShrink", "All Shrink");
+            case ParamPhysAllStretch: return Loc.T("timeline.physAllStretch", "All Stretch");
+            case ParamPhysFakeWavePower: return Loc.T("timeline.physFakeWavePower", "Fake Wave Power");
+            case ParamPhysFakeWaveSpeed: return Loc.T("timeline.physFakeWaveSpeed", "Fake Wave Speed");
+            case ParamDeformEnabled: return Loc.T("timeline.deformEnabled", "Surface Deform Enabled");
+            case ParamDeformMaxOffset: return Loc.T("timeline.deformMaxOffset", "Surface Deform Max Offset");
+            case ParamDeformMargin: return Loc.T("timeline.deformMargin", "Surface Deform Margin");
             }
-            return parameter.ParamId;
+            return paramId;
         }
     }
 }

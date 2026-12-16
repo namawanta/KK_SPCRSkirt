@@ -177,48 +177,56 @@ namespace SPCRSkirt.UI
 
         private void DrawPopupWindow(int id)
         {
-            if (_cachedOptions == null || _activeTheme == null) return;
-
-            var pad = _activeTheme.DropdownPopupStyle != null
-                ? _activeTheme.DropdownPopupStyle.padding
-                : new RectOffset(4, 4, 4, 4);
-
-            float padL = pad.left;
-            float padR = pad.right;
-            float padT = pad.top;
-            float padB = pad.bottom;
-
-            Rect viewRect = new Rect(
-                padL,
-                padT,
-                Mathf.Max(40f, _popupRect.width - padL - padR),
-                Mathf.Max(20f, _popupRect.height - padT - padB));
-
-            int count = _cachedOptions.Count;
-            float totalContentH = count * ItemHeight;
-            bool needsScroll = totalContentH > viewRect.height + 0.5f;
-            float scrollbarW = needsScroll ? 14f : 0f;
-            float itemW = Mathf.Max(40f, viewRect.width - scrollbarW);
-
-            Rect contentRect = new Rect(0f, 0f, itemW, totalContentH);
-            _scrollPos = GUI.BeginScrollView(viewRect, _scrollPos, contentRect, false, needsScroll);
-
-            for (int i = 0; i < count; i++)
+            bool xuaBlocked = AutoTranslatorGuard.Begin();
+            try
             {
-                var opt = _cachedOptions[i];
-                var style = opt.IsSelected ? _activeTheme.DropdownItemSelectedStyle : _activeTheme.DropdownItemStyle;
-                Rect btnRect = new Rect(0f, i * ItemHeight, itemW, ItemHeight - 2f);
-                if (GUI.Button(btnRect, opt.Label, style))
-                {
-                    var callback = _onSelected;
-                    string selectedVal = opt.Value;
-                    Close();
-                    callback?.Invoke(selectedVal);
-                    break;
-                }
-            }
+                if (_cachedOptions == null || _activeTheme == null) return;
 
-            GUI.EndScrollView();
+                var pad = _activeTheme.DropdownPopupStyle != null
+                    ? _activeTheme.DropdownPopupStyle.padding
+                    : new RectOffset(4, 4, 4, 4);
+
+                float padL = pad.left;
+                float padR = pad.right;
+                float padT = pad.top;
+                float padB = pad.bottom;
+
+                Rect viewRect = new Rect(
+                    padL,
+                    padT,
+                    Mathf.Max(40f, _popupRect.width - padL - padR),
+                    Mathf.Max(20f, _popupRect.height - padT - padB));
+
+                int count = _cachedOptions.Count;
+                float totalContentH = count * ItemHeight;
+                bool needsScroll = totalContentH > viewRect.height + 0.5f;
+                float scrollbarW = needsScroll ? 14f : 0f;
+                float itemW = Mathf.Max(40f, viewRect.width - scrollbarW);
+
+                Rect contentRect = new Rect(0f, 0f, itemW, totalContentH);
+                _scrollPos = GUI.BeginScrollView(viewRect, _scrollPos, contentRect, false, needsScroll);
+
+                for (int i = 0; i < count; i++)
+                {
+                    var opt = _cachedOptions[i];
+                    var style = opt.IsSelected ? _activeTheme.DropdownItemSelectedStyle : _activeTheme.DropdownItemStyle;
+                    Rect btnRect = new Rect(0f, i * ItemHeight, itemW, ItemHeight - 2f);
+                    if (GUI.Button(btnRect, opt.Label, style))
+                    {
+                        var callback = _onSelected;
+                        string selectedVal = opt.Value;
+                        Close();
+                        callback?.Invoke(selectedVal);
+                        break;
+                    }
+                }
+
+                GUI.EndScrollView();
+            }
+            finally
+            {
+                AutoTranslatorGuard.End(xuaBlocked);
+            }
         }
     }
 }

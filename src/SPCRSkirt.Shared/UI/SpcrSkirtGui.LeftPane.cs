@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
+using SPCRSkirt.Localization;
 using UnityEngine;
 
 namespace SPCRSkirt.UI
@@ -18,12 +19,12 @@ namespace SPCRSkirt.UI
 
             // Top 2-tab switch: Edit | Assign (N)
             GUILayout.BeginHorizontal(_theme.TabContainerStyle);
-            if (GUILayout.Button("Edit", _leftTab == LeftTab.Edit ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
+            if (GUILayout.Button(Loc.T("tabs.edit", "Edit"), _leftTab == LeftTab.Edit ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
             {
                 _leftTab = LeftTab.Edit;
                 _dropdown.Close();
             }
-            if (GUILayout.Button($"Assign ({unassignedCount})", _leftTab == LeftTab.Assign ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
+            if (GUILayout.Button(Loc.F("tabs.assign", "Assign ({0})", unassignedCount), _leftTab == LeftTab.Assign ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
             {
                 _leftTab = LeftTab.Assign;
                 _dropdown.Close();
@@ -46,13 +47,13 @@ namespace SPCRSkirt.UI
             // Bottom fixed 2-column sub-window launchers: Colliders | Grab
             GUILayout.BeginHorizontal();
             var colBtnStyle = _showCollidersWindow ? _theme.LauncherActiveStyle : _theme.ButtonStyle;
-            if (GUILayout.Button("Colliders", colBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
+            if (GUILayout.Button(Loc.T("subwin.colliders", "Colliders"), colBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
             {
                 ToggleCollidersWindow();
             }
             GUILayout.Space(4f);
             var grabBtnStyle = _showGrabWindow ? _theme.LauncherActiveStyle : _theme.ButtonStyle;
-            if (GUILayout.Button("Grab", grabBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
+            if (GUILayout.Button(Loc.T("subwin.grab", "Grab"), grabBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
             {
                 ToggleGrabWindow();
             }
@@ -73,9 +74,9 @@ namespace SPCRSkirt.UI
 
             // 1. Header row: Slots + Editing badge
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Slots", _theme.SectionTitleStyle, GUILayout.ExpandWidth(false));
+            GUILayout.Label(Loc.T("left.slots", "Slots"), _theme.SectionTitleStyle, GUILayout.ExpandWidth(false));
             GUILayout.FlexibleSpace();
-            GUILayout.Label($"Editing: {selectedSlotLabel}", _theme.BadgeStyle, GUILayout.MaxWidth(210f));
+            GUILayout.Label(Loc.F("left.editing", "Editing: {0}", selectedSlotLabel), _theme.BadgeStyle, GUILayout.MaxWidth(210f));
             GUILayout.EndHorizontal();
 
             GUILayout.Space(3f);
@@ -87,7 +88,7 @@ namespace SPCRSkirt.UI
             string currentGroupDisplay = FormatGroupOptionLabel(currentGrp, _selectedGroupId, currentGroupSlotCount);
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Group", _theme.BoldLabelStyle, GUILayout.Width(48f));
+            GUILayout.Label(Loc.T("left.group", "Group"), _theme.BoldLabelStyle, GUILayout.Width(64f));
             _dropdown.DrawButton(
                 "left_group_selector",
                 currentGroupDisplay,
@@ -111,7 +112,7 @@ namespace SPCRSkirt.UI
             // 3. Group-level Preset bar (directly below Group selector; works even on empty groups)
             var presets = PresetManager.GetPresetNames();
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Preset", _theme.SmallMutedStyle, GUILayout.Width(48f));
+            GUILayout.Label(Loc.T("left.preset", "Preset"), _theme.SmallMutedStyle, GUILayout.Width(64f));
             if (presets.Count > 0)
             {
                 if (_selectedPresetIndex < 0 || _selectedPresetIndex >= presets.Count) _selectedPresetIndex = 0;
@@ -125,7 +126,7 @@ namespace SPCRSkirt.UI
                 {
                     _selectedPresetIndex = (_selectedPresetIndex + 1) % presets.Count;
                 }
-                if (GUILayout.Button("Load", _theme.PrimaryButtonStyle, GUILayout.Width(48f), GUILayout.Height(22f)))
+                if (GUILayout.Button(Loc.T("left.load", "Load"), _theme.PrimaryButtonStyle, GUILayout.Width(52f), GUILayout.Height(22f)))
                 {
                     string presetName = presets[_selectedPresetIndex];
                     var loaded = PresetManager.LoadPreset(presetName);
@@ -137,13 +138,13 @@ namespace SPCRSkirt.UI
                         InvalidateScratchPhysics();
                         target.ApplyParametersInPlace();
                         SyncTextBuffers(target);
-                        _statusMessage = $"Loaded preset '{presetName}' into group [{_selectedGroupId}].";
+                        _statusMessage = Loc.F("status.presetLoaded", "Loaded preset '{0}' into group [{1}].", presetName, _selectedGroupId);
                     }
                 }
             }
             else
             {
-                GUILayout.Label("(No presets)", _theme.SmallMutedStyle);
+                GUILayout.Label(Loc.T("left.noPresets", "(No presets)"), _theme.SmallMutedStyle);
             }
             GUILayout.EndHorizontal();
 
@@ -187,12 +188,12 @@ namespace SPCRSkirt.UI
 
             if (inGroupTotal == 0)
             {
-                GUILayout.Label("No slots assigned to this group.", _theme.MutedLabelStyle);
-                GUILayout.Label("You can still edit physics/colliders for this group, or assign slots from the Assign tab.", _theme.SmallMutedStyle);
+                GUILayout.Label(Loc.T("left.noSlotsInGroup", "No slots assigned to this group."), _theme.MutedLabelStyle);
+                GUILayout.Label(Loc.T("left.noSlotsInGroupHint", "You can still edit physics/colliders for this group, or assign slots from the Assign tab."), _theme.SmallMutedStyle);
             }
             else if (matchedCount == 0)
             {
-                GUILayout.Label("No matching slots in this group.", _theme.MutedLabelStyle);
+                GUILayout.Label(Loc.T("left.noMatchingSlots", "No matching slots in this group."), _theme.MutedLabelStyle);
             }
 
             GUILayout.EndVertical();
@@ -214,8 +215,8 @@ namespace SPCRSkirt.UI
 
             // 1. Header row
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Unassigned Slots", _theme.SectionTitleStyle, GUILayout.ExpandWidth(true));
-            GUILayout.Label("OFF -> Assign group", _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+            GUILayout.Label(Loc.T("left.unassignedSlots", "Unassigned Slots"), _theme.SectionTitleStyle, GUILayout.ExpandWidth(true));
+            GUILayout.Label(Loc.T("left.offToAssign", "OFF -> Assign group"), _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);
@@ -256,15 +257,15 @@ namespace SPCRSkirt.UI
             {
                 GUILayout.Label(
                     string.IsNullOrEmpty(_assignSlotFilter)
-                        ? "All detected slots are currently assigned."
-                        : "No unassigned slots match the filter.",
+                        ? Loc.T("left.allAssigned", "All detected slots are currently assigned.")
+                        : Loc.T("left.noMatchingUnassigned", "No unassigned slots match the filter."),
                     _theme.MutedLabelStyle);
             }
             else
             {
                 if (otherCount > 0)
                 {
-                    if (GUILayout.Button((_showUnassignedOther ? "▼ " : "▶ ") + $"Other Accessory / Cloth Groups ({otherCount})",
+                    if (GUILayout.Button((_showUnassignedOther ? "▼ " : "▶ ") + Loc.F("left.otherGroups", "Other Accessory / Cloth Groups ({0})", otherCount),
                             _theme.ButtonStyle, GUILayout.ExpandWidth(true)))
                     {
                         _showUnassignedOther = !_showUnassignedOther;
@@ -286,7 +287,7 @@ namespace SPCRSkirt.UI
                 if (singleChainCount > 0)
                 {
                     GUILayout.Space(4f);
-                    if (GUILayout.Button((_showUnassignedSingleChain ? "▼ " : "▶ ") + $"Single-Chain Accessories ({singleChainCount})",
+                    if (GUILayout.Button((_showUnassignedSingleChain ? "▼ " : "▶ ") + Loc.F("left.singleChainAcc", "Single-Chain Accessories ({0})", singleChainCount),
                             _theme.ButtonStyle, GUILayout.ExpandWidth(true)))
                     {
                         _showUnassignedSingleChain = !_showUnassignedSingleChain;
@@ -295,7 +296,7 @@ namespace SPCRSkirt.UI
                     if (_showUnassignedSingleChain)
                     {
                         GUILayout.Label(
-                            "Single-chain slots are OFF by default. Assign one to a group to drive it explicitly.",
+                            Loc.T("left.singleChainHint", "Single-chain slots are OFF by default. Assign one to a group to drive it explicitly."),
                             _theme.SmallMutedStyle);
                         for (int i = 0; i < slots.Count; i++)
                         {
@@ -323,7 +324,7 @@ namespace SPCRSkirt.UI
         private void DrawSearchFilterRow(ref string filterText, string hintLabel)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Filter:", _theme.SmallMutedStyle, GUILayout.Width(38f));
+            GUILayout.Label(Loc.T("left.filter", "Filter:"), _theme.SmallMutedStyle, GUILayout.Width(42f));
             filterText = GUILayout.TextField(filterText ?? string.Empty, _theme.TextFieldStyle, GUILayout.ExpandWidth(true));
             if (!string.IsNullOrEmpty(filterText))
             {
@@ -371,8 +372,8 @@ namespace SPCRSkirt.UI
 
             // Middle row: Max Depth segment buttons (preserves DrawDepthButton fix)
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Max Depth:", _theme.SmallMutedStyle, GUILayout.Width(64f));
-            DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, 0, "Auto", 40f);
+            GUILayout.Label(Loc.T("left.maxDepth", "Max Depth:"), _theme.SmallMutedStyle, GUILayout.Width(64f));
+            DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, 0, Loc.T("common.auto", "Auto"), 42f);
             for (int d = 2; d <= 6; d++)
             {
                 DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 25f);
@@ -473,8 +474,8 @@ namespace SPCRSkirt.UI
             InvalidateScratchPhysics();
             target.ApplyConfigAndRebuild(cfg);
             _statusMessage = string.IsNullOrEmpty(nextId)
-                ? $"Unassigned '{slot.DisplayName}' (OFF)."
-                : $"Assigned '{slot.DisplayName}' to group [{nextId}].";
+                ? Loc.F("status.slotUnassigned", "Unassigned '{0}' (OFF).", slot.DisplayName)
+                : Loc.F("status.slotAssigned", "Assigned '{0}' to group [{1}].", slot.DisplayName, nextId);
         }
 
         private void DrawDepthButton(
@@ -525,7 +526,7 @@ namespace SPCRSkirt.UI
         {
             cfg.EnsureGroupsNormalized();
             var list = new List<DropdownOption>(cfg.Groups.Count + 1);
-            list.Add(new DropdownOption(string.Empty, "OFF (Unassigned)", string.IsNullOrEmpty(currentGroupId)));
+            list.Add(new DropdownOption(string.Empty, Loc.T("left.offUnassigned", "OFF (Unassigned)"), string.IsNullOrEmpty(currentGroupId)));
             for (int i = 0; i < cfg.Groups.Count; i++)
             {
                 var g = cfg.Groups[i];
@@ -630,10 +631,10 @@ namespace SPCRSkirt.UI
         {
             if (slot == null || !slot.IsIndependent) return string.Empty;
             var parts = new List<string>(4);
-            if (slot.AttachRegion == SkirtAttachRegion.Head) parts.Add("[Head]");
-            else if (slot.AttachRegion == SkirtAttachRegion.UpperBody) parts.Add("[Upper]");
-            if (slot.Topology == SkirtChainTopology.OpenSheet) parts.Add("[OpenSheet]");
-            if (!slot.DbEnabled) parts.Add("[Disabled]");
+            if (slot.AttachRegion == SkirtAttachRegion.Head) parts.Add(Loc.T("left.badge.head", "[Head]"));
+            else if (slot.AttachRegion == SkirtAttachRegion.UpperBody) parts.Add(Loc.T("left.badge.upper", "[Upper]"));
+            if (slot.Topology == SkirtChainTopology.OpenSheet) parts.Add(Loc.T("left.badge.openSheet", "[OpenSheet]"));
+            if (!slot.DbEnabled) parts.Add(Loc.T("left.badge.disabled", "[Disabled]"));
             return parts.Count == 0 ? string.Empty : string.Join(" ", parts.ToArray());
         }
     }

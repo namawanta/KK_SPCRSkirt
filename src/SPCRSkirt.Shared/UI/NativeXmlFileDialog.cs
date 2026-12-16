@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using SPCRSkirt.Compat;
+using SPCRSkirt.Localization;
 
 namespace SPCRSkirt.UI
 {
@@ -21,7 +22,12 @@ namespace SPCRSkirt.UI
         private const int OFN_FILEMUSTEXIST = 0x00001000;
         private const int OFN_EXPLORER = 0x00080000;
 
-        private const string XmlFilter = "SPCR Skirt XML (*.xml)\0*.xml\0All Files (*.*)\0*.*\0\0";
+        private static string BuildXmlFilter()
+        {
+            string xmlDesc = Loc.T("dialog.xml.filterXml", "SPCR Skirt XML (*.xml)").Replace('\0', ' ');
+            string allDesc = Loc.T("dialog.xml.filterAll", "All Files (*.*)").Replace('\0', ' ');
+            return xmlDesc + "\0*.xml\0" + allDesc + "\0*.*\0\0";
+        }
 
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct OPENFILENAME
@@ -92,7 +98,7 @@ namespace SPCRSkirt.UI
             return ShowDialog(
                 isSave: false,
                 defaultFileName: string.Empty,
-                title: "Import SPCR Skirt XML",
+                title: Loc.T("dialog.xml.importTitle", "Import SPCR Skirt XML"),
                 flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
                 selectedPath: out selectedPath,
                 errorMessage: out errorMessage);
@@ -103,7 +109,7 @@ namespace SPCRSkirt.UI
             return ShowDialog(
                 isSave: true,
                 defaultFileName: defaultFileName,
-                title: "Export SPCR Skirt XML",
+                title: Loc.T("dialog.xml.exportTitle", "Export SPCR Skirt XML"),
                 flags: OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
                 selectedPath: out selectedPath,
                 errorMessage: out errorMessage);
@@ -187,7 +193,7 @@ namespace SPCRSkirt.UI
                 {
                     lStructSize = Marshal.SizeOf(typeof(OPENFILENAME)),
                     hwndOwner = GetActiveWindow(),
-                    lpstrFilter = XmlFilter,
+                    lpstrFilter = BuildXmlFilter(),
                     nFilterIndex = 1,
                     lpstrFile = fileBuf,
                     nMaxFile = MaxFileChars,

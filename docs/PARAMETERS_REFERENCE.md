@@ -2,7 +2,7 @@
 
 **Language:** English | [日本語](PARAMETERS_REFERENCE.ja.md)
 
-Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.2 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
+Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.3 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
 
 ---
 
@@ -198,9 +198,17 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 
 ---
 
-## 7. `Settings` Tab (Presets, Physics Groups & Character Global Settings)
+## 7. `Settings` Tab (Interface, Presets, Physics Groups & Character Global Settings)
 
 ![Settings Tab - Presets, Physics Groups & Surface Deform](images/ui_main_settings_groups.png)
+
+### Interface
+
+| Control | Type / Options | Default | Description & Expected Behavior |
+|---|---|---|---|
+| **Language** | Dropdown (`Auto` / `English (en)` / `日本語 (ja)` / custom JSON codes) | `Auto` | Switches the UI display language immediately across all 4 windows, dropdowns, and Timeline `[O]` track names (`Auto` follows the OS language via `Application.systemLanguage`). Also configurable in the BepInEx F1 menu (`[UI] Language`; F1 menu labels update on next restart). |
+| **Reload Lang** | Button | — | Reloads external custom language JSON files from `BepInEx\config\SPCRSkirt\lang\` (or `lang\` next to the DLL) immediately without restarting. |
+| **Block AutoTranslator** | Toggle | `ON` | Suppresses `XUnity.AutoTranslator` inside SPCR Skirt's IMGUI windows to prevent unwanted machine translations, layout breaks, and burst errors. Also configurable in the BepInEx F1 menu (`[UI] Block AutoTranslator`). |
 
 ### Create Preset
 

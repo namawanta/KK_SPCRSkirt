@@ -11,6 +11,7 @@ using SPCR;
 using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
+using SPCRSkirt.Localization;
 using SPCRSkirt.Timeline;
 using Studio;
 using UnityEngine;
@@ -157,6 +158,19 @@ namespace SPCRSkirt.UI
         public string SelectedSlotKey => _selectedSlotKey;
         public bool DebugSelectedSlotOnly => _debugSelectedSlotOnly;
 
+        private void Awake()
+        {
+            SpcrLocalization.Changed += OnLanguageChanged;
+        }
+
+        private void OnLanguageChanged()
+        {
+            _numericBuffers.Clear();
+            _dropdown.Close();
+            _statusMessage = string.Empty;
+            SpcrSkirtTimeline.NotifyLanguageChanged();
+        }
+
         protected override void OnEnable()
         {
             _activeInstance = this;
@@ -186,6 +200,7 @@ namespace SPCRSkirt.UI
 
         private void OnDestroy()
         {
+            SpcrLocalization.Changed -= OnLanguageChanged;
             if (_activeInstance == this) _activeInstance = null;
             Win32HWheelHook.Uninstall();
             _dropdown.Close();
@@ -505,21 +520,29 @@ namespace SPCRSkirt.UI
 
         private void DrawMainWindow(int id)
         {
-            _activeWindowTag = "main";
+            bool xuaBlocked = AutoTranslatorGuard.Begin();
             try
             {
-                DrawContents();
-                IMGUIUtils.DrawTooltip(WindowRect);
-            }
-            catch (Exception ex)
-            {
-                if (!ex.Message.Contains("GUILayout"))
+                _activeWindowTag = "main";
+                try
                 {
-                    SpcrSkirtPlugin.Log?.LogError($"[{Title}] Main GUI error: {ex}");
+                    DrawContents();
+                    IMGUIUtils.DrawTooltip(WindowRect);
                 }
-            }
+                catch (Exception ex)
+                {
+                    if (!ex.Message.Contains("GUILayout"))
+                    {
+                        SpcrSkirtPlugin.Log?.LogError($"[{Title}] Main GUI error: {ex}");
+                    }
+                }
 
-            GUI.DragWindow(new Rect(0f, 0f, WindowRect.width, HeaderDragHeight));
+                GUI.DragWindow(new Rect(0f, 0f, WindowRect.width, HeaderDragHeight));
+            }
+            finally
+            {
+                AutoTranslatorGuard.End(xuaBlocked);
+            }
         }
 
         private void ToggleCollidersWindow()
@@ -670,7 +693,7 @@ namespace SPCRSkirt.UI
             _lockedTargetController = target;
             _grabPickWaiting = true;
             _grabPickSlot = slotIndex;
-            _grabPickStatus = "Click a character, item, folder, or item FK bone in Workspace / 3D view (Esc to cancel).";
+            _grabPickStatus = Loc.T("grab.pick.prompt", "Click a character, item, folder, or item FK bone in Workspace / 3D view (Esc to cancel).");
 
             GuideObject initGuide = null;
             TreeNodeObject initNode = null;
@@ -726,7 +749,7 @@ namespace SPCRSkirt.UI
             }
             catch (Exception ex)
             {
-                _grabPickStatus = "Pick read error: " + ex.Message;
+                _grabPickStatus = Loc.F("grab.pick.readError", "Pick read error: {0}", ex.Message);
                 return;
             }
 
@@ -797,7 +820,7 @@ namespace SPCRSkirt.UI
             if (studio.dicObjectCtrl == null ||
                 !studio.dicObjectCtrl.TryGetValue(rootKey, out ObjectCtrlInfo oci) || oci == null)
             {
-                _grabPickStatus = "Selected object is not a grabbable Studio target.";
+                _grabPickStatus = Loc.T("grab.pick.notGrabbable", "Selected object is not a grabbable Studio target.");
                 return false;
             }
 
@@ -810,13 +833,13 @@ namespace SPCRSkirt.UI
                 Transform boneTr = selectGuide.transformTarget;
                 if (rootTr == null || boneTr == null)
                 {
-                    _grabPickStatus = "Could not resolve the item FK bone transform.";
+                    _grabPickStatus = Loc.T("grab.pick.fkBoneFail", "Could not resolve the item FK bone transform.");
                     return false;
                 }
                 string rel = BuildRelativeTransformPath(rootTr, boneTr);
                 if (rel == null)
                 {
-                    _grabPickStatus = "Could not build FK bone path from the item root.";
+                    _grabPickStatus = Loc.T("grab.pick.fkPathFail", "Could not build FK bone path from the item root.");
                     return false;
                 }
                 subPath = rel;
@@ -845,14 +868,14 @@ namespace SPCRSkirt.UI
             // 自キャラ除外（E7）: 自分自身の手を外部経路では掴まない。自キャラの手は Self Left/Right Hand を使う。
             if (oci is OCIChar selfOc && selfOc.charInfo != null && selfOc.charInfo == selfCha)
             {
-                _grabPickStatus = "That is this character itself. Pick another character, or use Self Left/Right Hand.";
+                _grabPickStatus = Loc.T("grab.pick.selfExcluded", "That is this character itself. Pick another character, or use Self Left/Right Hand.");
                 return false;
             }
 
             int newKey = GetOciDicKey(oci);
             if (newKey < 0)
             {
-                _grabPickStatus = "Could not read the selected object's scene id.";
+                _grabPickStatus = Loc.T("grab.pick.noSceneId", "Could not read the selected object's scene id.");
                 return false;
             }
 
@@ -883,7 +906,7 @@ namespace SPCRSkirt.UI
                 // 2D テキスト等 transform が一切無い OCI は弾いて待機継続（原点への急ジャンプ防止）。
                 if (ResolveOciRootTransform(oci) == null)
                 {
-                    _grabPickStatus = "That object has no movable transform (e.g. 2D text). Pick an item, folder, or FK bone.";
+                    _grabPickStatus = Loc.T("grab.pick.noTransform", "That object has no movable transform (e.g. 2D text). Pick an item, folder, or FK bone.");
                     return false;
                 }
                 newType = SkirtGrabTargetType.StudioItem;
@@ -898,8 +921,8 @@ namespace SPCRSkirt.UI
             target.ResetGrabSlotLock(_grabPickSlot);
             target.ApplyParametersInPlace();
 
-            _grabPickStatus = "Captured " + newType + " #" + newKey +
-                (string.IsNullOrEmpty(newSubPath) ? string.Empty : " [" + newSubPath + "]") + ".";
+            string subSuffix = string.IsNullOrEmpty(newSubPath) ? string.Empty : " [" + newSubPath + "]";
+            _grabPickStatus = Loc.F("grab.pick.captured", "Captured {0} #{1}{2}.", GrabTargetLabel(newType), newKey, subSuffix);
             return true;
         }
 
@@ -997,7 +1020,7 @@ namespace SPCRSkirt.UI
 
         private static string GetCharaDisplayName(SpcrSkirtCharaController target)
         {
-            if (target == null) return "None";
+            if (target == null) return Loc.T("common.none", "None");
             string name = target.ChaFileControl != null ? target.ChaFileControl.parameter.fullname : target.name;
             return CompatString.IsNullOrWhiteSpace(name) ? target.name : name;
         }
@@ -1024,10 +1047,12 @@ namespace SPCRSkirt.UI
                 DrawMainHeader(null);
                 GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
                 GUILayout.Label(
-                    StudioAPI.InsideStudio ? "No character selected in Workspace." : "No character found in scene.",
+                    StudioAPI.InsideStudio
+                        ? Loc.T("main.noCharaStudio", "No character selected in Workspace.")
+                        : Loc.T("main.noCharaScene", "No character found in scene."),
                     _theme.MutedLabelStyle);
                 GUILayout.EndVertical();
-                DrawMainFooter("None");
+                DrawMainFooter(Loc.T("common.none", "None"));
                 _theme?.DrawResizeGrip(WindowRect);
                 return;
             }
@@ -1098,7 +1123,7 @@ namespace SPCRSkirt.UI
         {
             if (target == null || string.IsNullOrEmpty(_selectedSlotKey))
             {
-                return "(Empty Group)";
+                return Loc.T("left.emptyGroup", "(Empty Group)");
             }
 
             var slots = target.DetectedSkirtSlots;
@@ -1146,7 +1171,8 @@ namespace SPCRSkirt.UI
             GUILayout.Space(6f);
 
             bool isLight = SpcrSkirtPlugin.UseLightTheme != null && SpcrSkirtPlugin.UseLightTheme.Value;
-            if (GUILayout.Button(isLight ? "Light" : "Dark", _theme.ButtonStyle, GUILayout.Width(50f), GUILayout.Height(22f)))
+            string themeBtnText = isLight ? Loc.T("header.light", "Light") : Loc.T("header.dark", "Dark");
+            if (GUILayout.Button(themeBtnText, _theme.ButtonStyle, GUILayout.Width(56f), GUILayout.Height(22f)))
             {
                 if (SpcrSkirtPlugin.UseLightTheme != null)
                 {
@@ -1158,12 +1184,14 @@ namespace SPCRSkirt.UI
             {
                 GUILayout.Space(4f);
                 string charaName = GetCharaDisplayName(target);
-                GUILayout.Label($"Target: {charaName}", _theme.BadgeStyle, GUILayout.MaxWidth(210f));
+                GUILayout.Label(Loc.F("header.target", "Target: {0}", charaName), _theme.BadgeStyle, GUILayout.MaxWidth(200f));
 
                 if (!StudioAPI.InsideStudio && !MakerAPI.InsideMaker)
                 {
                     var all = SpcrSkirtCharaController.AllControllers;
-                    if (all.Count > 1 && GUILayout.Button($"Next ({_selectedCharaFallbackIndex + 1}/{all.Count})", _theme.ButtonStyle, GUILayout.Width(80f), GUILayout.Height(22f)))
+                    if (all.Count > 1 && GUILayout.Button(
+                        Loc.F("header.nextChara", "Next ({0}/{1})", _selectedCharaFallbackIndex + 1, all.Count),
+                        _theme.ButtonStyle, GUILayout.Width(84f), GUILayout.Height(22f)))
                     {
                         _selectedCharaFallbackIndex = (_selectedCharaFallbackIndex + 1) % all.Count;
                     }
@@ -1174,11 +1202,11 @@ namespace SPCRSkirt.UI
 
             if (target != null)
             {
-                if (GUILayout.Button("Export", _theme.PrimaryButtonStyle, GUILayout.Width(60f), GUILayout.Height(22f)))
+                if (GUILayout.Button(Loc.T("header.export", "Export"), _theme.PrimaryButtonStyle, GUILayout.Width(82f), GUILayout.Height(22f)))
                 {
                     ExportXmlViaNativeDialog(target);
                 }
-                if (GUILayout.Button("Import", _theme.ButtonStyle, GUILayout.Width(58f), GUILayout.Height(22f)))
+                if (GUILayout.Button(Loc.T("header.import", "Import"), _theme.ButtonStyle, GUILayout.Width(76f), GUILayout.Height(22f)))
                 {
                     ImportXmlViaNativeDialog(target);
                 }
@@ -1195,7 +1223,7 @@ namespace SPCRSkirt.UI
             if (target != null && target.IsStudioSkirtFkActive)
             {
                 GUILayout.Space(3f);
-                GUILayout.Label("Studio Skirt FK Active - SPCR Paused", _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
+                GUILayout.Label(Loc.T("header.fkWarning", "Studio Skirt FK Active - SPCR Paused"), _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
             }
 
             GUILayout.EndVertical();
@@ -1214,16 +1242,16 @@ namespace SPCRSkirt.UI
                     string dir = Path.GetDirectoryName(selectedPath);
                     if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                     File.WriteAllText(selectedPath, target.Config.ToXml());
-                    _statusMessage = $"Exported: {Path.GetFileName(selectedPath)}";
+                    _statusMessage = Loc.F("status.exported", "Exported: {0}", Path.GetFileName(selectedPath));
                 }
                 catch (Exception ex)
                 {
-                    _statusMessage = "Export error: " + ex.Message;
+                    _statusMessage = Loc.F("status.exportError", "Export error: {0}", ex.Message);
                 }
             }
             else if (!string.IsNullOrEmpty(error))
             {
-                _statusMessage = "Export dialog error: " + error;
+                _statusMessage = Loc.F("status.exportDialogError", "Export dialog error: {0}", error);
             }
         }
 
@@ -1238,14 +1266,14 @@ namespace SPCRSkirt.UI
                 {
                     if (!File.Exists(selectedPath))
                     {
-                        _statusMessage = "File not found: " + selectedPath;
+                        _statusMessage = Loc.F("status.fileNotFound", "File not found: {0}", selectedPath);
                         return;
                     }
                     string xml = File.ReadAllText(selectedPath);
                     var loaded = SPCRSkirtConfig.FromXml(xml);
                     if (loaded == null)
                     {
-                        _statusMessage = "Failed to import XML (invalid or unsupported schema < v13).";
+                        _statusMessage = Loc.T("status.importInvalidSchema", "Failed to import XML (invalid or unsupported schema < v13).");
                         return;
                     }
 
@@ -1257,17 +1285,19 @@ namespace SPCRSkirt.UI
                     _selectedGroupId = PhysicsGroupIds.Default;
                     _selectedSlotKey = string.Empty;
                     SyncTextBuffers(target);
-                    _statusMessage = $"Imported: {Path.GetFileName(selectedPath)}" +
-                        (unlinkedExternal > 0 ? $" ({unlinkedExternal} external grab target(s) reset to unassigned)" : string.Empty);
+                    string fileName = Path.GetFileName(selectedPath);
+                    _statusMessage = unlinkedExternal > 0
+                        ? Loc.F("status.importedWithUnlinked", "Imported: {0} ({1} external grab target(s) reset to unassigned)", fileName, unlinkedExternal)
+                        : Loc.F("status.imported", "Imported: {0}", fileName);
                 }
                 catch (Exception ex)
                 {
-                    _statusMessage = "Import error: " + ex.Message;
+                    _statusMessage = Loc.F("status.importError", "Import error: {0}", ex.Message);
                 }
             }
             else if (!string.IsNullOrEmpty(error))
             {
-                _statusMessage = "Import dialog error: " + error;
+                _statusMessage = Loc.F("status.importDialogError", "Import dialog error: {0}", error);
             }
         }
 
@@ -1279,7 +1309,7 @@ namespace SPCRSkirt.UI
             GUILayout.BeginHorizontal();
             if (SpcrSkirtPlugin.ShowDebugLines != null)
             {
-                GUILayout.Label("Debug Lines", _theme.BoldLabelStyle, GUILayout.ExpandWidth(false));
+                GUILayout.Label(Loc.T("debugbar.debugLines", "Debug Lines"), _theme.BoldLabelStyle, GUILayout.ExpandWidth(false));
                 GUILayout.Space(4f);
                 Rect sw1 = GUILayoutUtility.GetRect(34f, 18f, GUILayout.Width(34f), GUILayout.Height(18f));
                 bool draw = _theme.DrawPillSwitchAt(sw1, SpcrSkirtPlugin.ShowDebugLines.Value);
@@ -1289,14 +1319,14 @@ namespace SPCRSkirt.UI
                 }
 
                 GUILayout.Space(10f);
-                GUILayout.Label("Selected Only", _theme.LabelStyle, GUILayout.ExpandWidth(false));
+                GUILayout.Label(Loc.T("debugbar.selectedOnly", "Selected Only"), _theme.LabelStyle, GUILayout.ExpandWidth(false));
                 GUILayout.Space(4f);
                 Rect sw2 = GUILayoutUtility.GetRect(34f, 18f, GUILayout.Width(34f), GUILayout.Height(18f));
                 _debugSelectedSlotOnly = _theme.DrawPillSwitchAt(sw2, _debugSelectedSlotOnly);
             }
 
             GUILayout.Space(12f);
-            GUILayout.Label("Wire:", _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+            GUILayout.Label(Loc.T("debugbar.wire", "Wire:"), _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
             GUILayout.Space(4f);
 
             var entries = ColliderWireColors.LegendEntries;
@@ -1304,7 +1334,7 @@ namespace SPCRSkirt.UI
             for (int i = 0; i < splitIndex && i < entries.Length; i++)
             {
                 _theme.DrawColorDot(entries[i].Color, 8f, withBorder: true);
-                GUILayout.Label(entries[i].Label, _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+                GUILayout.Label(entries[i].GetLabel(), _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
                 GUILayout.Space(5f);
             }
             GUILayout.FlexibleSpace();
@@ -1318,7 +1348,7 @@ namespace SPCRSkirt.UI
                 for (int i = splitIndex; i < entries.Length; i++)
                 {
                     _theme.DrawColorDot(entries[i].Color, 8f, withBorder: true);
-                    GUILayout.Label(entries[i].Label, _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+                    GUILayout.Label(entries[i].GetLabel(), _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
                     GUILayout.Space(6f);
                 }
                 GUILayout.FlexibleSpace();
@@ -1331,15 +1361,17 @@ namespace SPCRSkirt.UI
         private void DrawMainFooter(string selectedSlotLabel)
         {
             GUILayout.BeginHorizontal(_theme.FooterStyle);
-            string msg = string.IsNullOrEmpty(_statusMessage) ? "Ready." : _statusMessage;
+            string msg = string.IsNullOrEmpty(_statusMessage) ? Loc.T("footer.ready", "Ready.") : _statusMessage;
             GUILayout.Label(msg, _theme.MutedLabelStyle, GUILayout.ExpandWidth(true));
 
-            string themeLabel = _theme.IsLight ? "Light" : "Dark";
-            GUILayout.Label($"Slot: {selectedSlotLabel} | Group: {_selectedGroupId} | {themeLabel}", _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+            string themeLabel = _theme.IsLight ? Loc.T("header.light", "Light") : Loc.T("header.dark", "Dark");
+            GUILayout.Label(
+                Loc.F("footer.summary", "Slot: {0} | Group: {1} | {2}", selectedSlotLabel, _selectedGroupId, themeLabel),
+                _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
             GUILayout.Space(6f);
 
             var dbgStyle = _showDebugWindow ? _theme.LauncherActiveStyle : _theme.ButtonStyle;
-            if (GUILayout.Button("Debug", dbgStyle, GUILayout.Width(58f), GUILayout.Height(20f)))
+            if (GUILayout.Button(Loc.T("subwin.debug", "Debug"), dbgStyle, GUILayout.Width(66f), GUILayout.Height(20f)))
             {
                 ToggleDebugWindow();
             }
@@ -1349,7 +1381,7 @@ namespace SPCRSkirt.UI
         private void DrawSubWindowFooter()
         {
             GUILayout.BeginHorizontal(_theme.FooterStyle);
-            string msg = string.IsNullOrEmpty(_statusMessage) ? "Ready." : _statusMessage;
+            string msg = string.IsNullOrEmpty(_statusMessage) ? Loc.T("footer.ready", "Ready.") : _statusMessage;
             GUILayout.Label(msg, _theme.SmallMutedStyle, GUILayout.ExpandWidth(true));
             GUILayout.EndHorizontal();
         }
@@ -1468,7 +1500,7 @@ namespace SPCRSkirt.UI
             {
                 _sectionClipboard = targetCfg.ClonePhysicsSnapshot();
                 _sectionClipboardId = sectionId;
-                _statusMessage = $"Copied section '{title}'.";
+                _statusMessage = Loc.F("status.sectionCopied", "Copied section '{0}'.", title);
             }
 
             bool canPaste = _sectionClipboard != null && string.Equals(_sectionClipboardId, sectionId, StringComparison.Ordinal);
@@ -1485,7 +1517,7 @@ namespace SPCRSkirt.UI
                 _numericBuffers.Clear();
                 if (sectionRequiresRebuild) rebuildNeeded = true;
                 else changed = true;
-                _statusMessage = $"Pasted section '{title}'.";
+                _statusMessage = Loc.F("status.sectionPasted", "Pasted section '{0}'.", title);
             }
             GUI.enabled = true;
 
@@ -1501,7 +1533,7 @@ namespace SPCRSkirt.UI
                 _numericBuffers.Clear();
                 if (sectionRequiresRebuild) rebuildNeeded = true;
                 else changed = true;
-                _statusMessage = $"Reset section '{title}'.";
+                _statusMessage = Loc.F("status.sectionReset", "Reset section '{0}'.", title);
             }
             GUILayout.EndHorizontal();
 
@@ -1557,12 +1589,12 @@ namespace SPCRSkirt.UI
                 if (selected)
                 {
                     SpcrSkirtTimeline.ClearSelection();
-                    _statusMessage = "Cleared Timeline target.";
+                    _statusMessage = Loc.T("status.timelineCleared", "Cleared Timeline target.");
                 }
                 else
                 {
                     SpcrSkirtTimeline.SelectTarget(oci, key, paramId, slotIndex, displayName, valueType, key);
-                    _statusMessage = "Sent to Timeline: " + displayName;
+                    _statusMessage = Loc.F("status.timelineSent", "Sent to Timeline: {0}", displayName);
                 }
             }
         }
@@ -1572,7 +1604,7 @@ namespace SPCRSkirt.UI
             if (!SpcrSkirtTimeline.IsAvailable) return;
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Timeline: " + displayName, _theme.SmallMutedStyle, GUILayout.ExpandWidth(true));
+            GUILayout.Label(Loc.F("timeline.rowLabel", "Timeline: {0}", displayName), _theme.SmallMutedStyle, GUILayout.ExpandWidth(true));
             DrawTimelineButton(paramId, slotIndex, displayName, typeof(Vector3), groupId);
             GUILayout.EndHorizontal();
         }
@@ -1661,12 +1693,12 @@ namespace SPCRSkirt.UI
             int min,
             int max,
             int resetValue,
-            string uniqueKey = null,
+            string uniqueKey,
             string timelineParamId = null,
             int timelineSlotIndex = -1,
-            float labelWidth = 148f)
+            float labelWidth = 156f)
         {
-            string ctrlKey = $"{_activeWindowTag}_{_currentTab}_{_selectedGroupId}_int_{uniqueKey ?? label}";
+            string ctrlKey = $"{_activeWindowTag}_{_currentTab}_{_selectedGroupId}_int_{uniqueKey}";
             bool isFocused = GUI.GetNameOfFocusedControl() == ctrlKey;
             if (!isFocused || !_numericBuffers.TryGetValue(ctrlKey, out string buf))
             {
@@ -1716,7 +1748,7 @@ namespace SPCRSkirt.UI
             if (copyClicked)
             {
                 GUIUtility.systemCopyBuffer = value.ToString(CultureInfo.InvariantCulture);
-                _statusMessage = $"Copied {label}: {GUIUtility.systemCopyBuffer}";
+                _statusMessage = Loc.F("status.copiedValue", "Copied {0}: {1}", label, GUIUtility.systemCopyBuffer);
             }
             if (pasteClicked)
             {
@@ -1730,7 +1762,7 @@ namespace SPCRSkirt.UI
                         changed = true;
                     }
                     _numericBuffers[ctrlKey] = value.ToString(CultureInfo.InvariantCulture);
-                    _statusMessage = $"Pasted {label}: {value.ToString(CultureInfo.InvariantCulture)}";
+                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", label, value.ToString(CultureInfo.InvariantCulture));
                 }
                 else if (TryParseFloatFlexible(clip, out float parsedFloat))
                 {
@@ -1741,11 +1773,11 @@ namespace SPCRSkirt.UI
                         changed = true;
                     }
                     _numericBuffers[ctrlKey] = value.ToString(CultureInfo.InvariantCulture);
-                    _statusMessage = $"Pasted {label}: {value.ToString(CultureInfo.InvariantCulture)}";
+                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", label, value.ToString(CultureInfo.InvariantCulture));
                 }
                 else
                 {
-                    _statusMessage = $"Clipboard is not a valid integer for {label}.";
+                    _statusMessage = Loc.F("status.invalidIntClipboard", "Clipboard is not a valid integer for {0}.", label);
                 }
             }
             if (resetClicked && value != resetValue)
@@ -1787,13 +1819,13 @@ namespace SPCRSkirt.UI
             float min,
             float max,
             float resetValue,
-            string uniqueKey = null,
+            string uniqueKey,
             string timelineParamId = null,
             int timelineSlotIndex = -1,
             string timelineGroupId = null,
-            float labelWidth = 148f)
+            float labelWidth = 156f)
         {
-            string ctrlKey = $"{_activeWindowTag}_{_currentTab}_{_selectedGroupId}_flt_{uniqueKey ?? label}";
+            string ctrlKey = $"{_activeWindowTag}_{_currentTab}_{_selectedGroupId}_flt_{uniqueKey}";
             bool isFocused = GUI.GetNameOfFocusedControl() == ctrlKey;
             if (!isFocused || !_numericBuffers.TryGetValue(ctrlKey, out string buf))
             {
@@ -1843,7 +1875,7 @@ namespace SPCRSkirt.UI
             {
                 string s = FormatFloat(value, min, max);
                 GUIUtility.systemCopyBuffer = s;
-                _statusMessage = $"Copied {label}: {s}";
+                _statusMessage = Loc.F("status.copiedValue", "Copied {0}: {1}", label, s);
             }
             if (pasteClicked)
             {
@@ -1858,11 +1890,11 @@ namespace SPCRSkirt.UI
                     }
                     string formatted = FormatFloat(value, min, max);
                     _numericBuffers[ctrlKey] = formatted;
-                    _statusMessage = $"Pasted {label}: {formatted}";
+                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", label, formatted);
                 }
                 else
                 {
-                    _statusMessage = $"Clipboard is not a valid number for {label}.";
+                    _statusMessage = Loc.F("status.invalidNumberClipboard", "Clipboard is not a valid number for {0}.", label);
                 }
             }
             if (resetClicked && Mathf.Abs(value - resetValue) > 1e-6f)
@@ -1898,7 +1930,7 @@ namespace SPCRSkirt.UI
             return changed;
         }
 
-        private bool DrawCurveEndpoints(string label, CurveDto curve, CurveDto resetCurve, float min, float max)
+        private bool DrawCurveEndpoints(string label, CurveDto curve, CurveDto resetCurve, float min, float max, string uniqueKey)
         {
             if (curve == null || curve.Keys.Count == 0) return false;
             var first = curve.Keys[0];
@@ -1921,8 +1953,8 @@ namespace SPCRSkirt.UI
 
             float v0 = first.Value;
             float v1 = last.Value;
-            bool c0 = DrawFloatSlider("  Root (腰側 / t=0)", ref v0, min, max, resetRoot, label + "_Root");
-            bool c1 = DrawFloatSlider("  Tip  (裾側 / t=1)", ref v1, min, max, resetTip, label + "_Tip");
+            bool c0 = DrawFloatSlider(Loc.T("curve.root", "  Root (Waist / t=0)"), ref v0, min, max, resetRoot, uniqueKey + "_Root");
+            bool c1 = DrawFloatSlider(Loc.T("curve.tip", "  Tip  (Hem / t=1)"), ref v1, min, max, resetTip, uniqueKey + "_Tip");
 
             bool changed = c0 || c1;
             if (c0) first.Value = v0;
@@ -2008,12 +2040,12 @@ namespace SPCRSkirt.UI
         {
             switch (targetType)
             {
-                case SkirtGrabTargetType.SelfLeftHand: return "Left Hand";
-                case SkirtGrabTargetType.SelfRightHand: return "Right Hand";
-                case SkirtGrabTargetType.OtherCharaLeftHand: return "Other L Hand";
-                case SkirtGrabTargetType.OtherCharaRightHand: return "Other R Hand";
-                case SkirtGrabTargetType.StudioItem: return "Studio Item";
-                default: return "None";
+                case SkirtGrabTargetType.SelfLeftHand: return Loc.T("grab.targetShort.selfLeft", "Left Hand");
+                case SkirtGrabTargetType.SelfRightHand: return Loc.T("grab.targetShort.selfRight", "Right Hand");
+                case SkirtGrabTargetType.OtherCharaLeftHand: return Loc.T("grab.targetShort.otherLeft", "Other L Hand");
+                case SkirtGrabTargetType.OtherCharaRightHand: return Loc.T("grab.targetShort.otherRight", "Other R Hand");
+                case SkirtGrabTargetType.StudioItem: return Loc.T("grab.targetShort.studioItem", "Studio Item");
+                default: return Loc.T("common.none", "None");
             }
         }
 

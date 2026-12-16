@@ -11,6 +11,7 @@ using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using SPCRSkirt.Deform;
 using SPCRSkirt.Hooks;
+using SPCRSkirt.Localization;
 using SPCRSkirt.Timeline;
 using SPCRSkirt.UI;
 using UnityEngine;
@@ -40,9 +41,11 @@ namespace SPCRSkirt
 #else
         public const string PluginName = "SPCR Skirt";
 #endif
-        public const string Version = "0.1.2";
+        public const string Version = "0.1.3";
 
         internal static ManualLogSource Log { get; private set; }
+        public static ConfigEntry<string> UiLanguage { get; private set; }
+        public static ConfigEntry<bool> BlockAutoTranslator { get; private set; }
         public static ConfigEntry<KeyboardShortcut> ToggleWindowKey { get; private set; }
         public static ConfigEntry<bool> UseLightTheme { get; private set; }
         public static ConfigEntry<string> ExportDirectory { get; private set; }
@@ -59,29 +62,99 @@ namespace SPCRSkirt
         {
             Log = Logger;
 
+            string peekedLang = SpcrLocalizationCore.PeekConfiguredLanguage(Config.ConfigFilePath);
+            string configLangDir = Path.Combine(Path.Combine(Paths.ConfigPath, "SPCRSkirt"), "lang");
+            SpcrLocalization.Initialize(peekedLang, configLangDir);
+
+            string catUi = Loc.T("cfg.cat.ui", "UI");
+            string catXml = Loc.T("cfg.cat.xml", "XML");
+            string catDebug = Loc.T("cfg.cat.debug", "Debug");
+
+            UiLanguage = Config.Bind(
+                "UI",
+                "Language",
+                SpcrLocalizationCore.AutoCode,
+                new ConfigDescription(
+                    Loc.T("cfg.ui.language.desc", "UI display language (auto follows OS language). Restart required for F1 menu labels."),
+                    new DynamicLanguageAcceptableValues(),
+                    new ConfigurationManagerAttributes
+                    {
+                        Category = catUi,
+                        DispName = Loc.T("cfg.ui.language.name", "Language"),
+                        Order = 100
+                    }));
+            UiLanguage.SettingChanged += OnUiLanguageSettingChanged;
+            SpcrLocalization.SetLanguage(UiLanguage.Value);
+
+            BlockAutoTranslator = Config.Bind(
+                "UI",
+                "Block AutoTranslator",
+                true,
+                new ConfigDescription(
+                    Loc.T("cfg.ui.blockXua.desc", "Prevent XUnity.AutoTranslator from translating SPCR Skirt UI windows."),
+                    null,
+                    new ConfigurationManagerAttributes
+                    {
+                        Category = catUi,
+                        DispName = Loc.T("cfg.ui.blockXua.name", "Block AutoTranslator"),
+                        Order = 90
+                    }));
+
             ToggleWindowKey = Config.Bind(
                 "UI",
                 "Toggle Window Key",
                 new KeyboardShortcut(KeyCode.S, KeyCode.LeftAlt),
-                "Shortcut key to open/close the SPCR Skirt configuration window.");
+                new ConfigDescription(
+                    Loc.T("cfg.ui.toggleKey.desc", "Shortcut key to open/close the SPCR Skirt configuration window."),
+                    null,
+                    new ConfigurationManagerAttributes
+                    {
+                        Category = catUi,
+                        DispName = Loc.T("cfg.ui.toggleKey.name", "Toggle Window Key"),
+                        Order = 80
+                    }));
 
             UseLightTheme = Config.Bind(
                 "UI",
                 "Use Light Theme",
                 false,
-                "Switch UI theme between Dark (default) and Light.");
+                new ConfigDescription(
+                    Loc.T("cfg.ui.lightTheme.desc", "Switch UI theme between Dark (default) and Light."),
+                    null,
+                    new ConfigurationManagerAttributes
+                    {
+                        Category = catUi,
+                        DispName = Loc.T("cfg.ui.lightTheme.name", "Use Light Theme"),
+                        Order = 70
+                    }));
 
             ExportDirectory = Config.Bind(
                 "XML",
                 "Export Directory",
                 DefaultExportDirectory,
-                "Default directory for XML export/import.");
+                new ConfigDescription(
+                    Loc.T("cfg.xml.exportDir.desc", "Default directory for XML export/import."),
+                    null,
+                    new ConfigurationManagerAttributes
+                    {
+                        Category = catXml,
+                        DispName = Loc.T("cfg.xml.exportDir.name", "Export Directory"),
+                        Order = 100
+                    }));
 
             ShowDebugLines = Config.Bind(
                 "Debug",
                 "Draw Debug Lines",
                 false,
-                "Draw constraint and collider wireframes for the selected character.");
+                new ConfigDescription(
+                    Loc.T("cfg.debug.drawLines.desc", "Draw constraint and collider wireframes for the selected character."),
+                    null,
+                    new ConfigurationManagerAttributes
+                    {
+                        Category = catDebug,
+                        DispName = Loc.T("cfg.debug.drawLines.name", "Draw Debug Lines"),
+                        Order = 100
+                    }));
 
             PresetManager.Initialize();
             var _ = SPCR.SPCRJointDynamicsJobManager.Instance;
@@ -105,6 +178,14 @@ namespace SPCRSkirt
             KoikatuAPI.Quitting += OnGameQuitting;
 
             Log.LogInfo($"{PluginName} v{Version} loaded.");
+        }
+
+        private void OnUiLanguageSettingChanged(object sender, EventArgs e)
+        {
+            if (UiLanguage != null)
+            {
+                SpcrLocalization.SetLanguage(UiLanguage.Value);
+            }
         }
 
         private void Start()

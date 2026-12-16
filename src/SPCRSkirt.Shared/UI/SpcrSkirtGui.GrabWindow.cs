@@ -4,6 +4,7 @@ using KKAPI.Studio;
 using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
+using SPCRSkirt.Localization;
 using SPCRSkirt.Timeline;
 using Studio;
 using UnityEngine;
@@ -14,185 +15,193 @@ namespace SPCRSkirt.UI
     {
         private void DrawGrabWindow(int id)
         {
-            _activeWindowTag = "grab";
+            bool xuaBlocked = AutoTranslatorGuard.Begin();
             try
             {
-                var target = ResolveAndSyncTarget();
-                DrawGrabWindowHeader(target);
-
-                if (target == null)
+                _activeWindowTag = "grab";
+                try
                 {
-                    GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
-                    GUILayout.Label("No character target.", _theme.MutedLabelStyle);
-                    GUILayout.EndVertical();
-                    DrawSubWindowFooter();
-                    _theme?.DrawResizeGrip(_grabWindowRect);
-                    GUI.DragWindow(new Rect(0f, 0f, _grabWindowRect.width, HeaderDragHeight));
-                    return;
-                }
+                    var target = ResolveAndSyncTarget();
+                    DrawGrabWindowHeader(target);
 
-                var cfg = target.Config;
-                var baseline = _defaultConfigBaseline;
-                bool changed = false;
-                bool rebuildNeeded = false;
-
-                GUILayout.Label("Wheel on slider: Change (Shift:fine / Ctrl:coarse)", _theme.HintBarStyle);
-                GUILayout.Space(4f);
-
-                float prevScrollY = BeginSliderScrollPane(_grabScrollGuard, alwaysShowVertical: true);
-
-                DrawSectionCard("Grab", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]", cfg, baseline, (src, dst) => CopyGrabSectionGuarded(target, src, dst), () =>
-                {
-                    bool c = false;
-                    cfg.EnsureGrabSlotsNormalized();
-
-                    for (int i = 0; i < SPCRSkirtConfig.MaxGrabSlots; i++)
+                    if (target == null)
                     {
-                        var slot = cfg.GrabSlots[i];
-                        if (slot == null) continue;
-
-                        GUILayout.BeginVertical(_theme.SubCardStyle);
-
-                        // Accordion Header: ▶/▼ Slot i (Target: resolved name) + [ON] badge + Pick button
-                        GUILayout.BeginHorizontal();
-                        string arrow = _grabSlotExpanded[i] ? "▼ " : "▶ ";
-                        string headerDetail = GrabSlotResolvedDetail(slot);
-                        string slotTitle = arrow + "Slot " + i + " (" + GrabTargetLabel(slot.TargetType) + headerDetail + ")";
-                        if (GUILayout.Button(slotTitle, _theme.AccordionHeaderStyle, GUILayout.ExpandWidth(true)))
-                        {
-                            _grabSlotExpanded[i] = !_grabSlotExpanded[i];
-                        }
-
-                        if (slot.Enabled)
-                        {
-                            GUILayout.Label("ON", _theme.OnBadgeStyle, GUILayout.ExpandWidth(false));
-                            GUILayout.Space(4f);
-                        }
-
-                        // 外部ターゲット未設定／解決不能（None・自キャラ手ボーン無し・Missing ID）では [Pick] を無効化し誤操作を防ぐ。
-                        bool prevHeaderEnabled = GUI.enabled;
-                        GUI.enabled = prevHeaderEnabled && target.CanResolveGrabTargetPosition(i);
-                        if (GUILayout.Button("Pick", _theme.PrimaryButtonStyle, GUILayout.Width(48f), GUILayout.Height(20f)))
-                        {
-                            if (target.PickGrabSlot(i))
-                            {
-                                _numericBuffers.Clear();
-                                c = true;
-                                _statusMessage = "Picked nearest skirt point for Grab Slot " + i + ".";
-                            }
-                            else
-                            {
-                                _statusMessage = "Grab Slot " + i + ": no skirt point found.";
-                            }
-                        }
-                        GUI.enabled = prevHeaderEnabled;
-                        GUILayout.EndHorizontal();
-
-                        if (_grabSlotExpanded[i])
-                        {
-                            GUILayout.Space(3f);
-
-                            if (target.IsGrabRearmRequired(i) && slot.TargetType != SkirtGrabTargetType.None)
-                            {
-                                string rearmMessage =
-                                    SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && slot.TargetObjectKey < 0
-                                        ? "External target unassigned. Select a Partner / Object first, then press Pick (or toggle Enabled) to re-arm Grab."
-                                        : "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.";
-                                GUILayout.Label(rearmMessage, _theme.WarningBannerStyle);
-                            }
-
-                            c |= DrawToggle("Enabled", ref slot.Enabled, false,
-                                SpcrSkirtTimeline.ParamGrabEnabled, i);
-
-                            // ---- Task 2.3.2: Target Type 行 ＋ 外部ターゲット指定行 ＋ Pick 待機バナー ----
-                            DrawGrabTargetTypeRow(target, slot, i);
-
-                            if (SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && StudioAPI.InsideStudio)
-                            {
-                                DrawGrabExternalTargetRow(target, slot, i);
-                            }
-
-                            if (IsGrabObjectPickWaiting(i))
-                            {
-                                GUILayout.Space(2f);
-                                GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle);
-                                GUILayout.BeginHorizontal();
-                                GUILayout.FlexibleSpace();
-                                if (GUILayout.Button("Cancel Pick", _theme.ButtonStyle, GUILayout.Width(110f), GUILayout.Height(20f)))
-                                {
-                                    CancelGrabTargetPick();
-                                }
-                                GUILayout.EndHorizontal();
-                            }
-
-                            DrawGrabTargetGroupDropdown(target, cfg, slot, i);
-
-                            c |= DrawFloatSlider("Weight", ref slot.Weight, 0f, 1f, 1f,
-                                "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f);
-                            c |= DrawIntSlider("Chain Index", ref slot.ChainIndex, -1, 63, -1,
-                                "grabChain" + i, SpcrSkirtTimeline.ParamGrabChain, i, labelWidth: 124f);
-                            c |= DrawFloatSlider("Depth Ratio", ref slot.DepthRatio, 0f, 1f, 0.85f,
-                                "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f);
-                            c |= DrawFloatSlider("Pinch Sharpness", ref slot.PinchSharpness, 0f, 1f, 0.70f,
-                                "grabPinch" + i, labelWidth: 124f);
-                            c |= DrawFloatSlider("  Offset X", ref slot.LocalOffset.X, -0.30f, 0.30f, 0f,
-                                "grabOffsetX" + i, labelWidth: 124f);
-                            c |= DrawFloatSlider("  Offset Y", ref slot.LocalOffset.Y, -0.30f, 0.30f, 0f,
-                                "grabOffsetY" + i, labelWidth: 124f);
-                            c |= DrawFloatSlider("  Offset Z", ref slot.LocalOffset.Z, -0.30f, 0.30f, 0f,
-                                "grabOffsetZ" + i, labelWidth: 124f);
-                            DrawTimelineVectorRow(SpcrSkirtTimeline.ParamGrabOffset, "Grab " + (i + 1) + " Offset", i);
-                        }
-
+                        GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
+                        GUILayout.Label(Loc.T("subwin.noTarget", "No character target."), _theme.MutedLabelStyle);
                         GUILayout.EndVertical();
+                        DrawSubWindowFooter();
+                        _theme?.DrawResizeGrip(_grabWindowRect);
+                        GUI.DragWindow(new Rect(0f, 0f, _grabWindowRect.width, HeaderDragHeight));
+                        return;
                     }
 
+                    var cfg = target.Config;
+                    var baseline = _defaultConfigBaseline;
+                    bool changed = false;
+                    bool rebuildNeeded = false;
+
+                    GUILayout.Label(Loc.T("common.wheelHint", "Wheel on slider: Change (Shift:fine / Ctrl:coarse)"), _theme.HintBarStyle);
                     GUILayout.Space(4f);
-                    _theme.DrawDivider();
-                    GUILayout.Space(4f);
-                    GUILayout.Label("Global Grab Tuning", _theme.BoldLabelStyle);
-                    c |= DrawFloatSlider("Grab Release Hardness Scale", ref cfg.GrabReleaseHardnessScale, 0.01f, 1f, 0.15f, "grabRelHard", labelWidth: 164f);
-                    c |= DrawFloatSlider("Grab Exclude Push Radius", ref cfg.GrabExcludePushRadius, 0f, 0.30f, 0.06f, "grabExclPush", labelWidth: 164f);
-                    c |= DrawFloatSlider("Grab Max Vertex Offset", ref cfg.GrabMaxVertexOffset, 0.005f, 0.20f, 0.06f, "grabMaxVert", labelWidth: 164f);
-                    return c;
-                }, ref changed, ref rebuildNeeded);
 
-                EndSliderScrollPane(_grabScrollGuard, prevScrollY);
+                    float prevScrollY = BeginSliderScrollPane(_grabScrollGuard, alwaysShowVertical: true);
 
-                if (rebuildNeeded)
-                {
-                    target.ApplyConfigAndRebuild(cfg);
+                    DrawSectionCard("Grab", Loc.T("grab.sectionTitle", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]"), cfg, baseline, (src, dst) => CopyGrabSectionGuarded(target, src, dst), () =>
+                    {
+                        bool c = false;
+                        cfg.EnsureGrabSlotsNormalized();
+
+                        for (int i = 0; i < SPCRSkirtConfig.MaxGrabSlots; i++)
+                        {
+                            var slot = cfg.GrabSlots[i];
+                            if (slot == null) continue;
+
+                            GUILayout.BeginVertical(_theme.SubCardStyle);
+
+                            // Accordion Header: ▶/▼ Slot i (Target: resolved name) + [ON] badge + Pick button
+                            GUILayout.BeginHorizontal();
+                            string arrow = _grabSlotExpanded[i] ? "▼ " : "▶ ";
+                            string headerDetail = GrabSlotResolvedDetail(slot);
+                            string slotTitle = arrow + Loc.F("grab.slotHeader", "Slot {0} ({1}{2})", i, GrabTargetLabel(slot.TargetType), headerDetail);
+                            if (GUILayout.Button(slotTitle, _theme.AccordionHeaderStyle, GUILayout.ExpandWidth(true)))
+                            {
+                                _grabSlotExpanded[i] = !_grabSlotExpanded[i];
+                            }
+
+                            if (slot.Enabled)
+                            {
+                                GUILayout.Label("ON", _theme.OnBadgeStyle, GUILayout.ExpandWidth(false));
+                                GUILayout.Space(4f);
+                            }
+
+                            // 外部ターゲット未設定／解決不能（None・自キャラ手ボーン無し・Missing ID）では [Pick] を無効化し誤操作を防ぐ。
+                            bool prevHeaderEnabled = GUI.enabled;
+                            GUI.enabled = prevHeaderEnabled && target.CanResolveGrabTargetPosition(i);
+                            if (GUILayout.Button(Loc.T("grab.pickBtn", "Pick"), _theme.PrimaryButtonStyle, GUILayout.Width(72f), GUILayout.Height(20f)))
+                            {
+                                if (target.PickGrabSlot(i))
+                                {
+                                    _numericBuffers.Clear();
+                                    c = true;
+                                    _statusMessage = Loc.F("status.grabPicked", "Picked nearest skirt point for Grab Slot {0}.", i);
+                                }
+                                else
+                                {
+                                    _statusMessage = Loc.F("status.grabPickNone", "Grab Slot {0}: no skirt point found.", i);
+                                }
+                            }
+                            GUI.enabled = prevHeaderEnabled;
+                            GUILayout.EndHorizontal();
+
+                            if (_grabSlotExpanded[i])
+                            {
+                                GUILayout.Space(3f);
+
+                                if (target.IsGrabRearmRequired(i) && slot.TargetType != SkirtGrabTargetType.None)
+                                {
+                                    string rearmMessage =
+                                        SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && slot.TargetObjectKey < 0
+                                            ? Loc.T("grab.rearmExternal", "External target unassigned. Select a Partner / Object first, then press Pick (or toggle Enabled) to re-arm Grab.")
+                                            : Loc.T("grab.rearmOutfit", "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.");
+                                    GUILayout.Label(rearmMessage, _theme.WarningBannerStyle);
+                                }
+
+                                c |= DrawToggle(Loc.T("grab.enabled", "Enabled"), ref slot.Enabled, false,
+                                    SpcrSkirtTimeline.ParamGrabEnabled, i);
+
+                                // ---- Task 2.3.2: Target Type 行 ＋ 外部ターゲット指定行 ＋ Pick 待機バナー ----
+                                DrawGrabTargetTypeRow(target, slot, i);
+
+                                if (SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && StudioAPI.InsideStudio)
+                                {
+                                    DrawGrabExternalTargetRow(target, slot, i);
+                                }
+
+                                if (IsGrabObjectPickWaiting(i))
+                                {
+                                    GUILayout.Space(2f);
+                                    GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle);
+                                    GUILayout.BeginHorizontal();
+                                    GUILayout.FlexibleSpace();
+                                    if (GUILayout.Button(Loc.T("grab.cancelPickBtn", "Cancel Pick"), _theme.ButtonStyle, GUILayout.Width(118f), GUILayout.Height(20f)))
+                                    {
+                                        CancelGrabTargetPick();
+                                    }
+                                    GUILayout.EndHorizontal();
+                                }
+
+                                DrawGrabTargetGroupDropdown(target, cfg, slot, i);
+
+                                c |= DrawFloatSlider(Loc.T("grab.weight", "Weight"), ref slot.Weight, 0f, 1f, 1f,
+                                    "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f);
+                                c |= DrawIntSlider(Loc.T("grab.chainIndex", "Chain Index"), ref slot.ChainIndex, -1, 63, -1,
+                                    "grabChain" + i, SpcrSkirtTimeline.ParamGrabChain, i, labelWidth: 124f);
+                                c |= DrawFloatSlider(Loc.T("grab.depthRatio", "Depth Ratio"), ref slot.DepthRatio, 0f, 1f, 0.85f,
+                                    "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f);
+                                c |= DrawFloatSlider(Loc.T("grab.pinchSharpness", "Pinch Sharpness"), ref slot.PinchSharpness, 0f, 1f, 0.70f,
+                                    "grabPinch" + i, labelWidth: 124f);
+                                c |= DrawFloatSlider(Loc.T("grab.offsetX", "  Offset X"), ref slot.LocalOffset.X, -0.30f, 0.30f, 0f,
+                                    "grabOffsetX" + i, labelWidth: 124f);
+                                c |= DrawFloatSlider(Loc.T("grab.offsetY", "  Offset Y"), ref slot.LocalOffset.Y, -0.30f, 0.30f, 0f,
+                                    "grabOffsetY" + i, labelWidth: 124f);
+                                c |= DrawFloatSlider(Loc.T("grab.offsetZ", "  Offset Z"), ref slot.LocalOffset.Z, -0.30f, 0.30f, 0f,
+                                    "grabOffsetZ" + i, labelWidth: 124f);
+                                DrawTimelineVectorRow(SpcrSkirtTimeline.ParamGrabOffset, Loc.F("timeline.grabOffset", "Grab {0} Offset", i + 1), i);
+                            }
+
+                            GUILayout.EndVertical();
+                        }
+
+                        GUILayout.Space(4f);
+                        _theme.DrawDivider();
+                        GUILayout.Space(4f);
+                        GUILayout.Label(Loc.T("grab.globalTuning", "Global Grab Tuning"), _theme.BoldLabelStyle);
+                        c |= DrawFloatSlider(Loc.T("grab.releaseHardness", "Grab Release Hardness Scale"), ref cfg.GrabReleaseHardnessScale, 0.01f, 1f, 0.15f, "grabRelHard", labelWidth: 172f);
+                        c |= DrawFloatSlider(Loc.T("grab.excludePushRadius", "Grab Exclude Push Radius"), ref cfg.GrabExcludePushRadius, 0f, 0.30f, 0.06f, "grabExclPush", labelWidth: 172f);
+                        c |= DrawFloatSlider(Loc.T("grab.maxVertexOffset", "Grab Max Vertex Offset"), ref cfg.GrabMaxVertexOffset, 0.005f, 0.20f, 0.06f, "grabMaxVert", labelWidth: 172f);
+                        return c;
+                    }, ref changed, ref rebuildNeeded);
+
+                    EndSliderScrollPane(_grabScrollGuard, prevScrollY);
+
+                    if (rebuildNeeded)
+                    {
+                        target.ApplyConfigAndRebuild(cfg);
+                    }
+                    else if (changed)
+                    {
+                        target.ApplyParametersInPlace();
+                    }
+
+                    DrawSubWindowFooter();
+                    _theme?.DrawResizeGrip(_grabWindowRect);
                 }
-                else if (changed)
+                catch (Exception ex)
                 {
-                    target.ApplyParametersInPlace();
+                    if (!ex.Message.Contains("GUILayout"))
+                    {
+                        SpcrSkirtPlugin.Log?.LogError($"[{Title}] Grab GUI error: {ex}");
+                    }
                 }
 
-                DrawSubWindowFooter();
-                _theme?.DrawResizeGrip(_grabWindowRect);
+                GUI.DragWindow(new Rect(0f, 0f, _grabWindowRect.width, HeaderDragHeight));
             }
-            catch (Exception ex)
+            finally
             {
-                if (!ex.Message.Contains("GUILayout"))
-                {
-                    SpcrSkirtPlugin.Log?.LogError($"[{Title}] Grab GUI error: {ex}");
-                }
+                AutoTranslatorGuard.End(xuaBlocked);
             }
-
-            GUI.DragWindow(new Rect(0f, 0f, _grabWindowRect.width, HeaderDragHeight));
         }
 
         private void DrawGrabWindowHeader(SpcrSkirtCharaController target)
         {
             GUILayout.BeginHorizontal(_theme.CompactHeaderStyle);
-            GUILayout.Label("Skirt Grab", _theme.AppTitleStyle, GUILayout.ExpandWidth(false));
+            GUILayout.Label(Loc.T("subwin.skirtGrab", "Skirt Grab"), _theme.AppTitleStyle, GUILayout.ExpandWidth(false));
             GUILayout.Space(4f);
             GUILayout.Label("v" + SpcrSkirtPlugin.Version, _theme.VersionStyle, GUILayout.ExpandWidth(false));
             GUILayout.Space(6f);
 
             string badgeText = target != null
-                ? $"Target: {GetCharaDisplayName(target)} · Global"
-                : "No Target";
+                ? Loc.F("grab.headerBadge", "Target: {0} · Global", GetCharaDisplayName(target))
+                : Loc.T("header.noTarget", "No Target");
             GUILayout.Label(badgeText, _theme.BadgeStyle, GUILayout.MaxWidth(260f));
 
             GUILayout.FlexibleSpace();
@@ -214,11 +223,11 @@ namespace SPCRSkirt.UI
             cfg.EnsureGroupsNormalized();
 
             string currentLabel = string.IsNullOrEmpty(slot.TargetGroupId)
-                ? "Auto"
+                ? Loc.T("common.auto", "Auto")
                 : ResolveGroupShortName(cfg, slot.TargetGroupId);
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Target Group", _theme.LabelStyle, GUILayout.Width(124f));
+            GUILayout.Label(Loc.T("grab.targetGroup", "Target Group"), _theme.LabelStyle, GUILayout.Width(124f));
             _dropdown.DrawButton(
                 "grab_target_grp_" + slotIndex,
                 currentLabel,
@@ -230,7 +239,8 @@ namespace SPCRSkirt.UI
                         slot.TargetGroupId = selectedId ?? string.Empty;
                         target.ResetGrabSlotLock(slotIndex);
                         target.ApplyParametersInPlace();
-                        _statusMessage = $"Grab Slot {slotIndex} target group: {(string.IsNullOrEmpty(slot.TargetGroupId) ? "Auto" : slot.TargetGroupId)}.";
+                        string grpDisplay = string.IsNullOrEmpty(slot.TargetGroupId) ? Loc.T("common.auto", "Auto") : slot.TargetGroupId;
+                        _statusMessage = Loc.F("status.grabTargetGroup", "Grab Slot {0} target group: {1}.", slotIndex, grpDisplay);
                     }
                 },
                 width: 0f,
@@ -239,7 +249,9 @@ namespace SPCRSkirt.UI
 
             int bound = target != null ? target.GetBoundGrabInstanceCount(slotIndex) : 0;
             GUILayout.Label(
-                bound > 0 ? $"  Bound instances: {bound}" : "  Bound instances: none (auto on first grab)",
+                bound > 0
+                    ? Loc.F("grab.boundCount", "  Bound instances: {0}", bound)
+                    : Loc.T("grab.boundNone", "  Bound instances: none (auto on first grab)"),
                 _theme.SmallMutedStyle);
         }
 
@@ -247,7 +259,7 @@ namespace SPCRSkirt.UI
         {
             cfg.EnsureGroupsNormalized();
             var list = new List<DropdownOption>(cfg.Groups.Count + 1);
-            list.Add(new DropdownOption(string.Empty, "Auto (AllowGrab groups)", string.IsNullOrEmpty(currentTargetGroupId)));
+            list.Add(new DropdownOption(string.Empty, Loc.T("grab.targetGroupAuto", "Auto (AllowGrab groups)"), string.IsNullOrEmpty(currentTargetGroupId)));
             for (int i = 0; i < cfg.Groups.Count; i++)
             {
                 var grp = cfg.Groups[i];
@@ -275,14 +287,14 @@ namespace SPCRSkirt.UI
             if (!StudioAPI.InsideStudio && SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType))
             {
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Target", _theme.LabelStyle, GUILayout.Width(124f));
-                GUILayout.Label("External (Studio only - inactive in Maker)", _theme.SmallMutedStyle);
+                GUILayout.Label(Loc.T("grab.targetType", "Target Type"), _theme.LabelStyle, GUILayout.Width(124f));
+                GUILayout.Label(Loc.T("grab.externalMakerInactive", "External (Studio only - inactive in Maker)"), _theme.SmallMutedStyle);
                 GUILayout.EndHorizontal();
                 return;
             }
 
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Target", _theme.LabelStyle, GUILayout.Width(124f));
+            GUILayout.Label(Loc.T("grab.targetType", "Target Type"), _theme.LabelStyle, GUILayout.Width(124f));
             _dropdown.DrawButton(
                 "grab_target_type_" + slotIndex,
                 GrabTargetLabel(slot.TargetType),
@@ -306,7 +318,7 @@ namespace SPCRSkirt.UI
                     if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
                     target.ResetGrabSlotLock(slotIndex);
                     target.ApplyParametersInPlace();
-                    _statusMessage = "Grab Slot " + slotIndex + " target: " + GrabTargetLabel(newType) + ".";
+                    _statusMessage = Loc.F("status.grabTargetType", "Grab Slot {0} target: {1}.", slotIndex, GrabTargetLabel(newType));
                 },
                 width: 0f,
                 buttonStyle: _theme.DropdownButtonStyle);
@@ -316,14 +328,14 @@ namespace SPCRSkirt.UI
         private List<DropdownOption> BuildGrabTargetTypeOptions(SkirtGrabSlotConfig slot)
         {
             var list = new List<DropdownOption>(6);
-            AddGrabTypeOption(list, SkirtGrabTargetType.None, "None", slot.TargetType);
-            AddGrabTypeOption(list, SkirtGrabTargetType.SelfLeftHand, "Self Left Hand", slot.TargetType);
-            AddGrabTypeOption(list, SkirtGrabTargetType.SelfRightHand, "Self Right Hand", slot.TargetType);
+            AddGrabTypeOption(list, SkirtGrabTargetType.None, Loc.T("common.none", "None"), slot.TargetType);
+            AddGrabTypeOption(list, SkirtGrabTargetType.SelfLeftHand, Loc.T("grab.targetOpt.selfLeft", "Self Left Hand"), slot.TargetType);
+            AddGrabTypeOption(list, SkirtGrabTargetType.SelfRightHand, Loc.T("grab.targetOpt.selfRight", "Self Right Hand"), slot.TargetType);
             if (StudioAPI.InsideStudio)
             {
-                AddGrabTypeOption(list, SkirtGrabTargetType.OtherCharaLeftHand, "Other Chara Left Hand", slot.TargetType);
-                AddGrabTypeOption(list, SkirtGrabTargetType.OtherCharaRightHand, "Other Chara Right Hand", slot.TargetType);
-                AddGrabTypeOption(list, SkirtGrabTargetType.StudioItem, "Studio Item / Folder / FK", slot.TargetType);
+                AddGrabTypeOption(list, SkirtGrabTargetType.OtherCharaLeftHand, Loc.T("grab.targetOpt.otherLeft", "Other Chara Left Hand"), slot.TargetType);
+                AddGrabTypeOption(list, SkirtGrabTargetType.OtherCharaRightHand, Loc.T("grab.targetOpt.otherRight", "Other Chara Right Hand"), slot.TargetType);
+                AddGrabTypeOption(list, SkirtGrabTargetType.StudioItem, Loc.T("grab.targetOpt.studioItem", "Studio Item / FK"), slot.TargetType);
             }
             return list;
         }
@@ -342,7 +354,7 @@ namespace SPCRSkirt.UI
             {
                 // 他キャラ左右手: インライン キャラドロップダウン ＋ [Pick Object] ＋ [×]
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Partner", _theme.LabelStyle, GUILayout.Width(124f));
+                GUILayout.Label(Loc.T("grab.partner", "Partner"), _theme.LabelStyle, GUILayout.Width(124f));
 
                 _dropdown.DrawButton(
                     "grab_partner_" + slotIndex,
@@ -376,7 +388,7 @@ namespace SPCRSkirt.UI
             {
                 // StudioItem: 読み取り専用表示ボックス（<Unassigned> / #id: 名称 / <Missing #id>）＋ [Pick Object] ＋ [×]
                 GUILayout.BeginHorizontal();
-                GUILayout.Label("Object", _theme.LabelStyle, GUILayout.Width(124f));
+                GUILayout.Label(Loc.T("grab.object", "Object"), _theme.LabelStyle, GUILayout.Width(124f));
 
                 bool missing = slot.TargetObjectKey >= 0 && !IsGrabKeyPresentInScene(slot.TargetObjectKey);
                 var prevColor = GUI.color;
@@ -392,15 +404,15 @@ namespace SPCRSkirt.UI
                 if (!string.IsNullOrEmpty(slot.TargetSubPath))
                 {
                     GUILayout.BeginHorizontal();
-                    GUILayout.Label("FK SubPath", _theme.LabelStyle, GUILayout.Width(124f));
+                    GUILayout.Label(Loc.T("grab.fkSubPath", "FK SubPath"), _theme.LabelStyle, GUILayout.Width(124f));
                     bool pathValid = IsGrabItemSubPathResolvable(slot);
                     var prevPathColor = GUI.color;
                     if (!pathValid) GUI.color = new Color(1f, 0.6f, 0.45f);
                     GUILayout.Label(
-                        pathValid ? slot.TargetSubPath : "<Missing bone: " + slot.TargetSubPath + ">",
+                        pathValid ? slot.TargetSubPath : Loc.F("grab.missingBone", "<Missing bone: {0}>", slot.TargetSubPath),
                         _theme.SmallMutedStyle, GUILayout.ExpandWidth(true));
                     GUI.color = prevPathColor;
-                    if (GUILayout.Button("Root", _theme.MiniButtonStyle, GUILayout.Width(46f), GUILayout.Height(19f)))
+                    if (GUILayout.Button(Loc.T("grab.rootBtn", "Root"), _theme.MiniButtonStyle, GUILayout.Width(78f), GUILayout.Height(19f)))
                     {
                         slot.TargetSubPath = string.Empty;
                         target.ResetGrabSlotLock(slotIndex);
@@ -417,13 +429,13 @@ namespace SPCRSkirt.UI
             {
                 var prevBg = GUI.backgroundColor;
                 GUI.backgroundColor = new Color(1f, 0.8f, 0.4f);
-                if (GUILayout.Button("Picking... Esc", _theme.PrimaryButtonStyle, GUILayout.Width(108f), GUILayout.Height(20f)))
+                if (GUILayout.Button(Loc.T("grab.pickingEsc", "Picking... (Esc)"), _theme.PrimaryButtonStyle, GUILayout.Width(126f), GUILayout.Height(20f)))
                 {
                     CancelGrabTargetPick();
                 }
                 GUI.backgroundColor = prevBg;
             }
-            else if (GUILayout.Button("Pick Object", _theme.ButtonStyle, GUILayout.Width(92f), GUILayout.Height(20f)))
+            else if (GUILayout.Button(Loc.T("grab.pickObjectBtn", "Pick Object"), _theme.ButtonStyle, GUILayout.Width(96f), GUILayout.Height(20f)))
             {
                 StartGrabObjectPick(target, slotIndex);
             }
@@ -463,14 +475,14 @@ namespace SPCRSkirt.UI
 
         private static string ResolveGrabItemDisplay(SkirtGrabSlotConfig slot)
         {
-            if (slot == null || slot.TargetObjectKey < 0) return "<Unassigned>";
+            if (slot == null || slot.TargetObjectKey < 0) return Loc.T("grab.unassigned", "<Unassigned>");
             int key = slot.TargetObjectKey;
 
             if (!StudioAPI.InsideStudio || !Studio.Studio.IsInstance() || Studio.Studio.Instance.dicObjectCtrl == null)
                 return "#" + key;
 
             if (!Studio.Studio.Instance.dicObjectCtrl.TryGetValue(key, out ObjectCtrlInfo oci) || oci == null)
-                return "<Missing #" + key + ">";
+                return Loc.F("grab.missingId", "<Missing #{0}>", key);
 
             string nm;
             if (oci is OCIChar oc && oc.charInfo != null)
@@ -490,7 +502,7 @@ namespace SPCRSkirt.UI
         private static string ResolveGrabPartnerLabel(SkirtGrabSlotConfig slot)
         {
             int key = slot != null ? slot.TargetObjectKey : -1;
-            if (key < 0) return "Select partner...";
+            if (key < 0) return Loc.T("grab.selectPartner", "Select partner...");
 
             if (StudioAPI.InsideStudio && Studio.Studio.IsInstance() && Studio.Studio.Instance.dicObjectCtrl != null &&
                 Studio.Studio.Instance.dicObjectCtrl.TryGetValue(key, out ObjectCtrlInfo oci) &&
@@ -498,14 +510,14 @@ namespace SPCRSkirt.UI
             {
                 return GetOciCharLabel(oc, key);
             }
-            return "#" + key + " (missing)";
+            return Loc.F("grab.partnerMissing", "#{0} (missing)", key);
         }
 
         private List<DropdownOption> BuildGrabPartnerOptions(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot)
         {
             int currentKey = slot != null ? slot.TargetObjectKey : -1;
             var list = new List<DropdownOption>();
-            list.Add(new DropdownOption("-1", "<Unassigned>", currentKey < 0));
+            list.Add(new DropdownOption("-1", Loc.T("grab.unassigned", "<Unassigned>"), currentKey < 0));
 
             if (!StudioAPI.InsideStudio || !Studio.Studio.IsInstance() || Studio.Studio.Instance.dicObjectCtrl == null)
                 return list;
@@ -576,7 +588,7 @@ namespace SPCRSkirt.UI
             }
             else
             {
-                detail = "<Missing #" + key + ">";
+                detail = Loc.F("grab.missingId", "<Missing #{0}>", key);
             }
 
             if (!string.IsNullOrEmpty(slot.TargetSubPath))

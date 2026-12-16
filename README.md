@@ -23,6 +23,8 @@ It replaces vanilla skirt behavior to reduce skirt splitting, leg clipping, and 
 - **Animation integration & automatic saving**
   - Supports Timeline (`[O]` button) and VNGE Clip keyframe animation, as well as deterministic recording with VideoExport.
   - Settings are automatically saved into Studio scenes, character cards, and outfits, and can also be exported/imported as XML files.
+- **Built-in English & Japanese UI**
+  - Automatically follows your OS language (`auto`), with manual switching in the **`Settings`** tab or BepInEx F1 menu, plus custom JSON translation support and a built-in `XUnity.AutoTranslator` guard.
 
 ![Main Window (Basic Tab)](docs/images/ui_main_basic.png)
 
@@ -76,6 +78,7 @@ Place the DLL matching your game into `BepInEx\plugins\` inside your game direct
 - Use the mouse wheel (including horizontal tilt wheel) over sliders to adjust values (hold **`Shift`** for fine steps, **`Ctrl`** for larger steps).
 - Use **`[C]`** (Copy), **`[P]`** (Paste), and **`[R]`** (Reset) on rows or section headers to duplicate or reset values.
 - Click **`Dark`** / **`Light`** in the header to switch the UI theme.
+- Change the UI language (`auto` / `English (en)` / `日本語 (ja)`) or toggle **`Block AutoTranslator`** in the **`Settings`** tab (`Interface` card) or the BepInEx F1 menu.
 
 ---
 
@@ -83,6 +86,7 @@ Place the DLL matching your game into `BepInEx\plugins\` inside your game direct
 
 - **BepInEx config file**: `BepInEx\config\spcr.skirt.cfg`
 - **Built-in / user presets**: `BepInEx\config\SPCRSkirt\Presets\`
+- **Custom language JSON overrides (optional)**: `BepInEx\config\SPCRSkirt\lang\` (or `lang\` next to the DLL)
 - **Default XML export folder**: `BepInEx\config\SPCRSkirt\Exports\` (`Export` / `Import` remembers the last used folder)
 - **Diagnostic log**: `BepInEx\config\SPCRSkirt\diagnostics.txt`
 
@@ -132,6 +136,7 @@ The following plugins are required for your respective game (typically included 
 | **KKShadersPlus** | Enable `Surface Deform Update Tangents` to preserve normal-map/tangent shading quality |
 | **StudioSoftBody** | Automatically detects conflicts on the same mesh and safely suspends Layer 2 (Surface Deform) to coexist |
 | **IllusionFixes** | Works alongside outfit-change safeguards to avoid errors from destroyed bones |
+| **XUnity.AutoTranslator** | Built-in IMGUI guard (`Block AutoTranslator`, ON by default) prevents unwanted machine translation, layout breaks, and translation burst errors on SPCR Skirt windows |
 
 ---
 

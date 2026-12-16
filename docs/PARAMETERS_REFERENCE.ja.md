@@ -2,7 +2,7 @@
 
 **Language:** [English](PARAMETERS_REFERENCE.md) | 日本語
 
-対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.2（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
+対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.3（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
 
 ---
 
@@ -22,7 +22,7 @@
   - 各行右端: 単一値のクリップボードコピー／ペースト（範囲自動クランプ）／リセット。
 - **`[O]` ボタン（Timeline 導入時のみ）**: 押した項目だけを Timeline の候補一覧へ送出（選択中はハイライト、再クリックで解除）。
   物理パラメータ（`phys.*`）は**グループ単位**で送出されます。
-- **2 段カーブ項目（`Root (腰側 / t=0)` / `Tip (裾側 / t=1)`）**: 腰側と裾側の 2 点を指定し、中間ボーンは線形補間されます。
+- **2 段カーブ項目（`根元 (腰側 / t=0)` / `先端 (裾側 / t=1)`）**: 腰側と裾側の 2 点を指定し、中間ボーンは線形補間されます。
 
 ---
 
@@ -199,11 +199,19 @@
 
 ---
 
-## 7. `Settings` タブ（プリセット作成・グループ管理・キャラクター共通設定）
+## 7. `Settings`（設定）タブ（インターフェース・プリセット・グループ管理・キャラクター共通設定）
 
 ![Settings タブ - Create Preset / Physics Groups / Surface Deform](images/ui_main_settings_groups.png)
 
-### Create Preset
+### Interface（インターフェース）
+
+| 項目名 | 種類 / 選択肢 | 初期値 | 内容と想定される動き |
+|---|---|---|---|
+| **表示言語（Language）** | Dropdown（`自動` / `English (en)` / `日本語 (ja)` / 外部 JSON 言語） | `自動`（`auto`） | 全 4 ウィンドウ・ドロップダウン・Timeline `[O]` 表示名の言語を即時切り替えます（`自動` は OS 言語に追従）。BepInEx の F1 メニュー（`[UI] Language`）からも変更できます（F1 メニューの項目名・説明文は再起動後に反映）。 |
+| **言語再読込（Reload Lang）** | Button | — | `BepInEx\config\SPCRSkirt\lang\`（または DLL と同じフォルダ内の `lang\`）に配置したカスタム言語 JSON ファイルを再起動なしで再読み込みします。 |
+| **AutoTranslatorを除外（Block AutoTranslator）** | Toggle | `ON` | SPCR Skirt の各ウィンドウ描画中のみ `XUnity.AutoTranslator` の翻訳を一時停止し、誤訳・改行崩れ・未翻訳リクエスト集中によるエラーを抑止します。BepInEx の F1 メニューからも切り替え可能です。 |
+
+### Create Preset（プリセット作成）
 
 | 項目名 | 種類 | 内容と想定される動き |
 |---|---|---|

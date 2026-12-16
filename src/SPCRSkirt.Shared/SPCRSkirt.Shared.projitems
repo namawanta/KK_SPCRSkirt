@@ -11,5 +11,6 @@
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)**\*.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)..\SPCRSkirt.Core\**\*.cs" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)Localization\lang\*.json" LogicalName="SPCRSkirt.lang.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

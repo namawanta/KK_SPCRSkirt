@@ -97,6 +97,9 @@ internal static partial class Program
         Console.WriteLine("== (w) Idle overhead fix (external collider classify cache / dynamic Floor / rearm release boundaries) ==");
         TestIdleOverhead();
 
+        Console.WriteLine("== (x) Localization core & en/ja catalog integrity ==");
+        TestLocalization();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
