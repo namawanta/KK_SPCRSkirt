@@ -279,6 +279,7 @@ namespace SPCR
         public float _PoseSnapRootAngleDeg = 50.0f;
         public float _PoseSnapColliderAngleDeg = 55.0f;
         private bool _RuntimeActive = false;
+        private bool _hasActivatedOnce = false;
         private bool _awaitingEarlyUpdate = false;
         private bool _settledThisFrame = false;
 
@@ -330,6 +331,7 @@ namespace SPCR
             {
                 SPCRJointDynamicsJobManager.Push(this);
                 _RuntimeActive = true;
+                _hasActivatedOnce = true;
             }
         }
 
@@ -610,12 +612,21 @@ namespace SPCR
 
         void OnEnable()
         {
-            if (_DeferAutoInitialize) return;
+            if (_DeferAutoInitialize && !_hasActivatedOnce) return;
+            if (_RuntimeActive) return;
+
+            if (_hasActivatedOnce)
+            {
+                ActivateRuntime();
+                return;
+            }
+
             _DelayTime = _ResetDelaySeconds;
             InitializeAll();
 
             SPCRJointDynamicsJobManager.Push(this);
             _RuntimeActive = true;
+            _hasActivatedOnce = true;
         }
 
         void OnDisable()

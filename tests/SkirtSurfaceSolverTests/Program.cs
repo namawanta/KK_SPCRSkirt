@@ -100,6 +100,9 @@ internal static partial class Program
         Console.WriteLine("== (x) Localization core & en/ja catalog integrity ==");
         TestLocalization();
 
+        Console.WriteLine("== (y) Layer 2 Rest group-cull short-circuit boundaries ==");
+        TestLayer2RestCullShortCircuit();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
@@ -2086,5 +2089,20 @@ internal static partial class Program
             Check("config-legacy-schema-returns-null", legacyLoaded == null,
                 "SchemaVersion 12 -> null (PresetManager の再生成条件を壊さない)");
         }
+    }
+
+    private static void TestLayer2RestCullShortCircuit()
+    {
+        bool restIdle = SkirtSurfaceSolver.ShouldShortCircuitGroupCull(false, false);
+        bool contactActive = SkirtSurfaceSolver.ShouldShortCircuitGroupCull(true, false);
+        bool residualDecaying = SkirtSurfaceSolver.ShouldShortCircuitGroupCull(false, true);
+        bool bothActive = SkirtSurfaceSolver.ShouldShortCircuitGroupCull(true, true);
+
+        Check("layer2-rest-cull-short-circuit",
+            restIdle && !contactActive && !residualDecaying && !bothActive,
+            "idle=" + restIdle +
+            " contact=" + contactActive +
+            " residual=" + residualDecaying +
+            " both=" + bothActive);
     }
 }

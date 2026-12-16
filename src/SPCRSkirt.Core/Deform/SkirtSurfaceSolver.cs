@@ -908,5 +908,15 @@ namespace SPCRSkirt.Deform
             long uz = (long)(z + 1048576);
             return (ux << 42) | (uy << 21) | uz;
         }
+
+        /// <summary>
+        /// 第 2 層グループカリングの全グループ走査を省略できるか。
+        /// クラスタ接触・有効 Grab 入力のいずれも無く（anyMarked == false）、かつ
+        /// 前フレーム残留変位も無い（hasResidual == false）場合のみ true を返す（Backlog-3）。
+        /// </summary>
+        public static bool ShouldShortCircuitGroupCull(bool anyMarked, bool hasResidual)
+        {
+            return !anyMarked && !hasResidual;
+        }
     }
 }

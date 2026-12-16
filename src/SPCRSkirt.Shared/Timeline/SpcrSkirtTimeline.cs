@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Xml;
 using SPCRSkirt.Config;
@@ -47,6 +48,10 @@ namespace SPCRSkirt.Timeline
 
         private static SelectedTargetInfo _selectedTarget;
         private static bool _initialized;
+        private static OCIChar _lastCachedOci;
+        private static SpcrSkirtCharaController _lastCachedController;
+        private static readonly Dictionary<OCIChar, SpcrSkirtCharaController> _controllerCache =
+            new Dictionary<OCIChar, SpcrSkirtCharaController>(8);
 
         public static bool IsAvailable { get; private set; }
 
@@ -134,6 +139,9 @@ namespace SPCRSkirt.Timeline
         public static void OnSceneChanged()
         {
             _selectedTarget = null;
+            _lastCachedOci = null;
+            _lastCachedController = null;
+            _controllerCache.Clear();
             if (!IsAvailable) return;
             try
             {
@@ -288,7 +296,36 @@ namespace SPCRSkirt.Timeline
         {
             var ociChar = oci as OCIChar;
             if (ociChar == null || ociChar.charInfo == null) return null;
-            return ociChar.charInfo.GetComponent<SpcrSkirtCharaController>();
+
+            if (ReferenceEquals(ociChar, _lastCachedOci))
+            {
+                if (_lastCachedController != null && _lastCachedController.ChaControl == ociChar.charInfo)
+                {
+                    return _lastCachedController;
+                }
+                _lastCachedOci = null;
+                _lastCachedController = null;
+                _controllerCache.Remove(ociChar);
+            }
+            else if (_controllerCache.TryGetValue(ociChar, out var cached))
+            {
+                if (cached != null && cached.ChaControl == ociChar.charInfo)
+                {
+                    _lastCachedOci = ociChar;
+                    _lastCachedController = cached;
+                    return cached;
+                }
+                _controllerCache.Remove(ociChar);
+            }
+
+            var ctrl = ociChar.charInfo.GetComponent<SpcrSkirtCharaController>();
+            if (ctrl != null)
+            {
+                _lastCachedOci = ociChar;
+                _lastCachedController = ctrl;
+                _controllerCache[ociChar] = ctrl;
+            }
+            return ctrl;
         }
 
         private static SkirtGrabSlotConfig GetGrabSlot(SpcrSkirtCharaController controller, SkirtTimelineParam parameter)

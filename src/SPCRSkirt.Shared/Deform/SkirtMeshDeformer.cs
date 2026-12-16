@@ -1330,10 +1330,9 @@ namespace SPCRSkirt.Deform
 
         private int CullGroups(SurfaceColliderInfo[] colliders, int colliderCount, SPCRSkirtConfig cfg)
         {
-            Array.Clear(_groupActive, 0, _groupCount);
+            bool anyMarked = false;
             float radiusMargin = cfg.SurfaceDeformMargin + 0.02f;
 
-            int activeCount = 0;
             for (int c = 0; c < _clusterCount; c++)
             {
                 Mat3x4 m = _boneMatrices[_clusterBone[c]];
@@ -1355,7 +1354,13 @@ namespace SPCRSkirt.Deform
                 for (int e = _clusterGroupStart[c]; e < _clusterGroupStart[c + 1]; e++)
                 {
                     int g = _clusterGroupIdx[e];
-                    if (_isMovableGroup[g]) _groupActive[g] = true;
+                    if (!_isMovableGroup[g]) continue;
+                    if (!anyMarked)
+                    {
+                        Array.Clear(_groupActive, 0, _groupCount);
+                        anyMarked = true;
+                    }
+                    _groupActive[g] = true;
                 }
             }
 
@@ -1363,9 +1368,30 @@ namespace SPCRSkirt.Deform
             {
                 if (_grabInputs[i].Weight <= GrabWeightEpsilon) continue;
                 int g = _grabAnchorGroup[i];
-                if (g >= 0 && g < _groupCount && _isMovableGroup[g]) _groupActive[g] = true;
+                if (g >= 0 && g < _groupCount && _isMovableGroup[g])
+                {
+                    if (!anyMarked)
+                    {
+                        Array.Clear(_groupActive, 0, _groupCount);
+                        anyMarked = true;
+                    }
+                    _groupActive[g] = true;
+                }
             }
 
+            // 接触・Grab 入力・前フレーム残留のすべてが無い Rest 待機時は、
+            // Array.Clear と _groupCount 全体の走査をショートサーキットする（Backlog-3）。
+            if (SkirtSurfaceSolver.ShouldShortCircuitGroupCull(anyMarked, _hasResidual))
+            {
+                return 0;
+            }
+
+            if (!anyMarked)
+            {
+                Array.Clear(_groupActive, 0, _groupCount);
+            }
+
+            int activeCount = 0;
             for (int g = 0; g < _groupCount; g++)
             {
                 if (!_isMovableGroup[g]) continue;

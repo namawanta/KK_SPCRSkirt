@@ -54,16 +54,13 @@ namespace SPCR
             RefTransform = transform;
         }
 
+#if UNITY_EDITOR
         void OnDrawGizmos()
         {
-#if UNITY_EDITOR
             if (UnityEditor.Selection.Contains(gameObject))
                 Gizmos.color = Color.green;
             else
                 Gizmos.color = new Color(0.8f, 1, 0.8f);
-#else
-            Gizmos.color = Color.black;
-#endif
             ResetTransform();
             Gizmos.DrawWireSphere(transform.position, Radius);
         }
@@ -77,6 +74,7 @@ namespace SPCR
             if (transform.localScale.z == 0)
                 transform.localScale = new Vector3(transform.localScale.x, transform.localScale.y, 1);
         }
+#endif
 
         public void Reset()
         {
