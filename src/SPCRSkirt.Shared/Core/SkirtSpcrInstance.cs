@@ -1314,6 +1314,14 @@ namespace SPCRSkirt.Core
             case "phys.allStretch": value = Controller._AllStretch; return true;
             case "phys.fakeWavePower": value = Controller._FakeWavePower; return true;
             case "phys.fakeWaveSpeed": value = Controller._FakeWaveSpeed; return true;
+            case "deform.maxOffset":
+                if (_effectiveConfig == null) return false;
+                value = _effectiveConfig.SurfaceDeformMaxOffset;
+                return true;
+            case "deform.margin":
+                if (_effectiveConfig == null) return false;
+                value = _effectiveConfig.SurfaceDeformMargin;
+                return true;
             }
             return false;
         }
