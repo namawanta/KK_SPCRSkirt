@@ -106,6 +106,9 @@ internal static partial class Program
         Console.WriteLine("== (z) Build-spike fix: slot refresh state machine / OFF short-circuit / visibility & debounce guards ==");
         TestBuildSpikeFix();
 
+        Console.WriteLine("== (aa) UI steppers (MaxDepth / ChainIndex) & OuterPush inactive reason ==");
+        TestUiSteppers();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

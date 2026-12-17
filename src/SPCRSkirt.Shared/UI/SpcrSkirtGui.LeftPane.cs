@@ -370,14 +370,52 @@ namespace SPCRSkirt.UI
                 GUILayout.Label(slot.ItemName, _theme.SmallMutedClippedStyle, GUILayout.ExpandWidth(true));
             }
 
-            // Middle row: Max Depth segment buttons (preserves DrawDepthButton fix)
+            // Middle row: Max Depth stepper [Auto] [<] value [>] (Auto shows measured built depth)
+            int builtMaxDepth = 0;
+            bool hasBuiltMaxDepth = target.TryGetSlotBuiltMaxDepth(slot.SlotKey, out builtMaxDepth);
+            bool depthIsAuto = maxDepth == SkirtUiStepperLogic.AutoDepth;
+
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T("left.maxDepth", "Max Depth:"), _theme.SmallMutedStyle, GUILayout.Width(64f));
-            DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, 0, Loc.T("common.auto", "Auto"), 42f);
-            for (int d = 2; d <= 6; d++)
+
+            if (GUILayout.Button(Loc.T("common.auto", "Auto"),
+                    depthIsAuto ? _theme.SegActiveStyle : _theme.SegInactiveStyle,
+                    GUILayout.Width(46f), GUILayout.Height(22f)))
             {
-                DrawDepthButton(target, cfg, slot.SlotKey, currentGroupId, maxDepth, d, d.ToString(CultureInfo.InvariantCulture), 25f);
+                if (!depthIsAuto)
+                {
+                    CommitSlotMaxDepth(target, cfg, slot.SlotKey, currentGroupId, SkirtUiStepperLogic.AutoDepth);
+                }
             }
+
+            if (GUILayout.Button("<", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
+            {
+                int nextDepth = SkirtUiStepperLogic.StepMaxDepth(maxDepth, builtMaxDepth, SkirtUiStepperLogic.StepperStep.Decrement);
+                if (nextDepth != maxDepth)
+                {
+                    CommitSlotMaxDepth(target, cfg, slot.SlotKey, currentGroupId, nextDepth);
+                }
+            }
+
+            string depthDisplay = depthIsAuto
+                ? ((hasBuiltMaxDepth && builtMaxDepth >= SkirtUiStepperLogic.MinManualDepth)
+                    ? builtMaxDepth.ToString(CultureInfo.InvariantCulture)
+                    : "-")
+                : maxDepth.ToString(CultureInfo.InvariantCulture);
+            Color prevDepthColor = GUI.contentColor;
+            if (depthIsAuto) GUI.contentColor = new Color(1f, 1f, 1f, 0.58f);
+            GUILayout.Label(depthDisplay, _theme.PresetReadoutStyle, GUILayout.Width(36f), GUILayout.Height(22f));
+            GUI.contentColor = prevDepthColor;
+
+            if (GUILayout.Button(">", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
+            {
+                int nextDepth = SkirtUiStepperLogic.StepMaxDepth(maxDepth, builtMaxDepth, SkirtUiStepperLogic.StepperStep.Increment);
+                if (nextDepth != maxDepth)
+                {
+                    CommitSlotMaxDepth(target, cfg, slot.SlotKey, currentGroupId, nextDepth);
+                }
+            }
+
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
@@ -478,32 +516,24 @@ namespace SPCRSkirt.UI
                 : Loc.F("status.slotAssigned", "Assigned '{0}' to group [{1}].", slot.DisplayName, nextId);
         }
 
-        private void DrawDepthButton(
+        private void CommitSlotMaxDepth(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
             string slotKey,
             string currentGroupId,
-            int currentDepth,
-            int buttonDepth,
-            string label,
-            float width)
+            int newDepth)
         {
-            bool active = currentDepth == buttonDepth;
-            bool clicked = GUILayout.Button(label, active ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(width));
-
-            if (clicked && !active)
+            // Preserve resolved GroupId when a SlotAssignments entry is created for the first time
+            // so changing MaxDepth never drops the slot to GroupId = "" (OFF).
+            bool wasUnassignedEntry = cfg.FindSlotAssignment(slotKey) == null;
+            var assignment = cfg.GetOrCreateSlotAssignment(slotKey);
+            if (assignment == null) return;
+            if (wasUnassignedEntry)
             {
-                // Preserve resolved GroupId when SlotAssignments entry is created for the first time
-                // so changing MaxDepth never drops the slot to GroupId = "" (OFF).
-                bool wasUnassignedEntry = cfg.FindSlotAssignment(slotKey) == null;
-                var assignment = cfg.GetOrCreateSlotAssignment(slotKey);
-                if (wasUnassignedEntry)
-                {
-                    assignment.GroupId = currentGroupId ?? string.Empty;
-                }
-                assignment.MaxDepth = buttonDepth;
-                target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
+                assignment.GroupId = currentGroupId ?? string.Empty;
             }
+            assignment.MaxDepth = newDepth;
+            target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
         }
 
         private List<DropdownOption> BuildGroupSelectorOptions(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)

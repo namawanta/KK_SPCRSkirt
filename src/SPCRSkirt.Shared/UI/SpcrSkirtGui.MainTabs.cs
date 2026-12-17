@@ -204,7 +204,6 @@ namespace SPCRSkirt.UI
             DrawSectionCard("Curves", Loc.F("adv.curves.title", "Curves (Start -> End) {0}", groupTag), physics, baseline, CopySection_Curves, () =>
             {
                 bool c = false;
-                c |= DrawCurveEndpoints(Loc.T("adv.curves.massScale", "Mass Scale"), physics.MassScaleCurve, baseline.MassScaleCurve, 0.01f, 10f, "mass_scale");
                 c |= DrawCurveEndpoints(Loc.T("adv.curves.gravityScale", "Gravity Scale"), physics.GravityScaleCurve, baseline.GravityScaleCurve, 0f, 5f, "gravity_scale");
                 c |= DrawCurveEndpoints(Loc.T("adv.curves.windForceScale", "Wind Force Scale"), physics.WindForceScaleCurve, baseline.WindForceScaleCurve, 0f, 5f, "wind_force_scale");
                 c |= DrawCurveEndpoints(Loc.T("adv.curves.friction", "Friction Curve"), physics.FrictionCurve, baseline.FrictionCurve, 0f, 1f, "friction_curve");

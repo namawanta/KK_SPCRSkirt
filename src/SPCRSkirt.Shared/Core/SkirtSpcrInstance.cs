@@ -78,6 +78,9 @@ namespace SPCRSkirt.Core
         public int NotRollsSkippedCount { get; private set; }
         public string ChainDepthSummary { get; private set; } = string.Empty;
 
+        /// <summary>今回の Build で実際に適用された最大深度（全チェーンの builtPointDepth 最大値）。ビルド失敗・Teardown 時は 0。</summary>
+        public int MaxBuiltDepth { get; private set; }
+
         /// <summary>チェーン数（1 本鎖の判定に使用）。</summary>
         public int ChainCount => _group != null && _group.RootChainTransforms != null
             ? _group.RootChainTransforms.Count
@@ -276,6 +279,7 @@ namespace SPCRSkirt.Core
             float clampedPointRadius = Mathf.Max(0f, _effectiveConfig.PointRadius);
             int trimmedCount = 0;
             int notRollsSkippedCount = 0;
+            int maxBuiltDepth = 0;
 
             for (int i = 0; i < rootChainCount; i++)
             {
@@ -338,10 +342,12 @@ namespace SPCRSkirt.Core
 
                 if (depthSummarySb.Length > 0) depthSummarySb.Append(',');
                 depthSummarySb.Append(builtPointDepth);
+                if (builtPointDepth > maxBuiltDepth) maxBuiltDepth = builtPointDepth;
             }
             TrimmedBoneCount = trimmedCount;
             NotRollsSkippedCount = notRollsSkippedCount;
             ChainDepthSummary = depthSummarySb.ToString();
+            MaxBuiltDepth = maxBuiltDepth;
 
             if (rootPoints.Count < 2)
             {
@@ -1638,6 +1644,7 @@ namespace SPCRSkirt.Core
             _tornDown = true;
 
             _grabChains = null;
+            MaxBuiltDepth = 0;
             for (int i = 0; i < _grabSlotApplied.Length; i++)
             {
                 _grabSlotApplied[i] = false;

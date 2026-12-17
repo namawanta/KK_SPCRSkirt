@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using KKAPI.Studio;
 using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
@@ -133,8 +134,7 @@ namespace SPCRSkirt.UI
 
                                 c |= DrawFloatSlider(Loc.T("grab.weight", "Weight"), ref slot.Weight, 0f, 1f, 1f,
                                     "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f);
-                                c |= DrawIntSlider(Loc.T("grab.chainIndex", "Chain Index"), ref slot.ChainIndex, -1, 63, -1,
-                                    "grabChain" + i, SpcrSkirtTimeline.ParamGrabChain, i, labelWidth: 124f);
+                                c |= DrawGrabChainStepper(target, slot, i);
                                 c |= DrawFloatSlider(Loc.T("grab.depthRatio", "Depth Ratio"), ref slot.DepthRatio, 0f, 1f, 0.85f,
                                     "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f);
                                 c |= DrawFloatSlider(Loc.T("grab.pinchSharpness", "Pinch Sharpness"), ref slot.PinchSharpness, 0f, 1f, 0.70f,
@@ -211,6 +211,183 @@ namespace SPCRSkirt.UI
                 _showGrabWindow = false;
             }
             GUILayout.EndHorizontal();
+        }
+
+        // Chain Index 行: [Auto] [<] [数値入力] [>] (/ N) [C][P][R][O] ステッパー。
+        // 遷移ルールは純 C# の SkirtUiStepperLogic へ委譲し、実チェーン数・ループ・掴み中番号をランタイムから取得する。
+        private bool DrawGrabChainStepper(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
+        {
+            if (slot == null) return false;
+
+            string rowLabel = Loc.T("grab.chainIndex", "Chain Index");
+            string ctrlKey = $"{_activeWindowTag}_{_currentTab}_{_selectedGroupId}_int_grabChain{slotIndex}";
+
+            int chainCount = 0;
+            bool isLoop = false;
+            int activeChainIndex = -1;
+            if (target != null)
+            {
+                target.TryGetGrabSlotChainUiInfo(slotIndex, out chainCount, out isLoop, out activeChainIndex);
+            }
+
+            bool isFocused = GUI.GetNameOfFocusedControl() == ctrlKey;
+            bool isAuto = slot.ChainIndex < 0;
+
+            string unfocusedDisplay = isAuto
+                ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
+                : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+
+            if (!isFocused || !_numericBuffers.TryGetValue(ctrlKey, out string buf))
+            {
+                buf = unfocusedDisplay;
+                _numericBuffers[ctrlKey] = buf;
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(rowLabel, _theme.LabelStyle, GUILayout.Width(124f));
+
+            bool autoClicked = GUILayout.Button(Loc.T("common.auto", "Auto"),
+                isAuto ? _theme.SegActiveStyle : _theme.SegInactiveStyle,
+                GUILayout.Width(40f), GUILayout.Height(19f));
+
+            bool decClicked = GUILayout.Button("<", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
+
+            Color prevContentColor = GUI.contentColor;
+            if (isAuto && !isFocused) GUI.contentColor = new Color(1f, 1f, 1f, 0.58f);
+            GUI.SetNextControlName(ctrlKey);
+            string nextBuf = GUILayout.TextField(buf, _theme.ValueFieldStyle, GUILayout.Width(38f));
+            GUI.contentColor = prevContentColor;
+
+            bool incClicked = GUILayout.Button(">", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
+
+            if (chainCount > 0)
+            {
+                GUILayout.Label("/ " + chainCount.ToString(CultureInfo.InvariantCulture), _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
+            }
+
+            GUILayout.FlexibleSpace();
+            bool copyClicked = GUILayout.Button("C", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
+            bool pasteClicked = GUILayout.Button("P", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
+            bool resetClicked = GUILayout.Button("R", _theme.MiniButtonStyle, GUILayout.Width(20f), GUILayout.Height(19f));
+            DrawTimelineButton(SpcrSkirtTimeline.ParamGrabChain, slotIndex, rowLabel, typeof(int));
+            GUILayout.EndHorizontal();
+
+            bool changed = false;
+
+            if (autoClicked)
+            {
+                if (isFocused) GUI.FocusControl(null);
+                if (!isAuto)
+                {
+                    slot.ChainIndex = SkirtUiStepperLogic.AutoChainIndex;
+                    changed = true;
+                }
+                _numericBuffers[ctrlKey] = activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-";
+            }
+
+            if (decClicked)
+            {
+                if (isFocused) GUI.FocusControl(null);
+                int next = SkirtUiStepperLogic.StepChainIndex(slot.ChainIndex, activeChainIndex, chainCount, isLoop, SkirtUiStepperLogic.StepperStep.Decrement);
+                if (next != slot.ChainIndex)
+                {
+                    slot.ChainIndex = next;
+                    _numericBuffers[ctrlKey] = next.ToString(CultureInfo.InvariantCulture);
+                    changed = true;
+                }
+            }
+
+            if (incClicked)
+            {
+                if (isFocused) GUI.FocusControl(null);
+                int next = SkirtUiStepperLogic.StepChainIndex(slot.ChainIndex, activeChainIndex, chainCount, isLoop, SkirtUiStepperLogic.StepperStep.Increment);
+                if (next != slot.ChainIndex)
+                {
+                    slot.ChainIndex = next;
+                    _numericBuffers[ctrlKey] = next.ToString(CultureInfo.InvariantCulture);
+                    changed = true;
+                }
+            }
+
+            if (nextBuf != buf)
+            {
+                _numericBuffers[ctrlKey] = nextBuf;
+                if (TryParseIntFlexible(nextBuf, out int parsed))
+                {
+                    int clamped = Mathf.Clamp(parsed, SkirtUiStepperLogic.AutoChainIndex, SkirtUiStepperLogic.MaxChainIndex);
+                    if (clamped != slot.ChainIndex)
+                    {
+                        slot.ChainIndex = clamped;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (copyClicked)
+            {
+                GUIUtility.systemCopyBuffer = slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+                _statusMessage = Loc.F("status.copiedValue", "Copied {0}: {1}", rowLabel, GUIUtility.systemCopyBuffer);
+            }
+
+            if (pasteClicked)
+            {
+                string clip = GUIUtility.systemCopyBuffer ?? string.Empty;
+                if (TryParseIntFlexible(clip, out int parsedInt))
+                {
+                    if (isFocused) GUI.FocusControl(null);
+                    int clamped = Mathf.Clamp(parsedInt, SkirtUiStepperLogic.AutoChainIndex, SkirtUiStepperLogic.MaxChainIndex);
+                    if (clamped != slot.ChainIndex)
+                    {
+                        slot.ChainIndex = clamped;
+                        changed = true;
+                    }
+                    _numericBuffers[ctrlKey] = slot.ChainIndex < 0
+                        ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
+                        : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", rowLabel, slot.ChainIndex.ToString(CultureInfo.InvariantCulture));
+                }
+                else if (TryParseFloatFlexible(clip, out float parsedFloat))
+                {
+                    if (isFocused) GUI.FocusControl(null);
+                    int clamped = Mathf.Clamp(Mathf.RoundToInt(parsedFloat), SkirtUiStepperLogic.AutoChainIndex, SkirtUiStepperLogic.MaxChainIndex);
+                    if (clamped != slot.ChainIndex)
+                    {
+                        slot.ChainIndex = clamped;
+                        changed = true;
+                    }
+                    _numericBuffers[ctrlKey] = slot.ChainIndex < 0
+                        ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
+                        : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", rowLabel, slot.ChainIndex.ToString(CultureInfo.InvariantCulture));
+                }
+                else
+                {
+                    _statusMessage = Loc.F("status.invalidIntClipboard", "Clipboard is not a valid integer for {0}.", rowLabel);
+                }
+            }
+
+            if (resetClicked)
+            {
+                if (isFocused) GUI.FocusControl(null);
+                if (slot.ChainIndex != SkirtUiStepperLogic.AutoChainIndex)
+                {
+                    slot.ChainIndex = SkirtUiStepperLogic.AutoChainIndex;
+                    changed = true;
+                }
+                _numericBuffers[ctrlKey] = activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-";
+            }
+
+            Event ev = Event.current;
+            if (isFocused && ev.type == EventType.KeyDown && (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter))
+            {
+                GUI.FocusControl(null);
+                _numericBuffers[ctrlKey] = slot.ChainIndex < 0
+                    ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
+                    : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+                ev.Use();
+            }
+
+            return changed;
         }
 
         private void DrawGrabTargetGroupDropdown(

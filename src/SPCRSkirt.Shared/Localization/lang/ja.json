@@ -124,7 +124,6 @@
   "adv.solver.windToAnim": "風でアニメ合成を変調",
 
   "adv.curves.title": "カーブ (根元→先端) {0}",
-  "adv.curves.massScale": "質量倍率",
   "adv.curves.gravityScale": "重力倍率",
   "adv.curves.windForceScale": "風力倍率",
   "adv.curves.friction": "摩擦カーブ",
@@ -254,6 +253,8 @@
   "col.preset.fullBody": "全身",
   "col.preset.clear": "全解除",
   "col.outerPush": "手・前腕の外側押し出し (L2): {0}",
+  "col.outerPushInactiveL2": "※ Surface Deform (L2) が OFF のため現在無効",
+  "col.outerPushInactiveParts": "※ 手・前腕コライダーが OFF（またはミュート）のため現在無効",
   "col.tposeWire": "Tポーズ ワイヤー",
   "col.onCount": "{0} / 23 ON",
   "col.tposeLegend": "濃=ON · 薄=OFF",

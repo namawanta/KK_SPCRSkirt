@@ -166,6 +166,99 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
+        /// 指定スロットを含む稼働インスタンスの最大実測ビルド深度を返す（ゼロ GC）。
+        /// SPCR OFF 等で稼働インスタンスが無い、またはビルド深度が 0 の場合は false / 0。
+        /// </summary>
+        public bool TryGetSlotBuiltMaxDepth(string slotKey, out int builtDepth)
+        {
+            builtDepth = 0;
+            if (string.IsNullOrEmpty(slotKey)) return false;
+
+            int max = 0;
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                if (!inst.ContainsSlotKey(slotKey)) continue;
+                if (inst.MaxBuiltDepth > max) max = inst.MaxBuiltDepth;
+            }
+
+            if (max <= 0) return false;
+            builtDepth = max;
+            return true;
+        }
+
+        /// <summary>
+        /// Grab スロットの UI 表示用ランタイム情報（実チェーン数・ループ topology・掴み中の実チェーン番号）を
+        /// ゼロ GC で取得する。稼働インスタンスが無い場合は chainCount=0 / isLoop=false / activeChainIndex=-1。
+        /// </summary>
+        public bool TryGetGrabSlotChainUiInfo(int slotIndex, out int chainCount, out bool isLoop, out int activeChainIndex)
+        {
+            chainCount = 0;
+            isLoop = false;
+            activeChainIndex = -1;
+
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
+
+            // 対象グループ: 明示 TargetGroupId ＞ ランタイム解決 _grabResolvedGroupId ＞ 最初の AllowGrab グループ（空）。
+            string groupId = null;
+            var slot = GetGrabSlot(slotIndex);
+            if (slot != null)
+            {
+                if (!string.IsNullOrEmpty(slot.TargetGroupId))
+                {
+                    groupId = slot.TargetGroupId;
+                }
+                else if (!string.IsNullOrEmpty(_grabResolvedGroupId[slotIndex]))
+                {
+                    groupId = _grabResolvedGroupId[slotIndex];
+                }
+            }
+
+            // 現在アクティブ／ロック中のインスタンスがあれば最優先で代表にし、
+            // chainCount / isLoop / activeChainIndex の 3 値を必ず同一インスタンスから揃える。
+            SkirtSpcrInstance representative = null;
+            if (_grabActive[slotIndex])
+            {
+                int ii = _grabInstanceIndex[slotIndex];
+                int pi = _grabPointIndex[slotIndex];
+                if (ii >= 0 && ii < _instances.Count)
+                {
+                    var lockedInst = _instances[ii];
+                    if (lockedInst != null && IsInstanceGrabAllowed(lockedInst, groupId))
+                    {
+                        representative = lockedInst;
+                        if (pi >= 0)
+                        {
+                            lockedInst.TryGetGrabChainAndDepthForPoint(pi, out activeChainIndex, out _);
+                        }
+                    }
+                }
+            }
+
+            // 未掴み時は対象グループの代表稼働インスタンス（AllowGrab インスタンスのうち最初の 1 つ）。
+            if (representative == null)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    var inst = _instances[i];
+                    if (inst == null) continue;
+                    if (!IsInstanceGrabAllowed(inst, groupId)) continue;
+                    representative = inst;
+                    break;
+                }
+            }
+
+            if (representative != null)
+            {
+                chainCount = representative.GrabChainCount;
+                isLoop = representative.AutoIsLoop;
+            }
+
+            return chainCount > 0;
+        }
+
+        /// <summary>
         /// 体型変化（ABMX 等）後の手動再フィット。Colliders タブの
         /// 「Refit Body &amp; Head Colliders」ボタンから呼ばれる。
         /// </summary>

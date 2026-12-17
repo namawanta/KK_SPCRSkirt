@@ -124,7 +124,6 @@
   "adv.solver.windToAnim": "Wind -> Anim Blend",
 
   "adv.curves.title": "Curves (Start -> End) {0}",
-  "adv.curves.massScale": "Mass Scale",
   "adv.curves.gravityScale": "Gravity Scale",
   "adv.curves.windForceScale": "Wind Force Scale",
   "adv.curves.friction": "Friction Curve",
@@ -254,6 +253,8 @@
   "col.preset.fullBody": "Full Body",
   "col.preset.clear": "Clear",
   "col.outerPush": "Hand / Forearm Outer Push (L2): {0}",
+  "col.outerPushInactiveL2": "Inactive: Surface Deform (L2) is OFF",
+  "col.outerPushInactiveParts": "Inactive: Forearm/Hand colliders are OFF",
   "col.tposeWire": "T-Pose Wire",
   "col.onCount": "{0} / 23 ON",
   "col.tposeLegend": "Solid=ON · Dim=OFF",

@@ -247,6 +247,13 @@ namespace SPCRSkirt.Config
     [Serializable]
     public class SlotGroupAssignment
     {
+        /// <summary>Auto（自動深度）を表す MaxDepth 値。</summary>
+        public const int AutoDepth = 0;
+        /// <summary>手動指定の最小深度。0=Auto、1 は異常値として 2 へ正規化される。</summary>
+        public const int MinManualDepth = 2;
+        /// <summary>手動指定の最大深度（旧上限 6 から 16 へ拡張）。</summary>
+        public const int MaxExplicitDepth = 16;
+
         public string SlotKey = string.Empty;
         /// <summary>所属先グループ ID。空文字 "" = 明示的 OFF（未所属）。</summary>
         public string GroupId = string.Empty;
@@ -266,8 +273,9 @@ namespace SPCRSkirt.Config
         {
             if (SlotKey == null) SlotKey = string.Empty;
             if (GroupId == null) GroupId = string.Empty;
-            if (MaxDepth < 0) MaxDepth = 0;
-            else if (MaxDepth > 6) MaxDepth = 6;
+            if (MaxDepth < 0) MaxDepth = AutoDepth;
+            else if (MaxDepth == 1) MaxDepth = MinManualDepth;
+            else if (MaxDepth > MaxExplicitDepth) MaxDepth = MaxExplicitDepth;
         }
     }
 

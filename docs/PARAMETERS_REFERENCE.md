@@ -97,7 +97,6 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.6 (GUID: `spcr.skirt` / Tog
 
 | Parameter | Range | Default | Description & Expected Behavior |
 |---|---|---|---|
-| **Mass Scale** | `0.01 .. 10.0` | `1.0 → 1.0` | Mass multiplier. **Higher** reduces wind acceleration (`WindForce / Mass`) for heavier motion. |
 | **Gravity Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | Gravity multiplier. Increasing Tip pulls only the hem downward more heavily. |
 | **Wind Force Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | Wind multiplier (also scaled internally by depth). Higher Tip flutters the hem edge more strongly. |
 | **Friction Curve** | `0.0 .. 1.0` | `0.7 → 0.7` | Per-depth multiplier on global `Collider Friction`. |

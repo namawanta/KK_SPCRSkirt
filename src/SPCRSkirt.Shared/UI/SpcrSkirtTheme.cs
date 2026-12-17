@@ -64,6 +64,7 @@ namespace SPCRSkirt.UI
         public GUIStyle MutedLabelStyle { get; private set; }
         public GUIStyle SmallMutedStyle { get; private set; }
         public GUIStyle SmallMutedClippedStyle { get; private set; }
+        public GUIStyle SmallDangerStyle { get; private set; }
         public GUIStyle StatLabelStyle { get; private set; }
         public GUIStyle StatValueStyle { get; private set; }
         public GUIStyle SlotTitleStyle { get; private set; }
@@ -330,6 +331,9 @@ namespace SPCRSkirt.UI
                 wordWrap = false,
                 clipping = TextClipping.Clip
             };
+
+            SmallDangerStyle = new GUIStyle(SmallMutedStyle);
+            SmallDangerStyle.normal.textColor = IsLight ? Hex(0xC62828, 1f) : Hex(0xFF7B72, 1f);
 
             StatLabelStyle = new GUIStyle(LabelStyle) { fontSize = 10, padding = new RectOffset(0, 0, 0, 0), margin = new RectOffset(0, 0, 0, 0) };
             StatLabelStyle.normal.textColor = TextMuted;

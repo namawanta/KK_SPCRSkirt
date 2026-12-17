@@ -293,6 +293,22 @@ namespace SPCRSkirt.UI
                 changed = true;
             }
 
+            // ボタン ON かつ実際に無効な場合だけ 1 行ヒントを表示（ボタン自体は事前設定のため常に押下可能）。
+            var outerPushReason = SkirtUiStepperLogic.EvaluateOuterPushInactiveReason(
+                group.UseHandArmOuterPusher,
+                cfg.EnableSurfaceDeform,
+                group.EnableSurfaceDeform,
+                group.ColliderMask,
+                col.DisabledParts);
+            if (outerPushReason == SkirtUiStepperLogic.OuterPushInactiveReason.SurfaceDeformOff)
+            {
+                GUILayout.Label(Loc.T("col.outerPushInactiveL2", "Inactive: Surface Deform (L2) is OFF"), _theme.SmallDangerStyle);
+            }
+            else if (outerPushReason == SkirtUiStepperLogic.OuterPushInactiveReason.OuterPusherCollidersOff)
+            {
+                GUILayout.Label(Loc.T("col.outerPushInactiveParts", "Inactive: Forearm/Hand colliders are OFF"), _theme.SmallDangerStyle);
+            }
+
             GUILayout.EndVertical();
 
             GUILayout.Space(8f);
