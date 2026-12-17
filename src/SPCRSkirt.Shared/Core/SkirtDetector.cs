@@ -34,13 +34,23 @@ namespace SPCRSkirt.Core
     {
         public static List<DetectedSkirtGroup> Detect(ChaControl chaControl, SPCRSkirtConfig config)
         {
+            return Detect(chaControl, config, null);
+        }
+
+        public static List<DetectedSkirtGroup> Detect(
+            ChaControl chaControl,
+            SPCRSkirtConfig config,
+            SkirtSlotCatalog prebuiltCatalog)
+        {
             var result = new List<DetectedSkirtGroup>();
             if (chaControl == null || config == null) return result;
 
             Transform rootBone = ResolveWaistRootBone(chaControl);
 
-            // 1 パス統合スキャン（系統 A / 系統 B を別コレクションで保持）
-            var catalog = BuildCatalog(chaControl, config, null);
+            // 1 パス統合スキャン（系統 A / 系統 B を別コレクションで保持）。
+            // ON RebuildNow が BuildCatalog を 1 回だけ呼んで得た catalog を共有する場合は再構築しない（2 回→1 回）。
+            // prebuiltCatalog は Detect 内の全分岐で読み取り専用（非破壊）であることをレビュー論点 4 で確認済み。
+            var catalog = prebuiltCatalog ?? BuildCatalog(chaControl, config, null);
             var candidateDbs = catalog.CandidateDbs;
             // 3. Standard skirt detection (cf_d_sk_ / cf_j_sk_) grouped by slot, merging only if bone chains overlap
             var standardSet = new HashSet<DynamicBone>();

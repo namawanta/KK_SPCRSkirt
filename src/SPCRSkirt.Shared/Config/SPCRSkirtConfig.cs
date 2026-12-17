@@ -90,14 +90,29 @@ namespace SPCRSkirt.Config
         [XmlArrayItem("Anchor")]
         public List<GrabInstanceAnchor> Anchors;
 
+        public static SkirtGrabTargetType GetDefaultTargetType(int slotIndex)
+        {
+            return slotIndex == 0 ? SkirtGrabTargetType.SelfLeftHand
+                : slotIndex == 1 ? SkirtGrabTargetType.SelfRightHand
+                : SkirtGrabTargetType.None;
+        }
+
         public static SkirtGrabSlotConfig CreateDefault(int slotIndex)
         {
             return new SkirtGrabSlotConfig
             {
-                TargetType = slotIndex == 0 ? SkirtGrabTargetType.SelfLeftHand
-                    : slotIndex == 1 ? SkirtGrabTargetType.SelfRightHand
-                    : SkirtGrabTargetType.None
+                TargetType = GetDefaultTargetType(slotIndex)
             };
+        }
+
+        public bool HasConfiguredState(int slotIndex)
+        {
+            var defaultTarget = GetDefaultTargetType(slotIndex);
+            return Enabled
+                || (TargetType != SkirtGrabTargetType.None && TargetType != defaultTarget)
+                || ChainIndex >= 0
+                || !string.IsNullOrEmpty(TargetGroupId)
+                || (Anchors != null && Anchors.Count > 0);
         }
 
         public SkirtGrabSlotConfig Clone()
@@ -605,6 +620,22 @@ namespace SPCRSkirt.Config
             GrabReleaseHardnessScale = Mathf.Clamp01(GrabReleaseHardnessScale);
             GrabExcludePushRadius = Mathf.Clamp(GrabExcludePushRadius, 0f, 0.30f);
             GrabMaxVertexOffset = Mathf.Clamp(GrabMaxVertexOffset, 0.005f, 0.20f);
+        }
+
+        public static bool HasAnyGrabSlotActivity(
+            List<SkirtGrabSlotConfig> slots,
+            bool[] grabActive = null,
+            bool[] grabRearmRequired = null)
+        {
+            for (int i = 0; i < MaxGrabSlots; i++)
+            {
+                if (grabActive != null && i < grabActive.Length && grabActive[i]) return true;
+                if (grabRearmRequired != null && i < grabRearmRequired.Length && grabRearmRequired[i]) return true;
+
+                var slot = (slots != null && i < slots.Count) ? slots[i] : null;
+                if (slot != null && slot.HasConfiguredState(i)) return true;
+            }
+            return false;
         }
 
         /// <summary>外部 Grab ターゲット種別（他キャラ左右手・Studio アイテム/FK）か。</summary>

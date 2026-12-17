@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Text;
 using BepInEx;
 using ExtensibleSaveFormat;
@@ -42,8 +43,11 @@ namespace SPCRSkirt.Core
             }
         }
 
+        internal bool IsConfigEnabled => _config != null && _config.Enabled;
+
         public IList<SkirtSpcrInstance> ActiveInstances => _instances;
         public IList<SkirtSlotInfo> DetectedSkirtSlots => _detectedSkirtSlots;
+        public bool IsDetectedSlotsDirty => _slotRefreshState.SlotsDirty;
         public bool IsStudioSkirtFkActive { get; private set; }
         public bool HasModifiedData => _hasModifiedData;
 
@@ -81,6 +85,9 @@ namespace SPCRSkirt.Core
 
         private bool _rebuildPending;
         private int _rebuildDelayFrames;
+        private bool _rebuildDeferredUntilVisible;
+        // P1-1/P1-2/P2-2: UI オンデマンド同期・Grab 素体解決・Studio FK の遅延状態を値型で一元管理する。
+        private SpcrSlotRefreshState _slotRefreshState = SpcrSlotRefreshState.CreateInitial();
         private bool _hasModifiedData;
         private int _sceneConfigAppliedFrame = -100;
         private int _sceneConfigSettleFrames;
@@ -180,6 +187,8 @@ namespace SPCRSkirt.Core
         private Transform _grabRightThumb;
         private Transform _grabRightIndex;
         private Transform _grabRightHand;
+        // P1-1: 素体ボーンルート参照キャッシュ。objBodyBone 未生成・素体差し替えを O(1)・ゼロ GC で検知する。
+        private GameObject _cachedGrabBodyBoneRoot;
 
         public void ApplySceneConfig(SPCRSkirtConfig sceneConfig)
         {
@@ -195,7 +204,7 @@ namespace SPCRSkirt.Core
             RebuildNow();
         }
 
-        public void ApplyConfigAndRebuild(SPCRSkirtConfig newConfig, bool markDirty = true)
+        public void ApplyConfigAndRebuild(SPCRSkirtConfig newConfig, bool markDirty = true, bool rescanSlotsWhenDisabled = true)
         {
             if (newConfig == null) return;
             if (markDirty)
@@ -208,6 +217,16 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 SaveConfigToClothesExtData();
             }
+
+            // §4.1 小粒改善: OFF キャラの SlotAssignments / MaxDepth 変更は BuildCatalog の結果を変えない。
+            // この場合は RebuildNow()（OFF 経路の Clear + MarkSlotsDirty + 将来の再スキャン）を呼ばず、
+            // 既存 _detectedSkirtSlots と SlotsDirty 状態をそのまま保持し、インスタンス解放のみ行う。
+            if (!Config.Enabled && !rescanSlotsWhenDisabled)
+            {
+                if (_instances.Count > 0) ReleaseAllSafe(true);
+                return;
+            }
+
             RebuildNow();
         }
 
@@ -219,8 +238,9 @@ namespace SPCRSkirt.Core
                 _hasModifiedData = true;
                 SaveConfigToClothesExtData();
             }
-            if (!Config.Enabled)
+            if (!IsConfigEnabled)
             {
+                _rebuildDeferredUntilVisible = false;
                 ReleaseAllSafe(true);
                 return;
             }
@@ -269,10 +289,13 @@ namespace SPCRSkirt.Core
                 _suppressGrabsOnNextRebuild = true;
             }
 
-            // Accessory-heavy outfits fire this many times per frame; log at most once per frame per state.
-            if (_lastOutfitLogFrame != Time.frameCount ||
+            // 論点 1: SPCR OFF かつ Grab 未使用の大量モブでは文字列補間 GC と BepInEx ログ I/O を抑止する。
+            // アクティブなキャラ（ON / インスタンス有り / Grab スロット設定有り）のみ、従来通りフレーム単位で重複抑制して出力する。
+            bool hasGrabLogActivity = IsConfigEnabled || _instances.Count > 0 || HasAnyConfiguredGrabSlot();
+            if (hasGrabLogActivity &&
+                (_lastOutfitLogFrame != Time.frameCount ||
                 _lastOutfitLogSettling != settling ||
-                _lastOutfitLogSuppress != !settling)
+                _lastOutfitLogSuppress != !settling))
             {
                 _lastOutfitLogFrame = Time.frameCount;
                 _lastOutfitLogSettling = settling;
@@ -283,6 +306,20 @@ namespace SPCRSkirt.Core
             }
             ReleaseAllSafe(restoreDynamicBones);
             _initialBonePoseCache.Clear();
+        }
+
+        /// <summary>
+        /// Grab スロットの設定活動または実行時の active / rearm ラッチが 1 つでもあるかを、
+        /// 遅延正規化を発火させない _config 直参照と固定長ループでゼロ GC 走査する（論点 1 / 実機レビュー テーマ A）。
+        /// 既定ターゲット（Slot 0=SelfLeftHand / 1=SelfRightHand / 2,3=None）と明示 None 化は未設定扱いで、
+        /// Weight == 0 でも Enabled なら活動扱いし Timeline 駆動中の診断ログも欠落させない。判定本体は SPCRSkirtConfig 側の純 C# ヘルパー。
+        /// </summary>
+        private bool HasAnyConfiguredGrabSlot()
+        {
+            return SPCRSkirtConfig.HasAnyGrabSlotActivity(
+                _config != null ? _config.GrabSlots : null,
+                _grabActive,
+                _grabRearmRequired);
         }
 
         private bool IsSceneConfigSettling()
@@ -336,7 +373,7 @@ namespace SPCRSkirt.Core
 
         private void SuppressActiveGrabsUntilRearm()
         {
-            var slots = Config.GrabSlots;
+            var slots = _config != null ? _config.GrabSlots : null;
             for (int i = 0; i < MaxGrabSlots; i++)
             {
                 bool configured = false;
@@ -356,8 +393,12 @@ namespace SPCRSkirt.Core
 
         public void RefreshDetectedSlots()
         {
-            _detectedSkirtSlots.Clear();
-            if (ChaControl == null) return;
+            if (ChaControl == null)
+            {
+                _detectedSkirtSlots.Clear();
+                _slotRefreshState.MarkSlotsDirty();
+                return;
+            }
 
             // Pass the DynamicBones that SPCR itself has parked so they are not misread as "originally disabled".
             HashSet<DynamicBone> managedDbs = null;
@@ -371,8 +412,86 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            var catalog = SkirtDetector.BuildCatalog(ChaControl, Config, managedDbs);
-            _detectedSkirtSlots.AddRange(catalog.GetAllSlots());
+            // L-1: 破損 MOD メッシュ等で BuildCatalog が例外を送出しても finally で SlotsDirty = false に落とし、
+            // OnGUI の毎フレーム無限例外ストームを遮断する。成功時は ApplyDetectedCatalog が旧一覧を差し替える。
+            try
+            {
+                var catalog = SkirtDetector.BuildCatalog(ChaControl, Config, managedDbs);
+                ApplyDetectedCatalog(catalog);
+            }
+            finally
+            {
+                _slotRefreshState.MarkSlotsClean();
+            }
+        }
+
+        private void ApplyDetectedCatalog(SkirtSlotCatalog catalog)
+        {
+            _detectedSkirtSlots.Clear();
+            if (catalog != null) _detectedSkirtSlots.AddRange(catalog.GetAllSlots());
+            _slotRefreshState.MarkSlotsClean();
+        }
+
+        private bool IsCharaHierarchyReadyForScan()
+        {
+            return ChaControl != null
+                && ChaControl.visibleAll
+                && ChaControl.gameObject.activeInHierarchy
+                && (ChaControl.fileStatus == null || ChaControl.fileStatus.visibleBodyAlways);
+        }
+
+        /// <summary>
+        /// UI 開口中のオンデマンド同期（P1-1/P1-2/P2-2）。
+        /// SpcrSkirtPipelineRunner.LateUpdate（Order 20000：TickAllLateUpdate 直後・DebugDrawer.OnRenderObject 前）と
+        /// OnGUI の ResolveAndSyncTarget 補完から呼ばれる。OFF キャラの非表示中・デバウンス待機中は SlotsDirty を温存し、
+        /// MoreAccessories 待機・スロットリング・タイムアウトを値型状態機械（SpcrSlotRefreshState）でゼロ GC 管理する。
+        /// </summary>
+        public void SyncUiOnDemandIfNeeded(bool allowSlotScan = true)
+        {
+            if (ChaControl == null) return;
+
+            if (StudioAPI.InsideStudio && _slotRefreshState.StudioFkDirty)
+            {
+                IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
+                _slotRefreshState.StudioFkDirty = false;
+            }
+
+            EnsureGrabBonesResolvedIfNeeded();
+
+            // ON キャラの検出は RebuildNow が 1 パスで担う。ここは OFF キャラの UI 表示用遅延スキャンのみ。
+            if (!allowSlotScan || IsConfigEnabled) return;
+
+            bool isVisible = IsCharaHierarchyReadyForScan();
+
+            if (!_slotRefreshState.ShouldCheckUiSlotRefresh(
+                    IsConfigEnabled, true, isVisible, _rebuildPending, Time.frameCount))
+            {
+                return;
+            }
+
+            bool unready = HasUnreadyAccessorySlots();
+            var decision = _slotRefreshState.EvaluateUiSlotRefresh(
+                IsConfigEnabled,
+                true,
+                isVisible,
+                _rebuildPending,
+                unready,
+                Time.frameCount,
+                Time.realtimeSinceStartup,
+                AccessoryReadyTimeout,
+                AccessoryRetryDelayFrames);
+
+            if (decision == UiSlotRefreshDecision.RefreshNow)
+            {
+                RefreshDetectedSlots();
+            }
+            else if (decision == UiSlotRefreshDecision.RefreshTimedOut)
+            {
+                // タイムアウト＆最小リトライ回数到達。警告は状態リセットと MarkSlotsClean により待機エピソードにつき 1 回だけ。
+                SpcrSkirtPlugin.Log?.LogWarning(
+                    $"[Detect] UI slot refresh: accessory wait timed out after {AccessoryReadyTimeout:F1}s on '{ChaControl?.name}'; scanning anyway.");
+                RefreshDetectedSlots();
+            }
         }
 
         /// <summary>MoreAccessories builds accessory slots asynchronously; true while a populated slot is still a placeholder.</summary>
@@ -420,9 +539,67 @@ namespace SPCRSkirt.Core
             ResetGrabLocks();
         }
 
+        /// <summary>
+        /// 着替え抑制フラグが立っていた Rebuild の最後に、設定済み Grab スロットへ再アーム要求をラッチする。
+        /// settling 中（シーン復元直後の連続着替え）は抑制扱いを維持するため何もしない。
+        /// ON 通常経路と OFF 早期ショートサーキットの両方から同じ順序で呼ばれる（Grab 暴発防止の一元化）。
+        /// </summary>
+        private void ApplyOutfitGrabRearmIfNeeded(bool suppressGrabsOnRebuild)
+        {
+            if (!suppressGrabsOnRebuild || IsSceneConfigSettling()) return;
+
+            var slots = _config != null ? _config.GrabSlots : null;
+            for (int i = 0; i < MaxGrabSlots; i++)
+            {
+                if (slots == null || i >= slots.Count || slots[i] == null) continue;
+                if (slots[i].Enabled && slots[i].Weight > GrabWeightEpsilon)
+                {
+                    _grabRearmRequired[i] = true;
+                }
+            }
+        }
+
         public void RebuildNow()
         {
+            // P2-2: デバウンス窓で残留した遅延フレーム値を次回 ScheduleRebuild に持ち越さないよう、対でリセットする。
             _rebuildPending = false;
+            _rebuildDelayFrames = 0;
+
+            // OFF / ChaControl 未生成の早期ショートサーキット（完全ゼロ GC）。
+            // 旧来は HasUnreadyAccessorySlots()・RefreshDetectedSlots()・ResolveGrabBones()・Studio FK 全走査を
+            // 通過した後に enabled チェックで return していたが、SPCR OFF のモブ・背景キャラでも着替え/アクセ切替の
+            // たびにフルスキャンスパイクと GC が発生していた。OFF 経路では物理構築も BuildCatalog も行わず、状態だけ整えて即 return。
+            if (!IsConfigEnabled || ChaControl == null)
+            {
+                _rebuildDeferredUntilVisible = false;
+                _accessoryReadyWaitActive = false;
+                bool offOutfitRearm = _suppressGrabsOnNextRebuild;
+                _suppressGrabsOnNextRebuild = false;
+
+                ReleaseAllSafe(true);
+                _detectedSkirtSlots.Clear();
+                _slotRefreshState.MarkSlotsDirty();
+                Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
+                ApplyOutfitGrabRearmIfNeeded(offOutfitRearm);
+                return;
+            }
+
+            if (!IsCharaHierarchyReadyForScan())
+            {
+                _accessoryReadyWaitActive = false;
+                bool deferredOutfitRearm = _suppressGrabsOnNextRebuild;
+                _suppressGrabsOnNextRebuild = false;
+
+                ReleaseAllSafe(true);
+                _detectedSkirtSlots.Clear();
+                _slotRefreshState.MarkSlotsDirty();
+                Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
+                ApplyOutfitGrabRearmIfNeeded(deferredOutfitRearm);
+                _rebuildDeferredUntilVisible = true;
+                return;
+            }
+
+            _rebuildDeferredUntilVisible = false;
 
             // MoreAccessories builds accessory slots asynchronously. Retry for up to 2 seconds before tearing anything down.
             if (HasUnreadyAccessorySlots())
@@ -448,32 +625,25 @@ namespace SPCRSkirt.Core
             _suppressGrabsOnNextRebuild = false;
 
             ReleaseAllSafe(true);
-            RefreshDetectedSlots();
+
+            // ON 経路: BuildCatalog はこの 1 回だけ。ApplyDetectedCatalog と Detect(..., catalog) で同じ catalog を共有し、
+            // 従来の RefreshDetectedSlots() 内 BuildCatalog と Detect() 内 BuildCatalog の二重実行（2 回→1 回）を解消する。
+            var catalog = SkirtDetector.BuildCatalog(ChaControl, Config, null);
+            ApplyDetectedCatalog(catalog);
+
             ResolveGrabBones();
             ResetGrabLocks();
             Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
 
-            if (outfitRearm && !IsSceneConfigSettling())
-            {
-                var slots = Config.GrabSlots;
-                for (int i = 0; i < MaxGrabSlots; i++)
-                {
-                    if (slots == null || i >= slots.Count || slots[i] == null) continue;
-                    if (slots[i].Enabled && slots[i].Weight > GrabWeightEpsilon)
-                    {
-                        _grabRearmRequired[i] = true;
-                    }
-                }
-            }
+            ApplyOutfitGrabRearmIfNeeded(outfitRearm);
 
             if (StudioAPI.InsideStudio)
             {
                 IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
+                _slotRefreshState.StudioFkDirty = false;
             }
 
-            if (!Config.Enabled || ChaControl == null) return;
-
-            var groups = SkirtDetector.Detect(ChaControl, Config);
+            var groups = SkirtDetector.Detect(ChaControl, Config, catalog);
             if (groups.Count == 0)
             {
                 InitializeBoneWatchers();
@@ -511,6 +681,8 @@ namespace SPCRSkirt.Core
         public void OnStudioSkirtFkChanged(bool active)
         {
             IsStudioSkirtFkActive = active;
+            // イベントが最新値を直接通知するため、オンデマンド同期側の再クエリは不要（P1-1/FK 初期状態）。
+            _slotRefreshState.StudioFkDirty = false;
 
             if (active)
             {
@@ -1259,12 +1431,15 @@ namespace SPCRSkirt.Core
             if (type == SkirtGrabTargetType.None) return false;
 
             // 自キャラ左右手は、その手ボーンが解決済みかどうかで判定する。
+            // P1-1: Awake()/LoadAsync 途中の早期評価では objBodyBone が null。Dirty または素体ルート差し替え時のみ遅延再解決する。
             if (type == SkirtGrabTargetType.SelfLeftHand)
             {
+                EnsureGrabBonesResolvedIfNeeded();
                 return (_grabLeftThumb != null && _grabLeftIndex != null) || _grabLeftHand != null;
             }
             if (type == SkirtGrabTargetType.SelfRightHand)
             {
+                EnsureGrabBonesResolvedIfNeeded();
                 return (_grabRightThumb != null && _grabRightIndex != null) || _grabRightHand != null;
             }
 
@@ -1345,6 +1520,15 @@ namespace SPCRSkirt.Core
                    left.IndexTip != null || right.IndexTip != null;
         }
 
+        private void EnsureGrabBonesResolvedIfNeeded()
+        {
+            if (ChaControl == null) return;
+            if (_slotRefreshState.GrabBonesDirty || _cachedGrabBodyBoneRoot != ChaControl.objBodyBone)
+            {
+                ResolveGrabBones();
+            }
+        }
+
         private void ResolveGrabBones()
         {
             _grabLeftThumb = null;
@@ -1353,6 +1537,14 @@ namespace SPCRSkirt.Core
             _grabRightThumb = null;
             _grabRightIndex = null;
             _grabRightHand = null;
+
+            // P1-1: 素体ボーン未生成（Awake() / LoadAsync 途中）では誤確定せず、キャッシュ null / Dirty=true を維持する。
+            if (ChaControl == null || ChaControl.objBodyBone == null)
+            {
+                _cachedGrabBodyBoneRoot = null;
+                _slotRefreshState.GrabBonesDirty = true;
+                return;
+            }
 
             HandBoneSet left;
             HandBoneSet right;
@@ -1365,6 +1557,11 @@ namespace SPCRSkirt.Core
                 _grabRightIndex = right.IndexTip;
                 _grabRightHand = right.Hand;
             }
+
+            // 素体ルートが生存していれば手ボーン走査は完了済み。TryResolve の成否によらず Dirty を落とし、
+            // 以降は参照キャッシュ比較（O(1)・ゼロ GC）で素体差し替えを検知する（部分リロードで OnReload が非発火でも安全）。
+            _cachedGrabBodyBoneRoot = ChaControl.objBodyBone;
+            _slotRefreshState.GrabBonesDirty = false;
         }
 
         private static bool ComputeHandTarget(Transform thumb, Transform index, Transform hand, out Vector3 target, out Transform basis)
@@ -2037,7 +2234,20 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (Config.Enabled && !IsStudioSkirtFkActive && _instances.Count > 0)
+            if (_rebuildDeferredUntilVisible)
+            {
+                if (!IsConfigEnabled)
+                {
+                    _rebuildDeferredUntilVisible = false;
+                }
+                else if (!_rebuildPending && IsCharaHierarchyReadyForScan())
+                {
+                    _rebuildDeferredUntilVisible = false;
+                    RebuildNow();
+                }
+            }
+
+            if (IsConfigEnabled && !IsStudioSkirtFkActive && _instances.Count > 0)
             {
                 if (Config.AutoTrackParentBoneEdits)
                 {
@@ -2226,15 +2436,40 @@ namespace SPCRSkirt.Core
         public void DumpDiagnosticsToLog()
         {
             if (ChaControl == null) return;
+
+            // P1-2: 非表示中は RefreshDetectedSlots が 0 件で確定ラッチしないよう SlotsDirty を温存する。
+            // 表示可能（visibleAll / 体表示 / GameObject アクティブ）かつ dirty なら、ダンプ冒頭で 1 回だけ同期スキャンする。
+            bool dirtyBefore = _slotRefreshState.SlotsDirty;
+            bool readyForScan = IsCharaHierarchyReadyForScan();
+            if (dirtyBefore && readyForScan)
+            {
+                RefreshDetectedSlots();
+            }
+
             var sb = new StringBuilder();
             string charaName = ChaFileControl != null ? ChaFileControl.parameter.fullname : ChaControl.name;
             sb.AppendLine($"=== SPCRSkirt Diagnostics for [{charaName}] ===");
 
+            bool visibleBody = ChaControl.fileStatus == null || ChaControl.fileStatus.visibleBodyAlways;
+            sb.AppendLine(
+                $"State: enabled={IsConfigEnabled} visibleAll={ChaControl.visibleAll} visibleBody={visibleBody}" +
+                $" activeInHierarchy={ChaControl.gameObject.activeInHierarchy}" +
+                $" slotsDirty={dirtyBefore}->{_slotRefreshState.SlotsDirty}" +
+                $" rebuildPending={_rebuildPending}(delay={_rebuildDelayFrames})" +
+                $" deferredUntilVisible={_rebuildDeferredUntilVisible} fkActive={IsStudioSkirtFkActive}");
+
             for (int slot = 0; slot <= 1; slot++)
             {
                 var go = ChaControl.objClothes != null && ChaControl.objClothes.Length > slot ? ChaControl.objClothes[slot] : null;
-                sb.AppendLine($"objClothes[{slot}]: {(go != null ? go.name : "<null>")}");
-                if (go == null) continue;
+                if (go != null)
+                {
+                    sb.AppendLine($"objClothes[{slot}]: {go.name} (active={go.activeInHierarchy})");
+                }
+                else
+                {
+                    sb.AppendLine($"objClothes[{slot}]: <null>");
+                    continue;
+                }
 
                 var dbs = go.GetComponentsInChildren<DynamicBone>(true);
                 sb.AppendLine($"  DynamicBones count: {dbs.Length}");
@@ -2296,7 +2531,12 @@ namespace SPCRSkirt.Core
             {
                 bool active = inst.Controller != null && inst.Controller.isActiveAndEnabled;
                 bool jobInit = inst.Controller != null && inst.Controller.IsJobInitialized;
-                sb.AppendLine($"  - Group='{inst.GroupId}' slot='{inst.SlotKey ?? "Shared"}' kind={inst.Kind} attach={inst.AttachRegion}" +
+                string multiSlotKeys = string.Empty;
+                if (inst.SlotKeys != null && inst.SlotKeys.Count > 1)
+                {
+                    multiSlotKeys = " slots=[" + string.Join(",", inst.SlotKeys.ToArray()) + "]";
+                }
+                sb.AppendLine($"  - Group='{inst.GroupId}' slot='{inst.SlotKey ?? "Shared"}'{multiSlotKeys} kind={inst.Kind} attach={inst.AttachRegion}" +
                               $" detachedBones={inst.HasDetachedBones} customPhys={inst.UsesCustomSlotPhysics} std={inst.IsStandardSkirt}" +
                               $" autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} notRollsSkipped={inst.NotRollsSkippedCount} depths={inst.ChainDepthSummary} constraints={inst.ConstraintCount}" +
                               $" colliders={inst.ColliderCount} active={active} jobInit={jobInit}");
@@ -2407,6 +2647,12 @@ namespace SPCRSkirt.Core
         protected override void OnReload(GameMode currentGameMode, bool maintainState)
         {
             OnOutfitWillChange(false);
+
+            // P1-1: 完全リロードで素体ボーンが再生成され Studio FK 状態も変わり得る。参照キャッシュを捨て再解決を強制する。
+            _cachedGrabBodyBoneRoot = null;
+            _slotRefreshState.GrabBonesDirty = true;
+            _slotRefreshState.StudioFkDirty = true;
+
             if (_colliderPool != null)
             {
                 _colliderPool.Dispose();
@@ -2444,6 +2690,8 @@ namespace SPCRSkirt.Core
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
             _initialBonePoseCache.Clear();
+            _cachedGrabBodyBoneRoot = null;
+            _rebuildDeferredUntilVisible = false;
             base.OnDestroy();
         }
 

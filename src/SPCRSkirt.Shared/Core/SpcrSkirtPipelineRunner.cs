@@ -22,6 +22,10 @@ namespace SPCRSkirt.Core
         private static SpcrSkirtPipelineRunner _instance;
         private static bool _loggedFirstActiveFrame;
 
+        // P1-2 × P2-3: UI 開口中のみ SpcrSkirtPlugin.Update が設定するオンデマンド同期ターゲット。
+        // LateUpdate(Order 20000) の TickAllLateUpdate 直後に 1 回だけ同期し、UI 閉鎖時・ランナー破棄時は null。
+        internal static SpcrSkirtCharaController ActiveUiSyncTarget;
+
         public static SpcrSkirtPipelineRunner Instance
         {
             get { return _instance; }
@@ -56,6 +60,7 @@ namespace SPCRSkirt.Core
 
         public static void DestroyInstance()
         {
+            ActiveUiSyncTarget = null;
             if (_instance == null) return;
 
             var go = _instance.gameObject;
@@ -80,6 +85,16 @@ namespace SPCRSkirt.Core
 
             int activeCharaTicks = SpcrSkirtCharaController.TickAllLateUpdate();
             LastCharaControllerTickCount = activeCharaTicks;
+
+            // P1-2 × P2-3: ChaControl.UpdateVisible() と OFF RebuildNow のデバウンス完了（TickAllLateUpdate）の確実な後、
+            // DebugDrawer.OnRenderObject() と SpcrSkirtGui.OnGUI() の前に UI オンデマンド同期を 1 回だけ実行する。
+            // UI 閉鎖時は ActiveUiSyncTarget == null のため null 判定 1 回（約 1 ns / 0 B GC）で no-op。
+            var uiTarget = ActiveUiSyncTarget;
+            if (uiTarget != null && uiTarget.isActiveAndEnabled)
+            {
+                uiTarget.SyncUiOnDemandIfNeeded(allowSlotScan: true);
+            }
+
             SPCRJointDynamicsJobManager.TickLateUpdateIfAlive();
             SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
 
@@ -93,7 +108,12 @@ namespace SPCRSkirt.Core
 
         private void OnDestroy()
         {
-            if (_instance == this) _instance = null;
+            // 正規インスタンスの破棄時のみターゲットをクリアする（重複 Awake で自己 Destroy された側では消さない）。
+            if (_instance == this)
+            {
+                _instance = null;
+                ActiveUiSyncTarget = null;
+            }
         }
 
         public static void AppendDiagnostics(StringBuilder sb, ChaControl targetChara)

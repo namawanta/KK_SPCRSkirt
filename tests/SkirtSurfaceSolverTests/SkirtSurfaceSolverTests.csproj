@@ -23,6 +23,7 @@
     <Compile Include="ProgramGrabPhase2.cs" />
     <Compile Include="ProgramIdleOverhead.cs" />
     <Compile Include="ProgramLocalization.cs" />
+    <Compile Include="ProgramBuildSpikeFix.cs" />
     <Compile Include="OfflineTestStubs.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
@@ -33,6 +34,7 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\GctValueGate.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtSlotTopology.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtChainSorter.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SpcrSlotRefreshState.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineKey.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Localization\SpcrLocalizationCore.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />

@@ -472,7 +472,7 @@ namespace SPCRSkirt.UI
 
             _numericBuffers.Clear();
             InvalidateScratchPhysics();
-            target.ApplyConfigAndRebuild(cfg);
+            target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
             _statusMessage = string.IsNullOrEmpty(nextId)
                 ? Loc.F("status.slotUnassigned", "Unassigned '{0}' (OFF).", slot.DisplayName)
                 : Loc.F("status.slotAssigned", "Assigned '{0}' to group [{1}].", slot.DisplayName, nextId);
@@ -502,7 +502,7 @@ namespace SPCRSkirt.UI
                     assignment.GroupId = currentGroupId ?? string.Empty;
                 }
                 assignment.MaxDepth = buttonDepth;
-                target.ApplyConfigAndRebuild(cfg);
+                target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
             }
         }
 

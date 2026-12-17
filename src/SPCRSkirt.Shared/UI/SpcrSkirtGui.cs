@@ -114,7 +114,6 @@ namespace SPCRSkirt.UI
         private string _newGroupName = string.Empty;
 
         private SpcrSkirtCharaController _lastTarget;
-        private SpcrSkirtCharaController _lastSlotRefreshTarget;
         private OCIChar _timelineOci;
         private SpcrSkirtCharaController _timelineOciOwner;
         private readonly Dictionary<string, string> _numericBuffers = new Dictionary<string, string>();
@@ -1007,11 +1006,11 @@ namespace SPCRSkirt.UI
             if (target != null)
             {
                 var cfg = target.Config;
-                if (!cfg.Enabled && target.DetectedSkirtSlots.Count == 0 && target.ChaControl != null && target != _lastSlotRefreshTarget)
-                {
-                    _lastSlotRefreshTarget = target;
-                    target.RefreshDetectedSlots();
-                }
+                // 旧来の初回ターゲット限定ガード（_lastSlotRefreshTarget）を廃し、オンデマンド同期へ一元化する。
+                // 通常フレームは LateUpdate(Order 20000) の TickAllLateUpdate 直後で同期済みのためここは即 no-op。
+                // OnGUI からはスロット再スキャンを許可せず（allowSlotScan: false）、スキャンを LateUpdate 20000 に一本化する。
+                // これにより他 IMGUI プラグインが OnGUI 内で visibleAll を false->true に戻した同一フレームの 1F フライング 0 件偽ラッチを防ぐ。
+                target.SyncUiOnDemandIfNeeded(allowSlotScan: false);
                 EnsureSelectedGroupAndSlotValid(target, cfg);
             }
 
@@ -1088,7 +1087,13 @@ namespace SPCRSkirt.UI
             var slots = target.DetectedSkirtSlots;
             if (slots.Count == 0)
             {
-                _selectedSlotKey = string.Empty;
+                // P2-3: MoreAccessories 待機・_rebuildPending デバウンス・非表示中の再スキャン待機（IsDetectedSlotsDirty）
+                // では _selectedSlotKey を保持し、スキャン完了後に選択が先頭へ飛んだり未割当スロットの選択が消えたりするのを防ぐ。
+                // dirty が落ちている（スキャン完了済み）のに 0 件なら実際にスロットが存在しないため従来通りクリアする。
+                if (!target.IsDetectedSlotsDirty)
+                {
+                    _selectedSlotKey = string.Empty;
+                }
                 return;
             }
 

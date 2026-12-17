@@ -103,6 +103,9 @@ internal static partial class Program
         Console.WriteLine("== (y) Layer 2 Rest group-cull short-circuit boundaries ==");
         TestLayer2RestCullShortCircuit();
 
+        Console.WriteLine("== (z) Build-spike fix: slot refresh state machine / OFF short-circuit / visibility & debounce guards ==");
+        TestBuildSpikeFix();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

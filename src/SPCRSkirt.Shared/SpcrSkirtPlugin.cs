@@ -41,7 +41,7 @@ namespace SPCRSkirt
 #else
         public const string PluginName = "SPCR Skirt";
 #endif
-        public const string Version = "0.1.5";
+        public const string Version = "0.1.6";
 
         internal static ManualLogSource Log { get; private set; }
         public static ConfigEntry<string> UiLanguage { get; private set; }
@@ -246,6 +246,12 @@ namespace SPCRSkirt
                 if (needTarget)
                 {
                     var target = _gui.ResolveTargetController();
+
+                    // P1-2 × P2-3: Update() では直接 SyncUiOnDemandIfNeeded を呼ばず、LateUpdate(Order 20000) の
+                    // TickAllLateUpdate 直後（ChaControl.UpdateVisible 後・OnRenderObject/OnGUI 前）で同期させるため、
+                    // ターゲット参照だけを渡す。guiOpen=false（デバッグ線のみ）なら UI 同期は不要なので null。
+                    SpcrSkirtPipelineRunner.ActiveUiSyncTarget = guiOpen ? target : null;
+
                     _debugDrawer.TargetController = target;
                     _debugDrawer.SelectedSlotOnly = _gui.DebugSelectedSlotOnly;
                     _debugDrawer.SelectedGroupId = _gui.SelectedGroupId;
@@ -258,6 +264,7 @@ namespace SPCRSkirt
                 }
                 else
                 {
+                    SpcrSkirtPipelineRunner.ActiveUiSyncTarget = null;
                     _debugDrawer.TargetController = null;
                     _debugDrawer.DrawSelectedSlotGizmo = false;
                     _debugDrawer.enabled = false;
@@ -276,7 +283,7 @@ namespace SPCRSkirt
             for (int i = 0; i < controllers.Count; i++)
             {
                 var ctrl = controllers[i];
-                if (ctrl != null && ctrl.isActiveAndEnabled && ctrl.Config != null && ctrl.Config.Enabled)
+                if (ctrl != null && ctrl.isActiveAndEnabled && ctrl.IsConfigEnabled)
                 {
                     return true;
                 }

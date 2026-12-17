@@ -2,7 +2,7 @@
 
 **Language:** [English](PARAMETERS_REFERENCE.md) | 日本語
 
-対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.5（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
+対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.6（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
 
 ---
 
