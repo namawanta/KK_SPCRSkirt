@@ -2,7 +2,7 @@
 
 **Language:** English | [日本語](PARAMETERS_REFERENCE.ja.md)
 
-Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.6 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
+Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
 
 ---
 

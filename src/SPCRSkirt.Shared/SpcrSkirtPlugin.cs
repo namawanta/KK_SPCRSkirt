@@ -41,7 +41,7 @@ namespace SPCRSkirt
 #else
         public const string PluginName = "SPCR Skirt";
 #endif
-        public const string Version = "0.1.6";
+        public const string Version = "0.1.7";
 
         internal static ManualLogSource Log { get; private set; }
         public static ConfigEntry<string> UiLanguage { get; private set; }
