@@ -213,6 +213,7 @@ namespace SPCRSkirt.Config
         public bool UseHandArmOuterPusher = true;
         public float MovableLimitRadius = -1f;
         public int ExecutionOrder = 0;
+        public float WeightCleanupStrength = 0.0f;
 
         public PhysicsGroupConfig Clone()
         {
@@ -227,7 +228,8 @@ namespace SPCRSkirt.Config
                 ColliderMask = ColliderMask,
                 UseHandArmOuterPusher = UseHandArmOuterPusher,
                 MovableLimitRadius = MovableLimitRadius,
-                ExecutionOrder = ExecutionOrder
+                ExecutionOrder = ExecutionOrder,
+                WeightCleanupStrength = WeightCleanupStrength
             };
         }
 
@@ -240,6 +242,8 @@ namespace SPCRSkirt.Config
             else if (MovableLimitRadius > 0.50f) MovableLimitRadius = 0.50f;
             else if (MovableLimitRadius < 0.01f) MovableLimitRadius = 0.01f;
             if (ExecutionOrder != 1) ExecutionOrder = 0;
+            if (float.IsNaN(WeightCleanupStrength) || float.IsInfinity(WeightCleanupStrength)) WeightCleanupStrength = 0f;
+            else WeightCleanupStrength = Mathf.Clamp01(WeightCleanupStrength);
         }
     }
 

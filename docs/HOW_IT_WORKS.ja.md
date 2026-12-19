@@ -77,7 +77,7 @@
 
 - **既定グループ `skirt`**: 最初から存在し削除できません。系統 A（体側 `cf_j_sk_*` 共有）や腰近傍 MOD スカートはここへ自動所属します。
 - **グループ単位の設定**:
-  - `Settings` タブ（`Physics Groups`）: 表示名 / `Allow Grab` / `Surface Deform (L2)` / `Movable Limit Radius` / `Execution Order`
+  - `Settings` タブ（`Physics Groups`）: 表示名 / `Allow Grab` / `Surface Deform (L2)` / `Movable Limit Radius` / `Weight Cleanup` / `Execution Order`
   - `Edit` タブ（`Preset` バー）および `Basic` / `Advanced` タブ: プリセット名および物理パラメーター
   - `Colliders` ウィンドウ（`Group Colliders`）: **23 部位 Collider マスク** / **`Hand / Forearm Outer Push (L2)`**
 - **クローン分離の自動判定**: 系統 A の全スロットが同一グループに属し、かつ未所属（OFF）が 1 つも無い場合のみ体側 `sk_*` を直接 1 つの共有インスタンスとして駆動します。それ以外（グループ混在・未所属あり）はグループごとにクローン分離（`DetachedSlotHandle.CreateCombined`）して相互保護します。
@@ -137,6 +137,13 @@
    - シーン内の他キャラの腕・手・太ももおよび Studio アイテムの `DynamicBoneCollider` にも反応します。
    - `StudioSoftBody` 等が同一メッシュをクローンしている場合（`"[soft body"` / `"[C2 external"`）を検知すると第2層のみ自動で安全休止します。
    - 静止時は `Settle Skip` / `Rest Mode` により GPU アップロードを省略し、高ポリゴン衣装（アクティブグループ `>= 1024`）は常駐ワーカースレッドで並列計算します。
+
+### 2.4 ウェイトクリーンアップ（`Weight Cleanup`・グループ別オプトイン）
+MOD 衣装によっては、自動ウェイト付けの漏れにより太もも〜裾の可動スカート頂点へ素体ボーン（`cf_s_waist02` 等）のウェイトが広く混在していることがあります。この場合、第1層 SPCR のボーン拘束ラインは膝の外側を正しく避けていても、スキニングの加重平均によって布表面だけが内側へ引き戻され貫通が発生します。
+
+- **非破壊クローンによる GPU スキニング維持**: `Settings` タブの `Physics Groups` でグループ単位に ON にすると、SMR 単位のリース（`SkirtMeshCloneLease`）経由で一時クローンメッシュ（`HideFlags.DontSave`）を生成し、素体ボーン（`ChaControl.objBodyBone` 配下かつ他グループ未所属）の混在ウェイトのみを減衰して 4 スロット合計 `1.0` に再正規化します。適用後は Unity 標準の GPU スキニングでそのまま動作するため、**毎フレームの追加負荷は 0 ms** です。
+- **ウエスト保護と深度別カーブ**: Depth 0（固定ルート）・他グループの揺れボーン・非素体ボーンは厳密に保護します。可動部には `SmoothStep(0.05, 0.35, wMov_g)` と深度別累乗カーブ（`Depth 0: 0` / `Depth 1: s^2.5` / `Depth 2: s^1.5` / `Depth >= 3: s`）を掛け、低〜中強度では腰の体型追従を保ちつつ、`0.85〜1.00` で太もも〜膝上の引き戻しを完全に解消できます。
+- **シーム裂け防止と安全共存**: 同一バインド座標の溶接グループ（`1e-5 m` 量子化）へ共通の減衰係数を適用しつつ各頂点のボーン構成を維持するため、UV シーム裂けや表裏ゼロ厚み裏地の反転を防ぎます。`StudioSoftBody` 管理メッシュや可動スカートウェイトの無い SMR は自動スキップし、OFF／着替え／終了時に元メッシュへ復元します。
 
 ---
 

@@ -109,6 +109,9 @@ internal static partial class Program
         Console.WriteLine("== (aa) UI steppers (MaxDepth / ChainIndex) & OuterPush inactive reason ==");
         TestUiSteppers();
 
+        Console.WriteLine("== (ab) Weight Cleanup ==");
+        TestWeightCleanup();
+
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

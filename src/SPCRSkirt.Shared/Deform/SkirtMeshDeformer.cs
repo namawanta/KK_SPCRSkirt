@@ -88,6 +88,7 @@ namespace SPCRSkirt.Deform
         private ChaControl _chaControl;
         private Mesh _originalMesh;
         private Mesh _clone;
+        private SkirtMeshCloneLease _lease;
         private Transform[] _bones;
         private Matrix4x4[] _bindposes;
         private int _boneCount;
@@ -304,6 +305,8 @@ namespace SPCRSkirt.Deform
             _smr = smr;
             _chaControl = chaControl;
             _originalMesh = mesh;
+            _lease = SkirtMeshCloneLease.Find(smr);
+            if (_lease != null) _lease.AddDeformerRef();
             _bones = bones;
             _bindposes = bindposes;
             _boneCount = bones.Length;
@@ -1141,7 +1144,7 @@ namespace SPCRSkirt.Deform
                     return;
                 }
             }
-            else if (MeshNameConflicts(_smr.sharedMesh))
+            else if (_smr.sharedMesh == null || MeshNameConflicts(_smr.sharedMesh))
             {
                 State = DeformState.Suspended;
                 IsValid = false;
@@ -2250,6 +2253,12 @@ namespace SPCRSkirt.Deform
                 _clone = null;
             }
 
+            if (_lease != null)
+            {
+                _lease.ReleaseDeformer();
+                _lease = null;
+            }
+
             _smr = null;
             _chaControl = null;
             _originalMesh = null;
@@ -2380,6 +2389,7 @@ namespace SPCRSkirt.Deform
         public static bool MeshNameConflicts(Mesh mesh)
         {
             if (mesh == null) return false;
+            if (SkirtSurfaceSolver.IsOwnPluginMeshName(mesh.name)) return false;
             return SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
         }
 

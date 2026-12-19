@@ -103,6 +103,15 @@ namespace SPCRSkirt.Core
         private readonly List<SkirtSurfaceDeformManager.Registration> _deformerRegistrations =
             new List<SkirtSurfaceDeformManager.Registration>();
         private int[][] _grabChains;
+        private readonly Dictionary<Transform, int> _pointNormalizedDepths = new Dictionary<Transform, int>();
+        private readonly Dictionary<Transform, int> _movableBoneDepths = new Dictionary<Transform, int>();
+        private readonly HashSet<Transform> _movableBones = new HashSet<Transform>();
+        private readonly HashSet<Transform> _fixedRootBones = new HashSet<Transform>();
+        private readonly List<SkirtMeshWeightCleaner> _weightCleaners = new List<SkirtMeshWeightCleaner>();
+        private float _appliedWeightCleanupStrength = float.NaN;
+        public HashSet<Transform> MovableBones => _movableBones;
+        public HashSet<Transform> FixedRootBones => _fixedRootBones;
+
         private readonly bool[] _grabSlotApplied = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly bool[] _grabAutoLocked = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly int[] _grabAutoLockedPoint = new int[SPCRSkirtConfig.MaxGrabSlots];
@@ -127,11 +136,16 @@ namespace SPCRSkirt.Core
             DetectedSkirtGroup group,
             SPCRSkirtConfig config,
             CharacterColliderPool pool,
-            Dictionary<Transform, BoneLocalPose> initialPoseCache = null)
+            Dictionary<Transform, BoneLocalPose> initialPoseCache = null,
+            bool deferMeshLayer = false)
         {
             _chaControl = chaControl;
             _group = group;
             _pausedForFk = false;
+            _pointNormalizedDepths.Clear();
+            _movableBoneDepths.Clear();
+            _movableBones.Clear();
+            _fixedRootBones.Clear();
             TrimmedBoneCount = 0;
             NotRollsSkippedCount = 0;
             ChainDepthSummary = string.Empty;
@@ -338,6 +352,21 @@ namespace SPCRSkirt.Core
                     pt._IsFixed = isRoot;
                     pt._PointRadius = clampedPointRadius;
                     pt._ForceChildPoint = null;
+
+                    int normalizedDepth = step.PointDepth - 1;
+                    if (!_pointNormalizedDepths.ContainsKey(bone))
+                    {
+                        _pointNormalizedDepths[bone] = normalizedDepth;
+                        if (isRoot)
+                        {
+                            _fixedRootBones.Add(bone);
+                        }
+                        else
+                        {
+                            _movableBones.Add(bone);
+                            _movableBoneDepths[bone] = System.Math.Max(1, normalizedDepth);
+                        }
+                    }
                 }
 
                 if (depthSummarySb.Length > 0) depthSummarySb.Append(',');
@@ -446,8 +475,36 @@ namespace SPCRSkirt.Core
                 Controller.SettlePhysics();
             }
 
+            BuildMovableDescendants();
+
+            if (deferMeshLayer)
+            {
+                return true;
+            }
+
             RebuildDeformers(chaControl, group, _effectiveConfig);
             return true;
+        }
+
+        private void BuildMovableDescendants()
+        {
+            var points = new List<Transform>(_movableBones);
+            for (int i = 0; i < points.Count; i++)
+                AddMovableDescendants(points[i], _movableBoneDepths[points[i]]);
+        }
+
+        private void AddMovableDescendants(Transform bone, int depth)
+        {
+            for (int i = 0; i < bone.childCount; i++)
+            {
+                var child = bone.GetChild(i);
+                if (_fixedRootBones.Contains(child)) continue;
+                int pointDepth;
+                int childDepth = _pointNormalizedDepths.TryGetValue(child, out pointDepth) ? pointDepth : depth + 1;
+                _movableBones.Add(child);
+                _movableBoneDepths[child] = System.Math.Max(1, childDepth);
+                AddMovableDescendants(child, childDepth);
+            }
         }
 
         /// <summary>
@@ -460,6 +517,111 @@ namespace SPCRSkirt.Core
             if (rootPointCount < 1) return false;
             // 明示的にグループへ登録された 1 本鎖のみ許可する（未所属スロットはそもそも検出されない）。
             return _groupConfig != null && !string.IsNullOrEmpty(_groupConfig.GroupId);
+        }
+
+        public Dictionary<Transform, int> BonePointDepth => _pointNormalizedDepths;
+        public int DeformerPriority => GetDeformerPriority(_group);
+
+        public void RebuildDeformers()
+        {
+            if (_tornDown) return;
+            RebuildDeformers(_chaControl, _group, _effectiveConfig);
+        }
+
+        public float GetWeightCleanupStrength(SPCRSkirtConfig config)
+        {
+            var gc = config != null ? config.FindGroup(PhysicsGroupId) : null;
+            return gc != null ? gc.WeightCleanupStrength : 0f;
+        }
+
+        public bool HasPendingWeightCleanupChange(SPCRSkirtConfig config)
+        {
+            if (_tornDown) return false;
+            float next = GetWeightCleanupStrength(config);
+            if (float.IsNaN(_appliedWeightCleanupStrength)) return true;
+            return GctValueGate.FloatChanged(_appliedWeightCleanupStrength, next);
+        }
+
+        public bool ApplyWeightCleanup(
+            HashSet<Transform> allCharaSkirtBones,
+            GameObject objBodyBone,
+            float strength)
+        {
+            if (_tornDown || Controller == null || _group == null) return false;
+            _appliedWeightCleanupStrength = strength;
+            if (strength <= 0f)
+            {
+                DisposeWeightCleaners();
+                return false;
+            }
+
+            var protectedSister = new HashSet<Transform>(_fixedRootBones);
+            if (allCharaSkirtBones != null)
+            {
+                foreach (var t in allCharaSkirtBones)
+                {
+                    if (t != null) protectedSister.Add(t);
+                }
+            }
+
+            var renderers = new List<SkinnedMeshRenderer>(8);
+            CollectDeformRenderers(_group, renderers);
+            for (int i = _weightCleaners.Count - 1; i >= 0; i--)
+                if (!renderers.Contains(_weightCleaners[i].Renderer))
+                {
+                    _weightCleaners[i].Dispose();
+                    _weightCleaners.RemoveAt(i);
+                }
+            int priority = GetDeformerPriority(_group);
+            bool anyApplied = false;
+            for (int i = 0; i < renderers.Count; i++)
+            {
+                var smr = renderers[i];
+                if (smr == null) continue;
+                SkirtMeshWeightCleaner cleaner = null;
+                for (int c = 0; c < _weightCleaners.Count; c++)
+                    if (_weightCleaners[c].Renderer == smr) { cleaner = _weightCleaners[c]; break; }
+                if (cleaner == null)
+                {
+                    cleaner = new SkirtMeshWeightCleaner();
+                    _weightCleaners.Add(cleaner);
+                }
+                string skipped;
+                cleaner.Apply(
+                    smr,
+                    cleaner,
+                    GroupId,
+                    priority,
+                    _movableBones,
+                    _movableBoneDepths,
+                    protectedSister,
+                    objBodyBone,
+                    strength,
+                    out skipped);
+                if (cleaner.LastApplied) anyApplied = true;
+            }
+            return anyApplied;
+        }
+
+        public void DisposeWeightCleaners()
+        {
+            for (int i = 0; i < _weightCleaners.Count; i++)
+            {
+                _weightCleaners[i]?.Dispose();
+            }
+            _weightCleaners.Clear();
+        }
+
+        public void AppendWeightCleanupDiagnostics(StringBuilder sb)
+        {
+            if (sb == null) return;
+            float strength = float.IsNaN(_appliedWeightCleanupStrength) ? 0f : _appliedWeightCleanupStrength;
+            sb.AppendLine($"    WeightCleanup: Strength={strength:F2} Cleaners={_weightCleaners.Count}");
+            for (int i = 0; i < _weightCleaners.Count; i++)
+            {
+                var cleaner = _weightCleaners[i];
+                if (cleaner != null) cleaner.AppendDiagnostics(sb);
+            }
         }
 
         private void RebuildDeformers(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config)
@@ -501,28 +663,32 @@ namespace SPCRSkirt.Core
                 }
 
                 var deformer = new SkirtMeshDeformer();
-                if (!deformer.Initialize(smr, drivenBones, chaControl))
+                bool retained = false;
+                try
                 {
-                    deformer.Dispose();
-                    skipped++;
-                    continue;
+                    if (!deformer.Initialize(smr, drivenBones, chaControl))
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    var registration = SkirtSurfaceDeformManager.Register(
+                        deformer, _colliderBridge, Controller, config, chaControl, GetDeformerPriority(group));
+                    if (registration == null)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                    _deformers.Add(deformer);
+                    _deformerRegistrations.Add(registration);
+                    retained = true;
+                    if (createdNames.Length > 0) createdNames.Append(", ");
+                    createdNames.Append(smr.gameObject.name);
+                    created++;
                 }
-
-                var registration = SkirtSurfaceDeformManager.Register(
-                    deformer, _colliderBridge, Controller, config, chaControl, GetDeformerPriority(group));
-                if (registration == null)
+                finally
                 {
-                    deformer.Dispose();
-                    skipped++;
-                    continue;
+                    if (!retained) deformer.Dispose();
                 }
-
-                if (createdNames.Length > 0) createdNames.Append(", ");
-                createdNames.Append(smr.gameObject.name);
-
-                _deformers.Add(deformer);
-                _deformerRegistrations.Add(registration);
-                created++;
             }
 
             if (created == 0)
@@ -861,7 +1027,7 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private void DisposeDeformers()
+        public void DisposeDeformers()
         {
             _deformersBuiltForCurrentConfig = false;
 
@@ -924,7 +1090,7 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private void ResetDeformerResiduals()
+        public void ResetDeformerResiduals()
         {
             for (int i = 0; i < _deformers.Count; i++)
             {
@@ -1651,6 +1817,7 @@ namespace SPCRSkirt.Core
             }
 
             DisposeDeformers();
+            DisposeWeightCleaners();
             _chaControl = null;
             _group = null;
 

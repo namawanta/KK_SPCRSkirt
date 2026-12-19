@@ -227,6 +227,7 @@
 | **Allow Grab** | Toggle | `OFF` | ○ | このグループを Grab 対象にするか。`OFF` のグループは掴まれません。 |
 | **Surface Deform (L2)** | Toggle | `OFF` | ○ | このグループの第2層変形を有効にします。キャラ共通 `Enable Surface Deform` との **AND** で確定します。 |
 | **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | —（即時） | 各物理点を元アニメ姿勢からこの半径以内に拘束します（ゼロ GO 方式）。 |
+| **Weight Cleanup（ウェイトクリーンアップ）** | `OFF` / `ON`（`0.05..1.00`、ON 初期値 `0.85`） | `OFF` | —（ドラッグ終了 / 0.15s デバウンス） | MOD 衣装の可動スカート頂点へ混在した素体ボーンウェイト（`cf_s_waist02` 等）をクローンメッシュ上で非破壊に減衰・再正規化し、布表面を SPCR 拘束ラインへ一致させます。Depth 0 は絶対保護され、Depth 1/2/3+ へ累乗カーブ（`s^2.5 / s^1.5 / s`）が掛かります。適用後の毎フレーム負荷は 0 ms です。 |
 | **Execution Order** | `Default` / `AfterDefault` | `Default` | ○ | 物理の実行順。干渉する他プラグインがある場合に `AfterDefault` へ送れます。 |
 | **Delete** | Button | — | ○ | グループを削除します（既定グループ `skirt` は削除不可）。所属スロットと Grab スロットの `TargetGroupId` は OFF / 空へ倒されます。 |
 | **Add Group** | Text + Button | — | ○ | 新しいグループを追加します。名前は英数字と `_` に正規化され、重複時はサフィックスが付きます。 |
@@ -269,7 +270,7 @@
 | **Performance (All Active SPCR)**（`Debug & Info` ウィンドウ） | 全 SPCR コントローラの処理時間（Last / Avg ms）、Tick 数、総ボーン数・コライダー数、`captureFramerate` を表示します。 |
 | **Force Main-Thread (No JobSystem)** | 物理演算本体（`JobExecuteSimulation`）もメインスレッド実行へ切り替えるデバッグスイッチ（通常 OFF のままで問題ありません）。 |
 | **Surface Deform (Layer 2)** | 第2層の処理時間（Last / Avg ms）、アクティブ頂点数、登録デフォーマ数、`Rest / Active / Settled / Suspended` の状態内訳を表示します。 |
-| **Dump Skirt & Collider Info to Log** | 検出グループ、チェーン周回ソート結果、テレメトリ、コライダープール（23 部位）、第2層 `maxOffset`、Grab スロット状態、実行パイプライン状態を `BepInEx\config\SPCRSkirt\diagnostics.txt` とログへ書き出します。 |
+| **Dump Skirt & Collider Info to Log** | 検出グループ、チェーン周回ソート結果、テレメトリ、コライダープール（23 部位）、Weight Cleanup 統計、第2層 `maxOffset`、Grab スロット状態、実行パイプライン状態を `BepInEx\config\SPCRSkirt\diagnostics.txt` とログへ書き出します。 |
 | **Active Groups on Target** | 対象キャラで稼働中の全インスタンスの点数・トリム数・拘束数・コライダー数・Depth・ジョブテレメトリをカード表示します。 |
 
 ---
@@ -296,6 +297,9 @@
 - **太ももや尻が薄く貫通する／手を当てた凹みを出したい**
   1. `Settings` タブ → **`Enable Surface Deform (Layer 2)`** と対象グループの **`Surface Deform (L2)`** を ON にする（手・腕を当てたい場合は `Colliders` ウィンドウの **`Hand / Forearm Outer Push (L2)`** も ON）
   2. 押し出しが足りない場合は `Surface Deform Margin`（`0.004 〜 0.006`）や `Max Offset`（`0.045 〜 0.060`）を少し上げる
+- **デバッグ拘束線は膝・太ももの外側なのに、布表面だけ内側へ沈んで貫通する（MOD ウェイト漏れ）**
+  1. `Settings` タブ → `Physics Groups` で対象グループの **`Weight Cleanup`（ウェイトクリーンアップ）** を ON にする（初期値 `0.85`）
+  2. まだ貫通が残る場合は立ちポーズのウエスト境界を確認しながら **`Cleanup Strength`（クリーンアップ強度）** を **`0.90 〜 1.00`** へ上げる
 - **スカートが腰まわりにねじれる（フラフープ現象）**
   1. `Advanced` タブ → `Ring Anti-Twist` を **`0.40 〜 0.60`** に上げる（`Compute Shear` は **OFF** のままにする）
 - **スカートをつまんで綺麗に持ち上げたい（動画・Timeline 向け）**

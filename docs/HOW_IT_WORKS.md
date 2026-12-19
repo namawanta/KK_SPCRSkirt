@@ -76,7 +76,7 @@ All slots are managed through **user-defined physics groups**. The left pane has
 
 - **Default group `skirt`**: Always exists and cannot be deleted. System A slots and waist-level MOD skirts are assigned here by default.
 - **Per-group settings**:
-  - `Settings` tab (`Physics Groups`): Display Name, `Allow Grab`, `Surface Deform (L2)`, `Movable Limit Radius`, `Execution Order`
+  - `Settings` tab (`Physics Groups`): Display Name, `Allow Grab`, `Surface Deform (L2)`, `Movable Limit Radius`, `Weight Cleanup`, `Execution Order`
   - `Edit` tab (`Preset` bar) & `Basic` / `Advanced` tabs: Preset name and physics parameters
   - `Colliders` window (`Group Colliders`): **23-part collider mask** and **`Hand / Forearm Outer Push (L2)`**
 - **Automatic Clone Separation**: System A drives body `sk_*` directly only when all System A slots share one group and none are OFF; otherwise each active group is automatically clone-separated (`DetachedSlotHandle.CreateCombined`) so unassigned slots remain untouched.
@@ -136,6 +136,13 @@ Active when both **`Enable Surface Deform (Layer 2)`** (character global gate in
    - Responds to other characters' limbs and Studio items' `DynamicBoneCollider` components.
    - Monitors external mesh clones (`"[soft body"` / `"[C2 external"`) and safely suspends Layer 2 if `StudioSoftBody` claims the same mesh.
    - Uses `Settle Skip` / `Rest Mode` to skip GPU uploads at rest, and parallelizes high-poly outfits (`>= 1024` active welded groups) across persistent worker threads.
+
+### 2.4 Weight Cleanup (`Weight Cleanup`, Optional Per-Group Opt-In)
+Some modded outfits retain unintended automatic-weight leakage from body bones (e.g., `cf_s_waist02`) down into movable thigh/hem skirt vertices. Even when Layer 1 SPCR bones move cleanly outside the knees, linear blend skinning pulls the mesh surface back toward the body and causes clipping.
+
+- **Non-Destructive GPU Skinning Cleanup**: When enabled for a group under `Settings` → `Physics Groups`, `SkirtMeshWeightCleaner` creates a runtime `Mesh` clone (`HideFlags.DontSave`) via a per-SMR `SkirtMeshCloneLease`, attenuates only mixed body-bone weights (`ChaControl.objBodyBone` descendants that are not driven by any active SPCR group), renormalizes the 4-slot `boneWeights` to `1.0`, and leaves standard GPU skinning in place (**0 ms per-frame overhead** after application).
+- **Waist Seam Protection & Depth Curve**: Depth 0 fixed root bones, sibling SPCR groups' bones, and non-body bones are strictly preserved. Attenuation follows `SmoothStep(0.05, 0.35, wMov_g)` scaled by a depth-dependent power curve (`Depth 0: 0`, `Depth 1: s^2.5`, `Depth 2: s^1.5`, `Depth >= 3: s`), keeping waist proportions intact at mid-strength while unlocking full removal at `1.00`.
+- **Seam Safety & Coexistence**: Vertices at identical bind positions (`1e-5 m` quantization) share the same attenuation factor while preserving each vertex's bone composition (safe for UV seams and zero-thickness linings). Meshes owned by `StudioSoftBody` or without movable skirt weights are skipped automatically, and original meshes are restored on OFF / outfit change / teardown.
 
 ---
 

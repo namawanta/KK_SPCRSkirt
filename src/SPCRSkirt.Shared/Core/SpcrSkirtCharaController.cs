@@ -344,10 +344,58 @@ namespace SPCRSkirt.Core
                 return;
             }
 
+            bool cleanupChanged = false;
+            for (int i = 0; i < _instances.Count; i++)
+                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(Config);
+            if (cleanupChanged)
+            {
+                try
+                {
+                    for (int i = 0; i < _instances.Count; i++) _instances[i].DisposeDeformers();
+                    ApplyAllWeightCleanup();
+                    for (int priority = 3; priority >= 1; priority--)
+                        for (int i = 0; i < _instances.Count; i++)
+                        {
+                            var inst = _instances[i];
+                            if (inst.DeformerPriority != priority) continue;
+                            inst.ApplyConfigInPlace(Config);
+                            inst.ResetDeformerResiduals();
+                            if (IsStudioSkirtFkActive) inst.SetPausedForFk(true);
+                        }
+                }
+                catch (Exception ex)
+                {
+                    SpcrSkirtPlugin.Log?.LogError("[WeightCleanup] Apply failed: " + ex);
+                    ReleaseAllSafe(true);
+                }
+                return;
+            }
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].ApplyConfigInPlace(Config);
             }
+        }
+
+        private void ApplyAllWeightCleanup()
+        {
+            GameObject bodyBone = ChaControl != null ? ChaControl.objBodyBone : null;
+            var allCharaSkirtBones = new HashSet<Transform>();
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                allCharaSkirtBones.UnionWith(_instances[i].MovableBones);
+                allCharaSkirtBones.UnionWith(_instances[i].FixedRootBones);
+            }
+            for (int i = 0; i < _instances.Count; i++)
+                if (_instances[i].GetWeightCleanupStrength(Config) <= 0f)
+                    _instances[i].ApplyWeightCleanup(allCharaSkirtBones, bodyBone, 0f);
+            for (int priority = 3; priority >= 1; priority--)
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    var inst = _instances[i];
+                    float strength = inst.GetWeightCleanupStrength(Config);
+                    if (inst.DeformerPriority == priority && strength > 0f)
+                        inst.ApplyWeightCleanup(allCharaSkirtBones, bodyBone, strength);
+                }
         }
 
         public void ReleaseAllSafe(bool restoreDynamicBones = false, bool disposeColliderPool = false)
@@ -355,6 +403,7 @@ namespace SPCRSkirt.Core
             // ライフタイム契約（B2 反映）:
             // 「全 SkirtSpcrInstance.Teardown() → CharacterColliderPool.Dispose()」の順を厳守する。
             // 逆順にするとインスタンスの Teardown が破棄済みプロキシを参照する。
+            for (int i = 0; i < _instances.Count; i++) _instances[i].DisposeDeformers();
             for (int i = _instances.Count - 1; i >= 0; i--)
             {
                 _instances[i].Teardown(restoreDynamicBones);
@@ -654,6 +703,19 @@ namespace SPCRSkirt.Core
 
         public void RebuildNow()
         {
+            try
+            {
+                RebuildNowCore();
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogError("[WeightCleanup] Rebuild failed: " + ex);
+                ReleaseAllSafe(true);
+            }
+        }
+
+        private void RebuildNowCore()
+        {
             // P2-2: デバウンス窓で残留した遅延フレーム値を次回 ScheduleRebuild に持ち越さないよう、対でリセットする。
             _rebuildPending = false;
             _rebuildDelayFrames = 0;
@@ -758,15 +820,19 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < groups.Count; i++)
             {
                 var inst = new SkirtSpcrInstance();
-                if (inst.Build(ChaControl, groups[i], Config, _colliderPool, _initialBonePoseCache))
+                _instances.Add(inst);
+                if (!inst.Build(ChaControl, groups[i], Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true))
                 {
-                    if (IsStudioSkirtFkActive)
-                    {
-                        inst.SetPausedForFk(true);
-                    }
-                    _instances.Add(inst);
+                    inst.Teardown(true);
+                    _instances.Remove(inst);
                 }
             }
+            ApplyAllWeightCleanup();
+            for (int priority = 3; priority >= 1; priority--)
+                for (int i = 0; i < _instances.Count; i++)
+                    if (_instances[i].DeformerPriority == priority) _instances[i].RebuildDeformers();
+            if (IsStudioSkirtFkActive)
+                for (int i = 0; i < _instances.Count; i++) _instances[i].SetPausedForFk(true);
 
             InitializeBoneWatchers();
         }
@@ -2642,6 +2708,7 @@ namespace SPCRSkirt.Core
                     sb.AppendLine($"    Telemetry: {inst.Controller.GetJobDebugTelemetry()}");
                 }
                 inst.AppendColliderDiagnostics(sb, Config);
+                inst.AppendWeightCleanupDiagnostics(sb);
                 inst.AppendSurfaceDeformDiagnostics(sb);
             }
 

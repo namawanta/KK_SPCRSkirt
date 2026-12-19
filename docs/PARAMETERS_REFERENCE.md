@@ -226,6 +226,7 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 | **Allow Grab** | Toggle | `OFF` | Yes | Allows Skirt Grab slots to grab instances in this group. Groups with `Allow Grab` OFF cannot be grabbed. |
 | **Surface Deform (L2)** | Toggle | `OFF` | Yes | Enables Layer 2 vertex deformation for this group (combined via **AND** with character-global `Enable Surface Deform (Layer 2)`). |
 | **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | No (immediate) | Constrains each physics point within this radius of its animated pose (zero-GameObject implementation). |
+| **Weight Cleanup** | `OFF` / `ON` (`0.05..1.00`, ON default `0.85`) | `OFF` | No (0.15s debounce / on release) | Non-destructively attenuates mixed body-bone weights (e.g. `cf_s_waist02`) on movable skirt vertices via a cloned mesh (`HideFlags.DontSave`) so cloth surfaces align with SPCR bone constraints. Depth 0 root is strictly protected; Depth 1/2/3+ follow a power curve (`s^2.5 / s^1.5 / s`). Applies on mouse release or after 0.15s debounce with 0 ms ongoing frame overhead. |
 | **Execution Order** | `Default` / `AfterDefault` | `Default` | Yes | Execution stage; use `AfterDefault` if another plugin interferes during the default pass. |
 | **Delete** | Button | — | Yes | Deletes the group (the default `skirt` group is protected). Assigned slots revert to OFF and matching Grab `TargetGroupId` clears to empty. |
 | **Add Group** | Text + Button | — | Yes | Creates a new physics group (ID is sanitized to ASCII letters/digits/`_` with numeric suffix on collision). |
@@ -268,7 +269,7 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 | **Performance (All Active SPCR)** (`Debug & Info` window) | Displays total SPCR solver time (`Last / Avg ms`), tick counts, active bone/collider totals, and `captureFramerate`. |
 | **Force Main-Thread (No JobSystem)** | Debug toggle that runs `JobExecuteSimulation` on the main thread (normally leave `OFF`). |
 | **Surface Deform (Layer 2)** | Shows Layer 2 timing (`Last / Avg ms`), active vertex count, registered deformers, and `Rest / Active / Settled / Suspended` breakdown. |
-| **Dump Skirt & Collider Info to Log** | Writes full diagnostics (detected groups, radial sort results, telemetry, 23-part collider pool, Layer 2 `maxOffset`, Grab slot state, pipeline state) to `BepInEx\config\SPCRSkirt\diagnostics.txt` and the BepInEx log. |
+| **Dump Skirt & Collider Info to Log** | Writes full diagnostics (detected groups, radial sort results, telemetry, 23-part collider pool, Weight Cleanup stats, Layer 2 `maxOffset`, Grab slot state, pipeline state) to `BepInEx\config\SPCRSkirt\diagnostics.txt` and the BepInEx log. |
 | **Active Groups on Target** | Cards showing per-instance point count, trimmed bones, constraint count, collider count, effective depth, and job telemetry. |
 
 ---
@@ -295,6 +296,9 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 - **Eliminate minor thigh/butt clipping or add hand indentation**
   1. In **`Settings`**, turn ON **`Enable Surface Deform (Layer 2)`** and the target group's **`Surface Deform (L2)`** (for hand/forearm dents, also ensure **`Hand / Forearm Outer Push (L2)`** is ON in the **`Colliders`** window).
   2. If slight clipping persists, raise `Surface Deform Margin` (`0.004–0.006`) or `Max Offset` (`0.045–0.060`).
+- **Debug lines avoid the knees/thighs, but the cloth surface sinks inward and clips (MOD bone-weight leakage)**
+  1. In **`Settings`** → `Physics Groups`, turn ON **`Weight Cleanup`** for the target group (defaults to `0.85`).
+  2. Raise **`Cleanup Strength`** toward **`0.90–1.00`** if thigh clipping remains while verifying the waist seam stays smooth in a standing pose.
 - **Stop waist-axis twisting (hula-hoop spinning)**
   1. In **`Advanced`**, raise `Ring Anti-Twist` to **`0.40–0.60`** (keep `Compute Shear` **OFF**).
 - **Grab and lift a skirt cleanly (for videos / Timeline)**

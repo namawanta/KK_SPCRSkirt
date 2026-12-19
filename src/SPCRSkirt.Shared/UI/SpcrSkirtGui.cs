@@ -113,6 +113,11 @@ namespace SPCRSkirt.UI
         private string _excludedBonesInput = string.Empty;
         private string _newGroupName = string.Empty;
 
+        private const float WeightCleanupDebounceSec = 0.15f;
+        private bool _weightCleanupApplyPending;
+        private float _weightCleanupPendingTime;
+        private SpcrSkirtCharaController _weightCleanupPendingTarget;
+
         private SpcrSkirtCharaController _lastTarget;
         private OCIChar _timelineOci;
         private SpcrSkirtCharaController _timelineOciOwner;
@@ -194,7 +199,20 @@ namespace SPCRSkirt.UI
             _hoveredSliderKey = string.Empty;
             _dropdown.Close();
             CancelGrabTargetPick();
+            FlushPendingWeightCleanupApply();
             Win32HWheelHook.Uninstall();
+        }
+
+        private void FlushPendingWeightCleanupApply()
+        {
+            if (!_weightCleanupApplyPending) return;
+            var pending = _weightCleanupPendingTarget;
+            _weightCleanupApplyPending = false;
+            _weightCleanupPendingTarget = null;
+            if (pending != null)
+            {
+                pending.ApplyParametersInPlace();
+            }
         }
 
         private void OnDestroy()
@@ -247,6 +265,12 @@ namespace SPCRSkirt.UI
             if (_pendingWin32HWheelSteps != 0 && Time.frameCount != _hWheelQueuedFrame)
             {
                 _pendingWin32HWheelSteps = 0;
+            }
+
+            if (_weightCleanupApplyPending
+                && Time.realtimeSinceStartup - _weightCleanupPendingTime >= WeightCleanupDebounceSec)
+            {
+                FlushPendingWeightCleanupApply();
             }
 
             int steps = Win32HWheelHook.ConsumeSteps();
@@ -994,6 +1018,7 @@ namespace SPCRSkirt.UI
             var target = ResolveTargetController();
             if (target != _lastTarget)
             {
+                FlushPendingWeightCleanupApply();
                 _lastTarget = target;
                 _selectedGroupId = PhysicsGroupIds.Default;
                 _selectedSlotKey = string.Empty;

@@ -25,6 +25,8 @@
     <Compile Include="ProgramLocalization.cs" />
     <Compile Include="ProgramBuildSpikeFix.cs" />
     <Compile Include="ProgramUiSteppers.cs" />
+    <Compile Include="ProgramWeightCleanup.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtWeightCleanupLogic.cs" />
     <Compile Include="OfflineTestStubs.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />

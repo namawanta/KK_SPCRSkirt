@@ -631,6 +631,13 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        public static bool IsOwnPluginMeshName(string meshName)
+        {
+            if (string.IsNullOrEmpty(meshName)) return false;
+            return meshName.IndexOf("[SPCRWeightClean]", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   meshName.IndexOf("[SPCRSurfaceDeform]", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         public static bool IsExternalDeformerMeshName(string meshName)
         {
             if (string.IsNullOrEmpty(meshName)) return false;

@@ -328,7 +328,7 @@ namespace SPCRSkirt.UI
             DrawCreatePresetCard(cfg);
 
             // Card 2: Physics Groups
-            DrawGroupsSection(cfg, ref changed, ref rebuildNeeded);
+            DrawGroupsSection(target, cfg, ref changed, ref rebuildNeeded);
 
             // Card 3: Surface Deform (Layer 2)
             DrawSectionCard("SurfaceDeform", Loc.T("settings.deform.title", "Surface Deform (Layer 2) [Character Global]"), cfg, baseline, CopySection_SurfaceDeform, () =>
@@ -676,7 +676,7 @@ namespace SPCRSkirt.UI
             return list;
         }
 
-        private void DrawGroupsSection(SPCRSkirtConfig cfg, ref bool changed, ref bool rebuildNeeded)
+        private void DrawGroupsSection(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, ref bool changed, ref bool rebuildNeeded)
         {
             cfg.EnsureGroupsNormalized();
 
@@ -808,6 +808,55 @@ namespace SPCRSkirt.UI
                         grp.MovableLimitRadius = r;
                         changed = true;
                     }
+                }
+
+                GUILayout.BeginHorizontal();
+                GUILayout.Label(Loc.T("settings.groups.weightCleanup", "Weight Cleanup"), _theme.LabelStyle, GUILayout.Width(156f));
+                bool cleanupOff = grp.WeightCleanupStrength <= 0f;
+                if (GUILayout.Button("OFF", cleanupOff ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(44f)))
+                {
+                    if (!cleanupOff)
+                    {
+                        grp.WeightCleanupStrength = 0f;
+                        _weightCleanupApplyPending = false;
+                        _weightCleanupPendingTarget = null;
+                        target.ApplyParametersInPlace();
+                    }
+                }
+                if (GUILayout.Button("ON", !cleanupOff ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(44f)))
+                {
+                    if (cleanupOff)
+                    {
+                        grp.WeightCleanupStrength = 0.85f;
+                        _weightCleanupApplyPending = false;
+                        _weightCleanupPendingTarget = null;
+                        target.ApplyParametersInPlace();
+                    }
+                }
+                GUILayout.FlexibleSpace();
+                GUILayout.EndHorizontal();
+
+                if (grp.WeightCleanupStrength > 0f)
+                {
+                    float s = Mathf.Clamp(grp.WeightCleanupStrength, 0.05f, 1.00f);
+                    if (DrawFloatSlider(Loc.T("settings.groups.weightCleanupStrength", "  Cleanup Strength"), ref s, 0.05f, 1.00f, 0.85f, "grpWeightClean_" + grp.GroupId))
+                    {
+                        grp.WeightCleanupStrength = s;
+                        _weightCleanupApplyPending = true;
+                        _weightCleanupPendingTime = Time.realtimeSinceStartup;
+                        _weightCleanupPendingTarget = target;
+                    }
+
+                    Event wcEv = Event.current;
+                    if (_weightCleanupApplyPending
+                        && _weightCleanupPendingTarget == target
+                        && wcEv != null
+                        && (wcEv.type == EventType.MouseUp || wcEv.rawType == EventType.MouseUp))
+                    {
+                        FlushPendingWeightCleanupApply();
+                    }
+
+                    GUILayout.Label(Loc.T("settings.groups.weightCleanupHint", "  Applies on release (0.15s debounce)."), _theme.SmallMutedStyle);
                 }
 
                 // Execution Order: Default / AfterDefault
