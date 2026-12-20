@@ -18,6 +18,8 @@
 
 using System;
 using SPCRSkirt.Core;
+using Xpbd = SPCRSkirt.Core.SkirtXpbdSolverLogic;
+using Vec3f = SPCRSkirt.Deform.Vec3f;
 using UnityEngine;
 #if ENABLE_JOBSYSTEM
 using UnityEngine.Jobs;
@@ -48,29 +50,16 @@ namespace SPCR
             public float Resistance;
             public float Hardness;
             public float FrictionScale;
-            public float SliderJointLength;
             public float FakeWavePower;
             public float FakeWaveFreq;
             public float ParentLength;
-            public float StructuralShrinkVertical;
-            public float StructuralStretchVertical;
-            public float StructuralShrinkHorizontal;
-            public float StructuralStretchHorizontal;
-            public float ShearShrink;
-            public float ShearStretch;
-            public float BendingShrinkVertical;
-            public float BendingStretchVertical;
-            public float BendingShrinkHorizontal;
-            public float BendingStretchHorizontal;
+            public float HorizontalTension, HorizontalCompression, HorizontalSlack;
+            public float ShearStiffness, BendingVertical, BendingHorizontal, VerticalStiffness;
             public float WindForceScale;
             public float PointRadius;
             public float LimitPower;
             public Vector3 Gravity;
             public float GravityScale;
-            public float AllShrinkScale;
-            public float AllStretchScale;
-            public int AllShrinkMask;
-            public int AllStretchMask;
             public Vector3 BoneAxis;
             public Vector3 Position;
             public Vector3 Direction;
@@ -90,18 +79,9 @@ namespace SPCR
             public float Resistance;
             public float Hardness;
             public float FrictionScale;
-            public float SliderJointLength;
             public float ParentLength;
-            public float StructuralShrinkVertical;
-            public float StructuralStretchVertical;
-            public float StructuralShrinkHorizontal;
-            public float StructuralStretchHorizontal;
-            public float ShearShrink;
-            public float ShearStretch;
-            public float BendingShrinkVertical;
-            public float BendingStretchVertical;
-            public float BendingShrinkHorizontal;
-            public float BendingStretchHorizontal;
+            public float HorizontalTension, HorizontalCompression, HorizontalSlack;
+            public float ShearStiffness, BendingVertical, BendingHorizontal, VerticalStiffness;
             public float WindForceScale;
             public float FakeWavePower;
             public float FakeWaveFreq;
@@ -110,10 +90,6 @@ namespace SPCR
             public float LimitPower;
             public Vector3 Gravity;
             public float GravityScale;
-            public float AllShrinkScale;
-            public float AllStretchScale;
-            public int AllShrinkMask;
-            public int AllStretchMask;
             public Vector3 BoneAxis;
             public Vector3 InitialLocalScale;
             public Quaternion InitialLocalRotation;
@@ -145,6 +121,7 @@ namespace SPCR
 
         struct ColliderR
         {
+            public int SelfHand;
             public float Radius;
             public float RadiusTailScale;
             public float Height;
@@ -202,11 +179,7 @@ namespace SPCR
         }
 
         public const int MaxGrabPins = 4;
-        public const int AllStructuralVertical = SkirtGrabMath.MaskStructuralVertical;
-        public const int AllStructuralHorizontal = SkirtGrabMath.MaskStructuralHorizontal;
-        public const int AllShear = SkirtGrabMath.MaskShear;
-        public const int AllBendingVertical = SkirtGrabMath.MaskBendingVertical;
-        public const int AllBendingHorizontal = SkirtGrabMath.MaskBendingHorizontal;
+        public const int SelfLeftHand = 1, SelfRightHand = 2;
 
         public struct GrabPinR
         {
@@ -215,6 +188,7 @@ namespace SPCR
             public Vector3 TargetPosition;
             public float Weight;
             public float ReleaseHardnessScale;
+            public int SelfHand, TargetId;
         }
 
         public struct AngleLimitConfig
@@ -223,6 +197,84 @@ namespace SPCR
             public bool limitFromRoot;
         }
 
+        public sealed class ConstraintTable
+        {
+            public Constraint[] Edges;
+            public int NonVerticalCount, RestGeneration;
+            public Xpbd.Edge[] Horizontal;
+            public int[] Roots;
+            public bool Loop, ComputeHorizontal, Rigid;
+        }
+
+        struct PointWork
+        {
+            public Vector3 Start, Free, Compensation, ContactCompensation, ReleaseShift;
+            public Vector3 Normal0, Normal1;
+            public float Normal0Mag, Normal1Mag;
+            public float Excess, Request, Allocation, Upper, Recovery;
+            public float RemainingMin, RemainingMax;
+            public int Slot, Locked;
+        }
+
+        struct PinWork
+        {
+            public int Valid, Missed, Clamped, NormalCollider;
+            public Vector3 Raw, Target, PreviousRaw, Normal;
+            public int HasPrevious;
+            public float Weight;
+        }
+
+        struct Residual
+        {
+            public float Limit, Pin, Contact, Vertical;
+        }
+
+        // Only this owner (or an uncommitted pending owner) may dispose the buffers.
+        struct Owned
+        {
+            public NativeArray<PointR> PointsR;
+            public NativeArray<PointRW> PointsRW;
+            public NativeArray<Vector3> PointsP2T;
+            public NativeArray<Vector3> MovableLimitTargets;
+            public NativeArray<Constraint> Constraints;
+            public NativeArray<int> SurfaceConstraints;
+            public NativeArray<ColliderR> CollidersR;
+            public NativeArray<ColliderRW> CollidersRW;
+            public NativeArray<Plane> FlatPlanes;
+            public NativeArray<GrabberR> GrabbersR;
+            public NativeArray<GrabberRW> GrabbersRW;
+            public NativeArray<GrabPinR> GrabPins;
+            public NativeArray<int> NanResetCounter;
+            public NativeArray<float> ConstraintLambdas;
+            public NativeArray<int> HorizAdjStart;
+            public NativeArray<int> HorizAdjIdx;
+            public NativeArray<int> PointRootIds;
+            public NativeArray<int> Queue;
+            public NativeArray<Xpbd.GrabState> States;
+            public NativeArray<PointWork> Work;
+            public NativeArray<PinWork> Pins;
+            public NativeArray<int> Order;
+            public NativeArray<Residual> Residuals;
+            public int PointCount, ConstraintCount, NonVerticalCount, AdjCount, RootCount;
+            public int ColliderCount, SurfaceCount, PlaneCount, GrabberCount, RestGeneration;
+            public bool Loop, ComputeHorizontal, Rigid;
+        }
+
+        Owned _owned;
+        bool _retiring, _lastSimulationActive;
+        float _reachScale = 1.05f;
+        int _spreadHops = 2;
+        int _publishedFrame = -1;
+        int _pausedFrame = -1;
+        public bool HasHeldGrab(int slot) => _bInitialized && (uint)slot < MaxGrabPins &&
+            _pausedFrame == Time.frameCount && _published[slot].Valid != 0;
+        readonly PinWork[] _published = new PinWork[MaxGrabPins];
+        public int GrabGeneration { get; private set; }
+        public float MovableLimitResidual { get; private set; }
+        public float GrabResidual { get; private set; }
+        public float ContactResidual { get; private set; }
+        public float VerticalResidual { get; private set; }
+
         bool _bInitialized = false;
 #if ENABLE_JOBSYSTEM
         JobHandle _hJob = default;
@@ -230,40 +282,17 @@ namespace SPCR
         Transform _RootBone;
         Quaternion _PreviousRootRotation;
         Vector3 _PreviousRootPosition;
-        int _PointCount;
         int _MaxPointDepth;
-        NativeArray<PointR> _PointsR;
-        NativeArray<PointRW> _PointsRW;
-        NativeArray<Vector3> _PointsP2T;
-        NativeArray<Vector3> _MovableLimitTargets;
-        NativeArray<Constraint> _Constraints;
-        NativeArray<int> _SurfaceConstraints;
-
         Transform[] _PointTransforms;
 
         Transform[] _MovableLimitTargetTransforms;
 
         SPCRJointDynamicsCollider[] _RefColliders;
         Transform[] _CollidersTransforms;
-        NativeArray<ColliderR> _CollidersR;
-        NativeArray<ColliderRW> _CollidersRW;
-
-        /// <summary>
-        /// グループ別のコライダー有効判定フラグ（0/1）。
-        /// 共有コライダープool（R2/R3）のため、<c>_RefColliders</c> の <c>isActiveAndEnabled</c>
-        /// だけではグループごとの有効・無効を表現できない。
-        /// <see cref="UpdateColliderParams"/> で設定した値を保持し、
-        /// 同期処理（<c>Initialize</c> / <c>Simulation</c>）では上書きしない。
-        /// </summary>
         private byte[] _ColliderGroupEnabled = new byte[0];
 
         Transform[] _FlatPlanesTransform;
-        NativeArray<Plane> _FlatPlanes;
-
         SPCRJointDynamicsPointGrabber[] _RefGrabbers;
-        NativeArray<GrabberR> _GrabbersR;
-        NativeArray<GrabberRW> _GrabbersRW;
-        NativeArray<GrabPinR> _GrabPins;
         AngleLimitConfig _AngleLockConfig;
         float _FakeWaveCounter;
 
@@ -274,8 +303,7 @@ namespace SPCR
         private int _settleCount;
         private float _previousStepTime;
         private float _lastSettleTime = -10.0f;
-        private NativeArray<int> _NanResetCounter;
-        private readonly System.Collections.Generic.List<RaisedCapsuleInfo> _settleRaisedCapsules = new System.Collections.Generic.List<RaisedCapsuleInfo>();
+        private System.Collections.Generic.List<RaisedCapsuleInfo> _settleRaisedCapsules = new System.Collections.Generic.List<RaisedCapsuleInfo>();
         private bool[] _settleResolved;
 
         private struct RaisedCapsuleInfo
@@ -295,16 +323,16 @@ namespace SPCR
 
         public string GetDebugTelemetry()
         {
-            if (!_bInitialized || !_PointsRW.IsCreated || _PointCount == 0)
+            if (!_bInitialized || !_owned.PointsRW.IsCreated || _owned.PointCount == 0)
             {
                 return "Not initialized";
             }
 
-            int tipIdx = Mathf.Min(3, _PointCount - 1);
-            var rootRW = _PointsRW[0];
-            var tipRW = _PointsRW[tipIdx];
-            var tipR = (_PointsR.IsCreated && tipIdx < _PointsR.Length) ? _PointsR[tipIdx] : default(PointR);
-            int cstCount = _Constraints.IsCreated ? _Constraints.Length : 0;
+            int tipIdx = Mathf.Min(3, _owned.PointCount - 1);
+            var rootRW = _owned.PointsRW[0];
+            var tipRW = _owned.PointsRW[tipIdx];
+            var tipR = (_owned.PointsR.IsCreated && tipIdx < _owned.PointCount) ? _owned.PointsR[tipIdx] : default(PointR);
+            int cstCount = ConstraintCount;
             Vector3 rootLive = (_PointTransforms != null && _PointTransforms[0] != null) ? _PointTransforms[0].position : Vector3.zero;
             Vector3 tipLive = (_PointTransforms != null && _PointTransforms[tipIdx] != null) ? _PointTransforms[tipIdx].position : Vector3.zero;
             float deltaTip = (tipRW.Position_Current - tipRW.Position_CurrentTransform).magnitude;
@@ -334,16 +362,16 @@ namespace SPCR
                 return true;
             }
 
-            if (maxColliderAngleDeg > 0.0f && _RefColliders != null && _CollidersR.IsCreated && _CollidersRW.IsCreated)
+            if (maxColliderAngleDeg > 0.0f && _RefColliders != null && _owned.CollidersR.IsCreated && _owned.CollidersRW.IsCreated)
             {
-                int len = Mathf.Min(_RefColliders.Length, _CollidersRW.Length);
+                int len = Mathf.Min(_RefColliders.Length, ColliderCount);
                 for (int i = 0; i < len; ++i)
                 {
-                    if (_CollidersR[i].MonitorPoseSnap == 0 || _CollidersR[i].Height <= EPSILON || _CollidersRW[i].Enabled == 0) continue;
+                    if (_owned.CollidersR[i].MonitorPoseSnap == 0 || _owned.CollidersR[i].Height <= EPSILON || _owned.CollidersRW[i].Enabled == 0) continue;
                     var refCol = _RefColliders[i];
                     if (refCol == null || !refCol.isActiveAndEnabled) continue;
                     Vector3 curAxis = refCol.transform.rotation * Vector3.up;
-                    Vector3 prevAxis = _CollidersRW[i].Direction_CurrentTransform * Vector3.up;
+                    Vector3 prevAxis = _owned.CollidersRW[i].Direction_CurrentTransform * Vector3.up;
                     float axisAngle = Vector3.Angle(curAxis, prevAxis);
                     if (axisAngle > 90.0f) axisAngle = 180.0f - axisAngle;
                     if (axisAngle > maxColliderAngleDeg)
@@ -364,53 +392,56 @@ namespace SPCR
             int settleSteps,
             float flareAngleDeg,
             float settleDamping,
-            float constraintShrinkLimit,
+            float normalStepTime,
             bool enableSurfaceCollision,
             float collisionScale,
             int relaxation,
             float ringAntiTwist = 0.35f)
         {
-            if (!_bInitialized || rootTransform == null || _PointCount == 0) return;
+            if (!_bInitialized || rootTransform == null || _owned.PointCount == 0) return;
 
             _settleCount++;
             _lastSettleTime = Time.unscaledTime;
             _previousStepTime = 0.0f;
             WaitJob();
+            _publishedFrame = -1;
+            for (int i = 0; i < MaxGrabPins; ++i) _owned.Pins[i] = default;
+            for (int i = 0; i < _owned.PointCount; ++i) _owned.Work[i] = default;
 
             // 1. Restore initial local transforms (except scale) so fixed roots and rest positions reflect current character pose
-            if (_PointTransforms != null && _PointsR.IsCreated)
+            if (_PointTransforms != null && _owned.PointsR.IsCreated)
             {
-                for (int i = 0; i < _PointCount; ++i)
+                for (int i = 0; i < _owned.PointCount; ++i)
                 {
                     var t = _PointTransforms[i];
                     if (t == null) continue;
-                    var ptR = _PointsR[i];
+                    var ptR = _owned.PointsR[i];
                     t.localRotation = ptR.InitialLocalRotation;
                     t.localPosition = ptR.InitialLocalPosition;
                 }
             }
 
             // 2. Capture current transform positions
-            for (int i = 0; i < _PointCount; ++i)
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
                 Vector3 pos = _PointTransforms[i] != null ? _PointTransforms[i].position : Vector3.zero;
-                var ptRW = _PointsRW[i];
+                var ptRW = _owned.PointsRW[i];
                 ptRW.Position_CurrentTransform = pos;
                 ptRW.Position_PreviousTransform = pos;
                 ptRW.Position_Current = pos;
                 ptRW.Position_Previous = pos;
                 ptRW.Friction = 0.0f;
-                _PointsRW[i] = ptRW;
+                _owned.PointsRW[i] = ptRW;
             }
 
             // 3. Sync colliders, flat planes, and movable limit targets
-            if (_RefColliders != null && _CollidersR.IsCreated && _CollidersRW.IsCreated)
+            if (_RefColliders != null && _owned.CollidersR.IsCreated && _owned.CollidersRW.IsCreated)
             {
-                int len = Mathf.Min(_RefColliders.Length, _CollidersRW.Length);
+                int len = Mathf.Min(_RefColliders.Length, ColliderCount);
                 for (int i = 0; i < len; ++i)
                 {
                     var src = _RefColliders[i];
-                    var dst = _CollidersRW[i];
+                    var dst = _owned.CollidersRW[i];
                     if (src != null)
                     {
                         var t = src.transform;
@@ -420,14 +451,14 @@ namespace SPCR
                         bool groupEnabled = i < _ColliderGroupEnabled.Length
                             ? _ColliderGroupEnabled[i] != 0
                             : src.isActiveAndEnabled;
-                        dst.Enabled = groupEnabled ? 1 : 0;
+                        dst.Enabled = groupEnabled && src.isActiveAndEnabled ? 1 : 0;
                         dst.Position_CurrentTransform = dst.Position_PreviousTransform = t.position;
                         dst.Direction_CurrentTransform = dst.Direction_PreviousTransform = t.rotation;
                         dst.WorldToLocal = t.worldToLocalMatrix;
                         ComputeCapsule(
                             dst.Position_CurrentTransform,
                             dst.Direction_CurrentTransform,
-                            _CollidersR[i].Height,
+                            _owned.CollidersR[i].Height,
                             out dst.Position_Current,
                             out dst.Direction_Current);
                     }
@@ -435,7 +466,7 @@ namespace SPCR
                     {
                         dst.Enabled = 0;
                     }
-                    _CollidersRW[i] = dst;
+                    _owned.CollidersRW[i] = dst;
                 }
             }
 
@@ -445,33 +476,33 @@ namespace SPCR
                 if (flatPlane == null) continue;
                 var plane = new Plane();
                 plane.SetNormalAndPosition(flatPlane.up, flatPlane.position);
-                _FlatPlanes[i] = plane;
+                _owned.FlatPlanes[i] = plane;
             }
 
             for (int i = 0; i < _MovableLimitTargetTransforms?.Length; ++i)
             {
                 var limitTarget = _MovableLimitTargetTransforms[i];
                 if (limitTarget == null) continue;
-                _MovableLimitTargets[i] = limitTarget.position;
+                _owned.MovableLimitTargets[i] = limitTarget.position;
             }
 
             // 4. Compute waist center & skirt up axis from fixed roots and first child segments
             Vector3 waistCenter = Vector3.zero;
             int fixedCount = 0;
             Vector3 restDownSum = Vector3.zero;
-            for (int i = 0; i < _PointCount; ++i)
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
-                if (_PointsR[i].Weight <= EPSILON)
+                if (_owned.PointsR[i].Weight <= EPSILON)
                 {
-                    waistCenter += _PointsRW[i].Position_CurrentTransform;
+                    waistCenter += _owned.PointsRW[i].Position_CurrentTransform;
                     fixedCount++;
                 }
                 else
                 {
-                    int parentIdx = _PointsR[i].Parent;
-                    if (parentIdx >= 0 && parentIdx < _PointCount && _PointsR[parentIdx].Weight <= EPSILON)
+                    int parentIdx = _owned.PointsR[i].Parent;
+                    if (parentIdx >= 0 && parentIdx < _owned.PointCount && _owned.PointsR[parentIdx].Weight <= EPSILON)
                     {
-                        restDownSum += _PointsRW[i].Position_CurrentTransform - _PointsRW[parentIdx].Position_CurrentTransform;
+                        restDownSum += _owned.PointsRW[i].Position_CurrentTransform - _owned.PointsRW[parentIdx].Position_CurrentTransform;
                     }
                 }
             }
@@ -490,21 +521,21 @@ namespace SPCR
 
             // 5. Collect raised/horizontal thigh-like capsules (tilted > ~41 deg from vertical)
             _settleRaisedCapsules.Clear();
-            if (allowLift && !DisableUnbury && _CollidersR.IsCreated && _CollidersRW.IsCreated)
+            if (allowLift && !DisableUnbury && _owned.CollidersR.IsCreated && _owned.CollidersRW.IsCreated)
             {
-                for (int i = 0; i < _CollidersR.Length; ++i)
+                for (int i = 0; i < ColliderCount; ++i)
                 {
-                    if (_CollidersRW[i].Enabled == 0 || _CollidersR[i].MonitorPoseSnap == 0 || _CollidersR[i].IsInverseCollider || _CollidersR[i].Height <= EPSILON)
+                    if (_owned.CollidersRW[i].Enabled == 0 || _owned.CollidersR[i].MonitorPoseSnap == 0 || _owned.CollidersR[i].IsInverseCollider || _owned.CollidersR[i].Height <= EPSILON)
                         continue;
 
-                    Vector3 capVec = _CollidersRW[i].Direction_Current;
+                    Vector3 capVec = _owned.CollidersRW[i].Direction_Current;
                     float capLen = capVec.magnitude;
                     if (capLen <= EPSILON) continue;
                     Vector3 capAxis = capVec / capLen;
                     if (Mathf.Abs(Vector3.Dot(capAxis, upAxis)) >= 0.75f)
                         continue;
 
-                    Vector3 head = _CollidersRW[i].Position_Current;
+                    Vector3 head = _owned.CollidersRW[i].Position_Current;
                     Vector3 tail = head + capVec;
                     bool headCloser = (head - waistCenter).sqrMagnitude <= (tail - waistCenter).sqrMagnitude;
                     Vector3 hipEnd = headCloser ? head : tail;
@@ -520,8 +551,8 @@ namespace SPCR
                         HipEnd = hipEnd,
                         KneeEnd = kneeEnd,
                         ThighHorizDir = horiz,
-                        Radius = _CollidersR[i].Radius,
-                        TailScale = _CollidersR[i].RadiusTailScale
+                        Radius = _owned.CollidersR[i].Radius,
+                        TailScale = _owned.CollidersR[i].RadiusTailScale
                     });
                 }
             }
@@ -536,33 +567,29 @@ namespace SPCR
             }
             else
             {
-                if (_settleResolved == null || _settleResolved.Length < _PointCount)
+                for (int i = 0; i < _owned.PointCount; ++i)
                 {
-                    _settleResolved = new bool[_PointCount];
-                }
-                for (int i = 0; i < _PointCount; ++i)
-                {
-                    _settleResolved[i] = _PointsR[i].Weight <= EPSILON;
+                    _settleResolved[i] = _owned.PointsR[i].Weight <= EPSILON;
                 }
 
                 float extraLiftSin = Mathf.Sin(Mathf.Clamp(flareAngleDeg, 0.0f, 45.0f) * Mathf.Deg2Rad) * 0.25f;
 
-                for (int pass = 0; pass < _PointCount; ++pass)
+                for (int pass = 0; pass < _owned.PointCount; ++pass)
                 {
                     bool anyUpdated = false;
-                    for (int i = 0; i < _PointCount; ++i)
+                    for (int i = 0; i < _owned.PointCount; ++i)
                     {
                         if (_settleResolved[i]) continue;
-                        int p = _PointsR[i].Parent;
-                        if (p < 0 || p >= _PointCount)
+                        int p = _owned.PointsR[i].Parent;
+                        if (p < 0 || p >= _owned.PointCount)
                         {
                             _settleResolved[i] = true;
                             continue;
                         }
                         if (!_settleResolved[p]) continue;
 
-                        Vector3 parentPos = _PointsRW[p].Position_Current;
-                        Vector3 candidate = parentPos + (_PointsRW[i].Position_CurrentTransform - _PointsRW[p].Position_CurrentTransform);
+                        Vector3 parentPos = _owned.PointsRW[p].Position_Current;
+                        Vector3 candidate = parentPos + (_owned.PointsRW[i].Position_CurrentTransform - _owned.PointsRW[p].Position_CurrentTransform);
                         float candY = Vector3.Dot(candidate, upAxis);
 
                         bool overlapped = false;
@@ -586,7 +613,7 @@ namespace SPCR
                             Vector3 diff = candidate - q;
                             Vector3 diffH = diff - upAxis * Vector3.Dot(diff, upAxis);
                             float horizDist = diffH.magnitude;
-                            float effR = rc.Radius * Mathf.Lerp(1.0f, rc.TailScale, t) + _PointsR[i].PointRadius + 0.015f;
+                            float effR = rc.Radius * Mathf.Lerp(1.0f, rc.TailScale, t) + _owned.PointsR[i].PointRadius + 0.015f;
                             float capTopY = Vector3.Dot(q, upAxis) + effR;
 
                             if (horizDist < effR + 0.04f && candY < capTopY)
@@ -603,7 +630,7 @@ namespace SPCR
                         if (overlapped)
                         {
                             float parentY = Vector3.Dot(parentPos, upAxis);
-                            float segLen = Mathf.Max(_PointsR[i].ParentLength, 0.01f);
+                            float segLen = Mathf.Max(_owned.PointsR[i].ParentLength, 0.01f);
                             float dy = Mathf.Clamp(bestTopY - parentY, -segLen * 0.5f, segLen * 0.92f);
                             dy = Mathf.Max(dy, segLen * extraLiftSin);
                             dy = Mathf.Clamp(dy, -segLen * 0.5f, segLen * 0.92f);
@@ -619,11 +646,11 @@ namespace SPCR
                             candidate = parentPos + upAxis * dy + horizDir * dh;
                         }
 
-                        var ptRW = _PointsRW[i];
+                        var ptRW = _owned.PointsRW[i];
                         ptRW.Position_Current = candidate;
                         ptRW.Position_Previous = candidate;
                         ptRW.Friction = 0.0f;
-                        _PointsRW[i] = ptRW;
+                        _owned.PointsRW[i] = ptRW;
                         _settleResolved[i] = true;
                         anyUpdated = true;
                     }
@@ -636,17 +663,18 @@ namespace SPCR
 
             // 7. Synchronously settle cloth onto colliders with gravity + damped Verlet
             float clampedDamping = Mathf.Clamp(settleDamping, 0.3f, 0.98f);
-            float clampedColScale = Mathf.Clamp01(collisionScale <= 0.0f ? 1.0f : collisionScale);
+            float clampedColScale = Mathf.Clamp01(collisionScale);
             int settleRelax = Mathf.Max(3, relaxation);
 
             for (int s = 0; s < steps; ++s)
             {
                 var job = new JobExecuteSimulation();
-                job.IsPaused = false;
-                job.IsSettleMode = true;
+                BindSolverArrays(ref job);
+                job.SettleSteps = steps;
+                job.IsSettleMode = s + 1 < steps;
                 job.AllowAngleLimitInSettle = (s >= steps / 2);
                 job.SettleDamping = clampedDamping;
-                job.StepTime = settleStepTime;
+                job.StepTime = job.IsSettleMode ? settleStepTime : normalStepTime;
                 job.PreviousStepTime = 0.0f;
                 job.SubSteps = 1;
                 job.RootPosition = rootTransform.position;
@@ -655,23 +683,9 @@ namespace SPCR
                 job.RootRotation = rootTransform.rotation;
                 job.PreviousRootRotation = rootTransform.rotation;
                 job.RootRotateLimit = -1.0f;
-                job.CollidersRW = _CollidersRW;
-                job.CollidersR = _CollidersR;
                 job.CollisionScale = clampedColScale;
-                job.PointsP2T = _PointsP2T;
-                job.PointsRW = _PointsRW;
-                job.PointsR = _PointsR;
-                job.GrabbersR = _GrabbersR;
-                job.GrabbersRW = _GrabbersRW;
-                job.GrabPins = _GrabPins;
-                job.MovableLimitTargets = _MovableLimitTargets;
-                job.WindForce = Vector3.zero;
-                job.FlatPlanes = _FlatPlanes;
                 job.EnableSurfaceCollision = enableSurfaceCollision;
-                job.SurfaceConstraints = _SurfaceConstraints;
-                job.Relaxation = settleRelax;
-                job.ConstraintShrinkLimit = constraintShrinkLimit;
-                job.Constraints = _Constraints;
+                job.Relaxation = job.IsSettleMode ? settleRelax : Mathf.Max(1, relaxation);
                 job.BlendRatio = 0.0f;
                 job.IsFakeWave = false;
                 job.FakeWaveSpeed = 0.0f;
@@ -680,14 +694,13 @@ namespace SPCR
                 job.AngleLockConfig = _AngleLockConfig;
                 job.MaxPointDepth = _MaxPointDepth;
                 job.RingAntiTwist = ringAntiTwist;
-                job.NanResetCounter = _NanResetCounter;
                 job.Execute();
             }
 
             // 7. Zero residual velocity and apply settled pose immediately to transforms
-            for (int i = 0; i < _PointCount; ++i)
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
-                var ptRW = _PointsRW[i];
+                var ptRW = _owned.PointsRW[i];
                 if (!IsFinite(ptRW.Position_Current))
                 {
                     ptRW.Position_Current = ptRW.Position_CurrentTransform;
@@ -695,211 +708,439 @@ namespace SPCR
                 ptRW.Position_Previous = ptRW.Position_Current;
                 ptRW.Position_ToTransform = ptRW.Position_Current;
                 ptRW.Friction = 0.0f;
-                _PointsRW[i] = ptRW;
-                _PointsP2T[i] = ptRW.Position_Current;
+                _owned.PointsRW[i] = ptRW;
+                _owned.PointsP2T[i] = ptRW.Position_Current;
             }
 
             _PreviousRootPosition = rootTransform.position;
             _PreviousRootRotation = rootTransform.rotation;
 
             var applyJob = new JobApplySimlationResult();
-            applyJob.PointsR = _PointsR;
-            applyJob.PointsRW = _PointsRW;
-            applyJob.PointsP2T = _PointsP2T;
+            applyJob.PointsR = _owned.PointsR;
+            applyJob.PointsRW = _owned.PointsRW;
+            applyJob.PointsP2T = _owned.PointsP2T;
             applyJob.BlendRatio = 0.0f;
             JobSchedule(_PointTransforms, applyJob);
+            Publish();
         }
 
         public bool IsInitialized => _bInitialized;
-        public int ConstraintCount => _Constraints.IsCreated ? _Constraints.Length : 0;
-        public int PointCount => _PointCount;
-        public int ColliderCount => _CollidersR.IsCreated ? _CollidersR.Length : 0;
+        public int ConstraintCount => _owned.ConstraintCount;
+        public int PointCount => _owned.PointCount;
+        public int ColliderCount => _owned.ColliderCount;
 
-        public void UpdateColliderParams(int index, float radius, float height, float friction, bool isInverse, SPCRJointDynamicsCollider.ColliderForce forceType, bool enabled, float radiusTailScale = 1.0f)
+        public void UpdateColliderParams(int index, float radius, float height, float friction, bool isInverse, SPCRJointDynamicsCollider.ColliderForce forceType, bool enabled, float radiusTailScale = 1.0f, int selfHand = 0)
         {
-            if (!_bInitialized || !_CollidersR.IsCreated || !_CollidersRW.IsCreated) return;
-            if (index < 0 || index >= _CollidersR.Length) return;
-
-            var colR = _CollidersR[index];
+            if (!_bInitialized || !_owned.CollidersR.IsCreated || !_owned.CollidersRW.IsCreated) return;
+            if (index < 0 || index >= ColliderCount) return;
+            WaitJob();
+            var colR = _owned.CollidersR[index];
             colR.Radius = radius;
             colR.RadiusTailScale = radiusTailScale;
             colR.Height = height;
             colR.Friction = friction;
             colR.IsInverseCollider = isInverse;
             colR.ForceType = forceType;
-            _CollidersR[index] = colR;
+            colR.SelfHand = selfHand;
+            _owned.CollidersR[index] = colR;
 
-            var colRW = _CollidersRW[index];
+            var colRW = _owned.CollidersRW[index];
             colRW.Enabled = enabled ? 1 : 0;
-            _CollidersRW[index] = colRW;
-
-            // グループ別の有効判定を保持する（共有コライダープool 対応）。
-            // 同期処理ではこの値が上書きされない。
-            if (_ColliderGroupEnabled.Length != _CollidersR.Length)
-            {
-                var resized = new byte[_CollidersR.Length];
-                Array.Copy(_ColliderGroupEnabled, resized, Math.Min(_ColliderGroupEnabled.Length, resized.Length));
-                _ColliderGroupEnabled = resized;
-            }
+            _owned.CollidersRW[index] = colRW;
             _ColliderGroupEnabled[index] = enabled ? (byte)1 : (byte)0;
         }
 
         public void SetPointDynamicsRatio(int Index, float Ratio)
         {
             if (!_bInitialized) return;
-            if (!_PointsR.IsCreated) return;
-
-            var ptR = _PointsR[Index];
+            if (!_owned.PointsR.IsCreated) return;
+            if ((uint)Index >= (uint)_owned.PointCount) return;
+            WaitJob();
+            var ptR = _owned.PointsR[Index];
             ptR.ForceFadeRatio = Ratio;
-            _PointsR[Index] = ptR;
+            _owned.PointsR[Index] = ptR;
         }
 
         public void SetGravityInPlace(Vector3 gravity)
         {
-            if (!_bInitialized || !_PointsR.IsCreated) return;
+            if (!_bInitialized || !_owned.PointsR.IsCreated) return;
             WaitJob();
 
-            for (int i = 0; i < _PointCount; ++i)
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
-                var ptR = _PointsR[i];
+                var ptR = _owned.PointsR[i];
                 ptR.Gravity = gravity * ptR.GravityScale;
-                _PointsR[i] = ptR;
+                _owned.PointsR[i] = ptR;
             }
         }
 
-        public void SetAllShrinkInPlace(float allShrink)
+        public void SetHorizontalTensionInPlace(float value)
         {
-            if (!_bInitialized || !_PointsR.IsCreated) return;
+            if (!_bInitialized) return;
             WaitJob();
-
-            for (int i = 0; i < _PointCount; ++i)
+            value = float.IsNaN(value) || float.IsInfinity(value) ? 0.65f : Mathf.Clamp01(value);
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
-                var ptR = _PointsR[i];
-                SkirtGrabMath.ApplyAllConstraint(
-                    allShrink, ptR.AllShrinkScale, ptR.AllShrinkMask,
-                    ref ptR.StructuralShrinkVertical, ref ptR.StructuralShrinkHorizontal, ref ptR.ShearShrink,
-                    ref ptR.BendingShrinkVertical, ref ptR.BendingShrinkHorizontal);
-                _PointsR[i] = ptR;
+                var point = _owned.PointsR[i];
+                point.HorizontalTension = value;
+                _owned.PointsR[i] = point;
             }
         }
 
-        public void SetAllStretchInPlace(float allStretch)
+        public void SetHorizontalCompressionInPlace(float value)
         {
-            if (!_bInitialized || !_PointsR.IsCreated) return;
+            if (!_bInitialized) return;
             WaitJob();
-
-            for (int i = 0; i < _PointCount; ++i)
+            value = float.IsNaN(value) || float.IsInfinity(value) ? 0.45f : Mathf.Clamp01(value);
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
-                var ptR = _PointsR[i];
-                SkirtGrabMath.ApplyAllConstraint(
-                    allStretch, ptR.AllStretchScale, ptR.AllStretchMask,
-                    ref ptR.StructuralStretchVertical, ref ptR.StructuralStretchHorizontal, ref ptR.ShearStretch,
-                    ref ptR.BendingStretchVertical, ref ptR.BendingStretchHorizontal);
-                _PointsR[i] = ptR;
+                var point = _owned.PointsR[i];
+                point.HorizontalCompression = value;
+                _owned.PointsR[i] = point;
             }
+        }
+
+        public void SetGrabGlobalTuning(float reachScale, int spreadHops)
+        {
+            _reachScale = float.IsNaN(reachScale) || float.IsInfinity(reachScale)
+                ? 1.05f : Mathf.Clamp(reachScale, 1f, 1.3f);
+            _spreadHops = Mathf.Clamp(spreadHops, 0, 3);
+        }
+
+        static bool SameTarget(GrabPinR a, GrabPinR b)
+        {
+            return a.Active != 0 && b.Active != 0 && a.PointIndex == b.PointIndex &&
+                a.TargetId == b.TargetId && a.SelfHand == b.SelfHand;
+        }
+
+        public void InvalidatePin(int slot, GrabPinR old, GrabPinR next)
+        {
+            if (!_bInitialized || SameTarget(old, next) || (old.Active == 0 && next.Active == 0)) return;
+            WaitJob();
+            _owned.Pins[slot] = default;
+            _published[slot] = default;
+        }
+
+        void Publish()
+        {
+            for (int i = 0; i < MaxGrabPins; ++i) _published[i] = _owned.Pins[i];
+            var residual = _owned.Residuals[0];
+            MovableLimitResidual = residual.Limit;
+            GrabResidual = residual.Pin;
+            ContactResidual = residual.Contact;
+            VerticalResidual = residual.Vertical;
+            ++GrabGeneration;
+            _publishedFrame = Time.frameCount;
+        }
+
+        public bool TryGetGrabPinDebugInfo(int slot, out Vector3 rawTarget, out Vector3 resolvedTarget,
+            out bool valid, bool allowPreviousFrame = false)
+        {
+            valid = false;
+            rawTarget = resolvedTarget = Vector3.zero;
+            int frame = Time.frameCount;
+            if (!_bInitialized || (uint)slot >= MaxGrabPins ||
+                (_publishedFrame != frame && _pausedFrame != frame &&
+                 !(allowPreviousFrame && _publishedFrame >= 0 && _publishedFrame == frame - 1))) return false;
+            var result = _published[slot];
+            valid = result.Valid != 0;
+            rawTarget = result.Raw;
+            resolvedTarget = result.Target;
+            return true;
         }
 
         public void SetGrabPins(GrabPinR[] pins)
         {
-            if (!_bInitialized || !_GrabPins.IsCreated) return;
+            if (!_bInitialized || !_owned.GrabPins.IsCreated) return;
             WaitJob();
 
-            int count = pins != null ? Mathf.Min(pins.Length, _GrabPins.Length) : 0;
+            int count = pins != null ? Mathf.Min(pins.Length, MaxGrabPins) : 0;
             for (int i = 0; i < count; ++i)
             {
-                _GrabPins[i] = pins[i];
+                InvalidatePin(i, _owned.GrabPins[i], pins[i]);
+                _owned.GrabPins[i] = pins[i];
             }
-            for (int i = count; i < _GrabPins.Length; ++i)
+            for (int i = count; i < MaxGrabPins; ++i)
             {
-                _GrabPins[i] = default(GrabPinR);
+                InvalidatePin(i, _owned.GrabPins[i], default);
+                _owned.GrabPins[i] = default(GrabPinR);
             }
+        }
+
+
+        static NativeArray<T> Allocate<T>(int length) where T : struct
+        {
+            return new NativeArray<T>(Math.Max(1, length), Allocator.Persistent, NativeArrayOptions.ClearMemory);
+        }
+
+        static void DisposeOne<T>(ref NativeArray<T> array) where T : struct
+        {
+            if (array.IsCreated) array.Dispose();
+            array = default;
+        }
+
+        static void DisposeOwned(ref Owned p)
+        {
+            DisposeOne(ref p.PointsR);
+            DisposeOne(ref p.PointsRW);
+            DisposeOne(ref p.PointsP2T);
+            DisposeOne(ref p.MovableLimitTargets);
+            DisposeOne(ref p.Constraints);
+            DisposeOne(ref p.SurfaceConstraints);
+            DisposeOne(ref p.CollidersR);
+            DisposeOne(ref p.CollidersRW);
+            DisposeOne(ref p.FlatPlanes);
+            DisposeOne(ref p.GrabbersR);
+            DisposeOne(ref p.GrabbersRW);
+            DisposeOne(ref p.GrabPins);
+            DisposeOne(ref p.NanResetCounter);
+            DisposeOne(ref p.ConstraintLambdas);
+            DisposeOne(ref p.HorizAdjStart);
+            DisposeOne(ref p.HorizAdjIdx);
+            DisposeOne(ref p.PointRootIds);
+            DisposeOne(ref p.Queue);
+            DisposeOne(ref p.States);
+            DisposeOne(ref p.Work);
+            DisposeOne(ref p.Pins);
+            DisposeOne(ref p.Order);
+            DisposeOne(ref p.Residuals);
+            p = default;
+        }
+
+        static void AllocatePoints(ref Owned p, int n, int movable, int surfaces, int colliders, int planes, int grabbers)
+        {
+            p.PointCount = n;
+            p.ColliderCount = colliders;
+            p.PlaneCount = planes;
+            p.GrabberCount = grabbers;
+            p.SurfaceCount = surfaces;
+            p.PointsR = Allocate<PointR>(n);
+            p.PointsRW = Allocate<PointRW>(n);
+            p.PointsP2T = Allocate<Vector3>(n);
+            p.MovableLimitTargets = Allocate<Vector3>(movable);
+            p.SurfaceConstraints = Allocate<int>(p.SurfaceCount);
+            p.CollidersR = Allocate<ColliderR>(p.ColliderCount);
+            p.CollidersRW = Allocate<ColliderRW>(p.ColliderCount);
+            p.FlatPlanes = Allocate<Plane>(p.PlaneCount);
+            p.GrabbersR = Allocate<GrabberR>(p.GrabberCount);
+            p.GrabbersRW = Allocate<GrabberRW>(p.GrabberCount);
+            p.GrabPins = Allocate<GrabPinR>(MaxGrabPins);
+            p.NanResetCounter = Allocate<int>(1);
+            p.Queue = Allocate<int>(n);
+            p.States = Allocate<Xpbd.GrabState>(n);
+            p.Work = Allocate<PointWork>(n);
+            p.Pins = Allocate<PinWork>(MaxGrabPins);
+            p.Order = Allocate<int>(MaxGrabPins);
+            p.Residuals = Allocate<Residual>(1);
+        }
+
+        struct TablePending
+        {
+            public NativeArray<Constraint> Constraints;
+            public NativeArray<float> ConstraintLambdas;
+            public NativeArray<int> HorizAdjStart;
+            public NativeArray<int> HorizAdjIdx;
+            public NativeArray<int> PointRootIds;
+            public int ConstraintCount, NonVerticalCount, AdjCount, RootCount, RestGeneration;
+            public bool Loop, ComputeHorizontal, Rigid;
+        }
+
+        static void DisposeTable(ref TablePending t)
+        {
+            DisposeOne(ref t.Constraints);
+            DisposeOne(ref t.ConstraintLambdas);
+            DisposeOne(ref t.HorizAdjStart);
+            DisposeOne(ref t.HorizAdjIdx);
+            DisposeOne(ref t.PointRootIds);
+            t = default;
+        }
+
+        static void BuildTablePending(ref TablePending t, NativeArray<PointR> pointsR, NativeArray<int> surfaceConstraints,
+            int n, int surfaceCount, ConstraintTable table)
+        {
+            t.RestGeneration = table.RestGeneration;
+            t.NonVerticalCount = table.NonVerticalCount;
+            t.ConstraintCount = table.Edges.Length;
+            t.Rigid = table.Rigid;
+            t.ComputeHorizontal = table.ComputeHorizontal;
+            t.Loop = table.Loop;
+            t.RootCount = table.Roots.Length;
+            if ((uint)t.NonVerticalCount > (uint)t.ConstraintCount) throw new ArgumentException("Invalid block boundary");
+            t.Constraints = Allocate<Constraint>(t.ConstraintCount);
+            t.ConstraintLambdas = Allocate<float>(t.ConstraintCount);
+            for (int i = 0; i < t.ConstraintCount; ++i)
+            {
+                var edge = table.Edges[i];
+                if ((uint)edge.IndexA >= (uint)n || (uint)edge.IndexB >= (uint)n ||
+                    edge.IndexA == edge.IndexB || !(edge.Length >= 0f) || float.IsInfinity(edge.Length) ||
+                    (edge.Type == SPCRJointDynamicsController.ConstraintType.Structural_Vertical) != (i >= t.NonVerticalCount) ||
+                    (i >= t.NonVerticalCount && pointsR[edge.IndexB].Parent != edge.IndexA))
+                    throw new ArgumentException("Invalid constraint");
+                t.Constraints[i] = edge;
+                t.ConstraintLambdas[i] = 0f;
+            }
+            t.PointRootIds = Allocate<int>(n);
+            var fixedPoints = new bool[n];
+            for (int i = 0; i < n; ++i) t.PointRootIds[i] = -1;
+            for (int i = 0; i < t.RootCount; ++i)
+            {
+                int root = table.Roots[i];
+                if ((uint)root >= (uint)n || pointsR[root].Parent != -1 || t.PointRootIds[root] != -1)
+                    throw new ArgumentException("Invalid root");
+                t.PointRootIds[root] = i;
+            }
+            for (int i = 0; i < n; ++i)
+            {
+                var point = pointsR[i];
+                if (point.Parent >= i || point.Parent < -1 || point.Child < -1 || point.Child >= n ||
+                    !(point.ParentLength >= 0f) || float.IsInfinity(point.ParentLength))
+                    throw new ArgumentException("Invalid parent-first point order");
+                if (point.Parent >= 0) t.PointRootIds[i] = t.PointRootIds[point.Parent];
+                if (t.PointRootIds[i] < 0) throw new ArgumentException("Missing root");
+                fixedPoints[i] = point.Weight <= 0;
+            }
+            for (int i = 0; i < surfaceCount; ++i)
+                if ((uint)surfaceConstraints[i] >= (uint)n) throw new ArgumentException("Invalid surface");
+            var edges = table.Horizontal;
+            var next = new int[edges.Length];
+            var start = new int[checked(n + 1)];
+            int e = Xpbd.BuildHorizontalCsr(n, fixedPoints, edges, edges.Length, next, start, null);
+            t.AdjCount = checked(2 * e);
+            var idx = new int[t.AdjCount];
+            Xpbd.BuildHorizontalCsr(n, fixedPoints, edges, edges.Length, next, start, idx);
+            t.HorizAdjStart = Allocate<int>(start.Length);
+            t.HorizAdjIdx = Allocate<int>(t.AdjCount);
+            for (int i = 0; i <= n; ++i) t.HorizAdjStart[i] = start[i];
+            for (int i = 0; i < t.AdjCount; ++i) t.HorizAdjIdx[i] = idx[i];
+        }
+
+        static void BuildTable(ref Owned p, ConstraintTable table)
+        {
+            var t = new TablePending();
+            try
+            {
+                BuildTablePending(ref t, p.PointsR, p.SurfaceConstraints, p.PointCount, p.SurfaceCount, table);
+                p.Constraints = t.Constraints;
+                p.ConstraintLambdas = t.ConstraintLambdas;
+                p.HorizAdjStart = t.HorizAdjStart;
+                p.HorizAdjIdx = t.HorizAdjIdx;
+                p.PointRootIds = t.PointRootIds;
+                p.ConstraintCount = t.ConstraintCount;
+                p.NonVerticalCount = t.NonVerticalCount;
+                p.AdjCount = t.AdjCount;
+                p.RootCount = t.RootCount;
+                p.RestGeneration = t.RestGeneration;
+                p.Loop = t.Loop;
+                p.ComputeHorizontal = t.ComputeHorizontal;
+                p.Rigid = t.Rigid;
+                t = default;
+            }
+            finally { DisposeTable(ref t); }
+        }
+
+        void SwapTable(ref TablePending pending)
+        {
+            var old = new TablePending
+            {
+                Constraints = _owned.Constraints,
+                ConstraintLambdas = _owned.ConstraintLambdas,
+                HorizAdjStart = _owned.HorizAdjStart,
+                HorizAdjIdx = _owned.HorizAdjIdx,
+                PointRootIds = _owned.PointRootIds
+            };
+            _owned.Constraints = pending.Constraints;
+            _owned.ConstraintLambdas = pending.ConstraintLambdas;
+            _owned.HorizAdjStart = pending.HorizAdjStart;
+            _owned.HorizAdjIdx = pending.HorizAdjIdx;
+            _owned.PointRootIds = pending.PointRootIds;
+            _owned.ConstraintCount = pending.ConstraintCount;
+            _owned.NonVerticalCount = pending.NonVerticalCount;
+            _owned.AdjCount = pending.AdjCount;
+            _owned.RootCount = pending.RootCount;
+            _owned.RestGeneration = pending.RestGeneration;
+            _owned.Loop = pending.Loop;
+            _owned.ComputeHorizontal = pending.ComputeHorizontal;
+            _owned.Rigid = pending.Rigid;
+            pending = old;
+            Array.Clear(_published, 0, MaxGrabPins);
+            _publishedFrame = -1;
+            MovableLimitResidual = GrabResidual = ContactResidual = VerticalResidual = 0;
+        }
+
+        void SwapOwned(ref Owned pending)
+        {
+            var old = _owned;
+            _owned = pending;
+            pending = old;
+            Array.Clear(_published, 0, MaxGrabPins);
+            _publishedFrame = -1;
+            MovableLimitResidual = GrabResidual = ContactResidual = VerticalResidual = 0;
+        }
+
+        static PointR Parameters(Point src, PointR ptR)
+        {
+            ptR.Parent = src.Parent;
+            ptR.Child = src.Child;
+            ptR.Depth = src.Depth;
+            ptR.AppyInvertCollision = src.AppyInvertCollision;
+            ptR.MovableLimitIndex = src.MovableLimitIndex;
+            ptR.MovableLimitRadius = src.MovableLimitRadius;
+            ptR.Weight = src.Weight;
+            ptR.Mass = src.Mass;
+            ptR.Resistance = src.Resistance;
+            ptR.Hardness = src.Hardness;
+            ptR.FrictionScale = src.FrictionScale;
+
+            ptR.PointRadius = src.PointRadius;
+            ptR.LimitPower = src.LimitPower;
+            ptR.HasSingularParentScale = src.HasSingularParentScale;
+
+            ptR.Gravity = src.Gravity;
+            ptR.GravityScale = src.GravityScale;
+            ptR.WindForceScale = src.WindForceScale;
+            ptR.FakeWavePower = src.FakeWavePower;
+            ptR.FakeWaveFreq = src.FakeWaveFreq;
+            ptR.BoneAxis = src.BoneAxis;
+            ptR.HorizontalTension = src.HorizontalTension;
+            ptR.HorizontalCompression = src.HorizontalCompression;
+            ptR.ShearStiffness = src.ShearStiffness;
+            ptR.BendingVertical = src.BendingVertical;
+            ptR.BendingHorizontal = src.BendingHorizontal;
+            ptR.VerticalStiffness = src.VerticalStiffness;
+            ptR.HorizontalSlack = src.HorizontalSlack;
+            return ptR;
         }
 
         public bool Initialize(
             Transform RootBone,
             Point[] Points, Transform[] PointTransforms, Transform[] MovableLimitTargetTransforms,
-            Constraint[][] Constraints,
+            ConstraintTable Constraints,
             SPCRJointDynamicsCollider[] Colliders, SPCRJointDynamicsPointGrabber[] Grabbers,
             Transform[] FlatPlanes,
             SPCRJointDynamicsController.SPCRJointDynamicsSurfaceFace[] SurfaceConstraints,
             AngleLimitConfig AngleLockConfig)
         {
-            Uninitialize();
-
-            if (RootBone == null)
-            {
-                Debug.LogError("SPCRJointDynamics: RootBone is null!!!");
-                return false;
-            }
-
-            _RootBone = RootBone;
-            _PreviousRootRotation = _RootBone.rotation;
-            _PreviousRootPosition = _RootBone.position;
-            _PointCount = Points.Length;
-            _PointTransforms = PointTransforms;
-            _FlatPlanesTransform = FlatPlanes;
-            _MovableLimitTargetTransforms = MovableLimitTargetTransforms;
-            _AngleLockConfig = AngleLockConfig;
-            _previousStepTime = 0.0f;
-
+            WaitJob();
+            if (_retiring || RootBone == null || Points.Length != PointTransforms.Length) return false;
+            var pending = new Owned();
             try
             {
-                _NanResetCounter = new NativeArray<int>(1, Allocator.Persistent, NativeArrayOptions.ClearMemory);
-                _PointsR = new NativeArray<PointR>(_PointCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                _PointsRW = new NativeArray<PointRW>(_PointCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                _PointsP2T = new NativeArray<Vector3>(_PointCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-
-                _MaxPointDepth = 0;
+                var rotation = RootBone.rotation;
+                var position = RootBone.position;
+                int maxDepth = 0;
+                var resolved = new bool[Points.Length];
+                var raised = new System.Collections.Generic.List<RaisedCapsuleInfo>(Colliders.Length);
+                var colliderTransforms = new Transform[Colliders.Length];
+                var enabled = new byte[Colliders.Length];
+                AllocatePoints(ref pending, Points.Length, MovableLimitTargetTransforms.Length,
+                    checked(SurfaceConstraints.Length * 6), Colliders.Length, FlatPlanes.Length, Grabbers.Length);
                 for (int i = 0; i < Points.Length; ++i)
                 {
                     var src = Points[i];
-
-                    var ptR = new PointR();
-                    var ptRW = new PointRW();
-
-                    ptR.Parent = src.Parent;
-                    ptR.Child = src.Child;
-                    ptR.Depth = src.Depth;
-                    if (src.Depth > _MaxPointDepth) _MaxPointDepth = src.Depth;
-
-                    ptR.AppyInvertCollision = src.AppyInvertCollision;
-                    ptR.MovableLimitIndex = src.MovableLimitIndex;
-                    ptR.MovableLimitRadius = src.MovableLimitRadius;
-                    ptR.Weight = src.Weight;
-                    ptR.Mass = src.Mass;
-                    ptR.Resistance = src.Resistance;
-                    ptR.Hardness = src.Hardness;
-                    ptR.FrictionScale = src.FrictionScale;
-
-                    ptR.SliderJointLength = src.SliderJointLength * 0.5f;
+                    var ptR = Parameters(src, default);
                     ptR.ParentLength = src.ParentLength;
-
-                    ptR.StructuralShrinkHorizontal = src.StructuralShrinkHorizontal * 0.5f;
-                    ptR.StructuralStretchHorizontal = src.StructuralStretchHorizontal * 0.5f;
-                    ptR.StructuralShrinkVertical = src.StructuralShrinkVertical * 0.5f;
-                    ptR.StructuralStretchVertical = src.StructuralStretchVertical * 0.5f;
-                    ptR.ShearShrink = src.ShearShrink * 0.5f;
-                    ptR.ShearStretch = src.ShearStretch * 0.5f;
-                    ptR.BendingShrinkHorizontal = src.BendingShrinkHorizontal * 0.5f;
-                    ptR.BendingStretchHorizontal = src.BendingStretchHorizontal * 0.5f;
-                    ptR.BendingShrinkVertical = src.BendingShrinkVertical * 0.5f;
-                    ptR.BendingStretchVertical = src.BendingStretchVertical * 0.5f;
-                    ptR.ForceFadeRatio = 0.0f;
-                    ptR.PointRadius = src.PointRadius;
-                    ptR.LimitPower = src.LimitPower;
-                    ptR.HasSingularParentScale = src.HasSingularParentScale;
-
-                    ptR.Gravity = src.Gravity;
-                    ptR.GravityScale = src.GravityScale;
-                    ptR.AllShrinkScale = src.AllShrinkScale;
-                    ptR.AllStretchScale = src.AllStretchScale;
-                    ptR.AllShrinkMask = src.AllShrinkMask;
-                    ptR.AllStretchMask = src.AllStretchMask;
-                    ptR.WindForceScale = src.WindForceScale;
-                    ptR.FakeWavePower = src.FakeWavePower;
-                    ptR.FakeWaveFreq = src.FakeWaveFreq;
-                    ptR.BoneAxis = src.BoneAxis;
-
+                    maxDepth = Math.Max(maxDepth, src.Depth);
+                    var ptRW = new PointRW();
                     ptR.InitialLocalScale = PointTransforms[i].localScale;
                     ptR.InitialLocalRotation = PointTransforms[i].localRotation;
                     ptR.InitialLocalPosition = PointTransforms[i].localPosition;
@@ -915,70 +1156,30 @@ namespace SPCR
                     ptRW.GrabberIndex = -1;
                     ptRW.GrabberDistance = 0.0f;
 
-                    _PointsR[i] = ptR;
-                    _PointsRW[i] = ptRW;
+                    pending.PointsR[i] = ptR;
+                    pending.PointsRW[i] = ptRW;
                 }
-
-                {
-                    _MovableLimitTargets = new NativeArray<Vector3>(MovableLimitTargetTransforms.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                }
-
-                {
-                    int TotalCount = 0;
-                    for (int i = 0; i < Constraints.Length; ++i)
-                    {
-                        TotalCount += Constraints[i].Length;
-                    }
-                    int index = 0;
-                    _Constraints = new NativeArray<Constraint>(TotalCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                    for (int i = 0; i < Constraints.Length; ++i)
-                    {
-                        var constraint = Constraints[i];
-                        for (int j = 0; j < constraint.Length; ++j)
-                        {
-                            _Constraints[index++] = constraint[j];
-                        }
-                    }
-                }
-
                 {
                     int index = 0;
-                    _SurfaceConstraints = new NativeArray<int>(SurfaceConstraints.Length * 6, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
                     for (int i = 0; i < SurfaceConstraints.Length; ++i)
                     {
                         var Src = SurfaceConstraints[i];
 
-                        _SurfaceConstraints[index++] = Src.PointA._Index;
-                        _SurfaceConstraints[index++] = Src.PointB._Index;
-                        _SurfaceConstraints[index++] = Src.PointC._Index;
-                        _SurfaceConstraints[index++] = Src.PointC._Index;
-                        _SurfaceConstraints[index++] = Src.PointD._Index;
-                        _SurfaceConstraints[index++] = Src.PointA._Index;
+                        pending.SurfaceConstraints[index++] = Src.PointA._Index;
+                        pending.SurfaceConstraints[index++] = Src.PointB._Index;
+                        pending.SurfaceConstraints[index++] = Src.PointC._Index;
+                        pending.SurfaceConstraints[index++] = Src.PointC._Index;
+                        pending.SurfaceConstraints[index++] = Src.PointD._Index;
+                        pending.SurfaceConstraints[index++] = Src.PointA._Index;
                     }
                 }
-
+                BuildTable(ref pending, Constraints);
                 {
-                    _RefColliders = Colliders;
-                    _CollidersTransforms = new Transform[_RefColliders.Length];
-                    for (int i = 0; i < _RefColliders.Length; ++i)
-                    {
-                        if (_RefColliders[i] == null)
-                        {
-                            Debug.LogError("SPCRJointDynamics: ColliderR [" + i + "] is null!!!");
-                            DisposeNativeArrays();
-                            return false;
-                        }
-                        _CollidersTransforms[i] = _RefColliders[i].transform;
-                    }
-
-                    _CollidersR = new NativeArray<ColliderR>(Colliders.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                    _CollidersRW = new NativeArray<ColliderRW>(Colliders.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                    // グループ別有効判定の初期値はプロキシ活性（従来挙動）に合わせる。
-                    // 以降は UpdateColliderParams がグループ別の値を設定する。
-                    _ColliderGroupEnabled = new byte[Colliders.Length];
                     for (int i = 0; i < Colliders.Length; ++i)
                     {
                         var src = Colliders[i];
+                        if (src == null) return false;
+                        colliderTransforms[i] = src.transform;
                         var colR = new ColliderR();
                         var colRW = new ColliderRW();
 
@@ -991,7 +1192,7 @@ namespace SPCR
                         colR.ForceType = src._SurfaceColliderForce;
 
                         colRW.Enabled = src.isActiveAndEnabled ? 1 : 0;
-                        _ColliderGroupEnabled[i] = src.isActiveAndEnabled ? (byte)1 : (byte)0;
+                        enabled[i] = src.isActiveAndEnabled ? (byte)1 : (byte)0;
 
                         colRW.Position_CurrentTransform = src.transform.position;
                         colRW.Position_PreviousTransform = src.transform.position;
@@ -1005,98 +1206,73 @@ namespace SPCR
 
                         colRW.LocalBounds = new Bounds();
 
-                        _CollidersR[i] = colR;
-                        _CollidersRW[i] = colRW;
+                        pending.CollidersR[i] = colR;
+                        pending.CollidersRW[i] = colRW;
                     }
-                }
-
-                {
-                    _RefGrabbers = Grabbers;
-
-                    _GrabbersR = new NativeArray<GrabberR>(Grabbers.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                    _GrabbersRW = new NativeArray<GrabberRW>(Grabbers.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
                     for (int i = 0; i < Grabbers.Length; ++i)
                     {
-                        var src = _RefGrabbers[i];
-                        if (src == null)
-                        {
-                            Debug.LogError("SPCRJointDynamics: GrabberR [" + i + "] is null!!!");
-                            DisposeNativeArrays();
-                            return false;
-                        }
-
+                        var src = Grabbers[i];
+                        if (src == null) return false;
                         var grabber = new GrabberR();
 
                         grabber.Radius = src.Radius;
                         grabber.Force = src.Force;
 
-                        _GrabbersR[i] = grabber;
+                        pending.GrabbersR[i] = grabber;
                     }
                 }
-
-                {
-                    _FlatPlanes = new NativeArray<Plane>(_FlatPlanesTransform.Length, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                }
-
-                {
-                    _GrabPins = new NativeArray<GrabPinR>(MaxGrabPins, Allocator.Persistent, NativeArrayOptions.ClearMemory);
-                }
+                SwapOwned(ref pending);
+                _RootBone = RootBone;
+                _PreviousRootRotation = rotation;
+                _PreviousRootPosition = position;
+                _PointTransforms = PointTransforms;
+                _MovableLimitTargetTransforms = MovableLimitTargetTransforms;
+                _FlatPlanesTransform = FlatPlanes;
+                _RefColliders = Colliders;
+                _CollidersTransforms = colliderTransforms;
+                _ColliderGroupEnabled = enabled;
+                _RefGrabbers = Grabbers;
+                _settleResolved = resolved;
+                _settleRaisedCapsules = raised;
+                _MaxPointDepth = maxDepth;
+                _AngleLockConfig = AngleLockConfig;
+                _previousStepTime = 0;
+                _bInitialized = true;
+                return true;
             }
-            catch
-            {
-                DisposeNativeArrays();
-                throw;
-            }
-
-            _bInitialized = true;
-
-            return true;
+            finally { DisposeOwned(ref pending); }
         }
 
         public void Uninitialize()
         {
-            if (!_bInitialized) return;
+            if (!_bInitialized && !_retiring) return;
+            _retiring = true;
             _bInitialized = false;
-
+            _publishedFrame = -1;
             WaitJob();
 
             try
             {
-                if (_PointsRW.IsCreated && _PointsR.IsCreated && _PointTransforms != null)
+                if (_owned.PointsRW.IsCreated && _owned.PointsR.IsCreated && _PointTransforms != null)
                 {
-                    int len = Mathf.Min(_PointsRW.Length, _PointTransforms.Length);
+                    int len = Mathf.Min(_owned.PointCount, _PointTransforms.Length);
                     for (int i = 0; i < len; ++i)
                     {
                         var t = _PointTransforms[i];
                         if (t != null)
                         {
-                            t.localPosition = _PointsR[i].InitialLocalPosition;
-                            t.localRotation = _PointsR[i].InitialLocalRotation;
+                            t.localPosition = _owned.PointsR[i].InitialLocalPosition;
+                            t.localRotation = _owned.PointsR[i].InitialLocalRotation;
                         }
                     }
                 }
             }
             finally
             {
-                DisposeNativeArrays();
+                DisposeOwned(ref _owned);
+                _retiring = false;
+                GrabResidual = MovableLimitResidual = ContactResidual = VerticalResidual = 0;
             }
-        }
-
-        void DisposeNativeArrays()
-        {
-            if (_NanResetCounter.IsCreated) _NanResetCounter.Dispose();
-            if (_Constraints.IsCreated) _Constraints.Dispose();
-            if (_SurfaceConstraints.IsCreated) _SurfaceConstraints.Dispose();
-            if (_GrabbersR.IsCreated) _GrabbersR.Dispose();
-            if (_GrabbersRW.IsCreated) _GrabbersRW.Dispose();
-            if (_GrabPins.IsCreated) _GrabPins.Dispose();
-            if (_CollidersR.IsCreated) _CollidersR.Dispose();
-            if (_CollidersRW.IsCreated) _CollidersRW.Dispose();
-            if (_MovableLimitTargets.IsCreated) _MovableLimitTargets.Dispose();
-            if (_PointsR.IsCreated) _PointsR.Dispose();
-            if (_PointsRW.IsCreated) _PointsRW.Dispose();
-            if (_PointsP2T.IsCreated) _PointsP2T.Dispose();
-            if (_FlatPlanes.IsCreated) _FlatPlanes.Dispose();
         }
 
         void WaitJob()
@@ -1107,198 +1283,187 @@ namespace SPCR
 #endif//ENABLE_JOBSYSTEM
         }
 
-        public void Reset(Constraint[][] Constraints, Matrix4x4 LocalToWorldMatrix)
+        public void Reset(ConstraintTable table, GrabPinR[] pins)
         {
             if (!_bInitialized) return;
             WaitJob();
-
-            _previousStepTime = 0.0f;
-
-            int totalCount = 0;
-            for (int i = 0; i < Constraints.Length; ++i)
+            if (table.RestGeneration != _owned.RestGeneration) throw new ArgumentException("Stale rest generation");
+            var pending = new TablePending();
+            try
             {
-                totalCount += Constraints[i].Length;
-            }
-            if (!_Constraints.IsCreated || _Constraints.Length != totalCount)
-            {
-                if (_Constraints.IsCreated) _Constraints.Dispose();
-                _Constraints = new NativeArray<Constraint>(totalCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-            }
+                BuildTablePending(ref pending, _owned.PointsR, _owned.SurfaceConstraints,
+                    _owned.PointCount, _owned.SurfaceCount, table);
+                var rotation = _RootBone.rotation;
+                var position = _RootBone.position;
+                SwapTable(ref pending);
 
-            int index = 0;
-            for (int i = 0; i < Constraints.Length; ++i)
-            {
-                var constraint = Constraints[i];
-                for (int j = 0; j < constraint.Length; ++j)
+                for (int i = 0; i < MaxGrabPins; ++i)
                 {
-                    _Constraints[index++] = constraint[j];
+                    _owned.GrabPins[i] = pins[i];
+                    _owned.Pins[i] = default;
                 }
-            }
-
-            for (int i = 0; i < _PointsRW.Length; ++i)
-            {
-                var SrcT = _PointTransforms[i];
-                var Dst = _PointsRW[i];
-                Dst.Position_Current = SrcT.position;
-                Dst.Position_Previous = SrcT.position;
-                Dst.Position_CurrentTransform = SrcT.position;
-                Dst.Position_PreviousTransform = SrcT.position;
-                Dst.FakeWindDirection = Vector3.forward;
-                _PointsRW[i] = Dst;
-            }
-
-            if (_RefColliders != null)
-            {
-                for (int i = 0; i < _RefColliders.Length; ++i)
+                for (int i = 0; i < _owned.PointCount; ++i)
                 {
-                    var Src = _RefColliders[i];
-                    if (Src == null) continue;
-                    var SrcT = Src.transform;
-                    if (SrcT == null) continue;
-
-                    var Dst = _CollidersRW[i];
-
-                    Dst.Position_CurrentTransform = Dst.Position_PreviousTransform = SrcT.position;
-                    Dst.Direction_CurrentTransform = Dst.Direction_PreviousTransform = SrcT.rotation;
-
-                    ComputeCapsule(
-                        Dst.Position_CurrentTransform,
-                        Dst.Direction_CurrentTransform,
-                        Src.HeightRaw > EPSILON ? Src.HeightRaw : 0.0f,
-                        out Dst.Position_Current,
-                        out Dst.Direction_Current);
-
-                    _CollidersRW[i] = Dst;
+                    var pos = _PointTransforms[i].position;
+                    _owned.PointsRW[i] = new PointRW
+                    {
+                        Position_Current = pos, Position_Previous = pos, Position_CurrentTransform = pos,
+                        Position_PreviousTransform = pos, Position_ToTransform = pos, GrabberIndex = -1,
+                        FakeWindDirection = Vector3.forward
+                    };
+                    _owned.PointsP2T[i] = pos;
+                    _owned.Work[i] = default;
                 }
-            }
-
-            if (_MovableLimitTargetTransforms != null)
-            {
-                for (int i = 0; i < _MovableLimitTargetTransforms.Length; ++i)
+                if (_RefColliders != null)
                 {
-                    var target = _MovableLimitTargetTransforms[i];
-                    if (target == null) continue;
-                    _MovableLimitTargets[i] = target.position;
-                }
-            }
+                    int len = Mathf.Min(_RefColliders.Length, _owned.ColliderCount);
+                    for (int i = 0; i < len; ++i)
+                    {
+                        var Src = _RefColliders[i];
+                        if (Src == null) continue;
+                        var SrcT = Src.transform;
+                        if (SrcT == null) continue;
 
-            _PreviousRootRotation = _RootBone.rotation;
-            _PreviousRootPosition = _RootBone.position;
+                        var Dst = _owned.CollidersRW[i];
+
+                        Dst.Position_CurrentTransform = Dst.Position_PreviousTransform = SrcT.position;
+                        Dst.Direction_CurrentTransform = Dst.Direction_PreviousTransform = SrcT.rotation;
+
+                        ComputeCapsule(
+                            Dst.Position_CurrentTransform,
+                            Dst.Direction_CurrentTransform,
+                            Src.HeightRaw > EPSILON ? Src.HeightRaw : 0.0f,
+                            out Dst.Position_Current,
+                            out Dst.Direction_Current);
+
+                        _owned.CollidersRW[i] = Dst;
+                    }
+                }
+
+                if (_MovableLimitTargetTransforms != null)
+                {
+                    int len = Mathf.Min(_MovableLimitTargetTransforms.Length, _owned.MovableLimitTargets.Length);
+                    for (int i = 0; i < len; ++i)
+                    {
+                        var target = _MovableLimitTargetTransforms[i];
+                        if (target == null) continue;
+                        _owned.MovableLimitTargets[i] = target.position;
+                    }
+                }
+                _previousStepTime = 0;
+                _PreviousRootRotation = rotation;
+                _PreviousRootPosition = position;
+            }
+            finally { DisposeTable(ref pending); }
         }
 
-        public void UpdateRuntimeParameters(Point[] Points, AngleLimitConfig AngleLockConfig, Constraint[][] Constraints)
+        public void UpdateRuntimeParameters(Point[] points, AngleLimitConfig angles, ConstraintTable table)
         {
-            if (!_bInitialized || !_PointsR.IsCreated || Points == null || Points.Length != _PointCount) return;
-
+            if (!_bInitialized) return;
             WaitJob();
-
-            _AngleLockConfig = AngleLockConfig;
-            _MaxPointDepth = 0;
-
-            for (int i = 0; i < _PointCount; ++i)
+            int n = _owned.PointCount;
+            if (points == null || points.Length != n) throw new ArgumentException("Point count changed");
+            if (table.RestGeneration != _owned.RestGeneration) throw new ArgumentException("Stale rest generation");
+            for (int i = 0; i < n; ++i)
             {
-                var src = Points[i];
-                var ptR = _PointsR[i];
-                ptR.Depth = src.Depth;
-                if (src.Depth > _MaxPointDepth) _MaxPointDepth = src.Depth;
-                ptR.Mass = src.Mass;
-                ptR.Resistance = src.Resistance;
-                ptR.Hardness = src.Hardness;
-                ptR.FrictionScale = src.FrictionScale;
-                ptR.SliderJointLength = src.SliderJointLength * 0.5f;
-                ptR.StructuralShrinkHorizontal = src.StructuralShrinkHorizontal * 0.5f;
-                ptR.StructuralStretchHorizontal = src.StructuralStretchHorizontal * 0.5f;
-                ptR.StructuralShrinkVertical = src.StructuralShrinkVertical * 0.5f;
-                ptR.StructuralStretchVertical = src.StructuralStretchVertical * 0.5f;
-                ptR.ShearShrink = src.ShearShrink * 0.5f;
-                ptR.ShearStretch = src.ShearStretch * 0.5f;
-                ptR.BendingShrinkHorizontal = src.BendingShrinkHorizontal * 0.5f;
-                ptR.BendingStretchHorizontal = src.BendingStretchHorizontal * 0.5f;
-                ptR.BendingShrinkVertical = src.BendingShrinkVertical * 0.5f;
-                ptR.BendingStretchVertical = src.BendingStretchVertical * 0.5f;
-                ptR.PointRadius = src.PointRadius;
-                ptR.LimitPower = src.LimitPower;
-                ptR.MovableLimitRadius = src.MovableLimitRadius;
-                ptR.HasSingularParentScale = src.HasSingularParentScale;
-                ptR.Gravity = src.Gravity;
-                ptR.GravityScale = src.GravityScale;
-                ptR.AllShrinkScale = src.AllShrinkScale;
-                ptR.AllStretchScale = src.AllStretchScale;
-                ptR.AllShrinkMask = src.AllShrinkMask;
-                ptR.AllStretchMask = src.AllStretchMask;
-                ptR.WindForceScale = src.WindForceScale;
-                ptR.FakeWavePower = src.FakeWavePower;
-                ptR.FakeWaveFreq = src.FakeWaveFreq;
-                _PointsR[i] = ptR;
+                var current = _owned.PointsR[i];
+                if (points[i].Parent != current.Parent || points[i].Child != current.Child ||
+                    points[i].Depth != current.Depth || points[i].Weight != current.Weight)
+                    throw new ArgumentException("Point topology changed. Reinitialize first.");
             }
-
-            if (Constraints != null)
+            var pending = new TablePending();
+            try
             {
-                int totalCount = 0;
-                for (int i = 0; i < Constraints.Length; ++i)
+                BuildTablePending(ref pending, _owned.PointsR, _owned.SurfaceConstraints,
+                    n, _owned.SurfaceCount, table);
+                SwapTable(ref pending);
+                for (int i = 0; i < n; ++i)
                 {
-                    totalCount += Constraints[i].Length;
+                    // ParentLength belongs to the captured rest generation.
+                    _owned.PointsR[i] = Parameters(points[i], _owned.PointsR[i]);
                 }
-                if (!_Constraints.IsCreated || _Constraints.Length != totalCount)
-                {
-                    if (_Constraints.IsCreated) _Constraints.Dispose();
-                    _Constraints = new NativeArray<Constraint>(totalCount, Allocator.Persistent, NativeArrayOptions.UninitializedMemory);
-                }
-                int index = 0;
-                for (int i = 0; i < Constraints.Length; ++i)
-                {
-                    var constraint = Constraints[i];
-                    for (int j = 0; j < constraint.Length; ++j)
-                    {
-                        _Constraints[index++] = constraint[j];
-                    }
-                }
+                _AngleLockConfig = angles;
             }
+            finally { DisposeTable(ref pending); }
         }
 
-        public void RefreshConstraintLengths(Vector3[] restPositions, float[] parentLengths)
+        public void RefreshConstraintLengths(Vector3[] restPositions, float[] parentLengths, int restGeneration)
         {
-            if (!_bInitialized || restPositions == null || parentLengths == null) return;
-            if (_PointsR.IsCreated)
+            WaitJob();
+            if (!_bInitialized || restPositions.Length != _owned.PointCount || parentLengths.Length != _owned.PointCount) return;
+            if (unchecked(restGeneration - _owned.RestGeneration) <= 0) return;
+            for (int i = 0; i < _owned.PointCount; ++i)
             {
-                int pCount = Mathf.Min(_PointsR.Length, parentLengths.Length);
-                for (int i = 0; i < pCount; ++i)
-                {
-                    var ptR = _PointsR[i];
-                    ptR.ParentLength = parentLengths[i];
-                    _PointsR[i] = ptR;
-                }
+                var pt = _owned.PointsR[i];
+                pt.ParentLength = parentLengths[i];
+                _owned.PointsR[i] = pt;
             }
-            if (_Constraints.IsCreated)
+            for (int i = 0; i < ConstraintCount; ++i)
             {
-                int cCount = _Constraints.Length;
-                int pLen = restPositions.Length;
-                for (int i = 0; i < cCount; ++i)
-                {
-                    var c = _Constraints[i];
-                    if ((uint)c.IndexA < (uint)pLen && (uint)c.IndexB < (uint)pLen)
-                    {
-                        c.Length = (restPositions[c.IndexA] - restPositions[c.IndexB]).magnitude;
-                        _Constraints[i] = c;
-                    }
-                }
+                var c = _owned.Constraints[i];
+                c.Length = (restPositions[c.IndexA] - restPositions[c.IndexB]).magnitude;
+                _owned.Constraints[i] = c;
             }
+            _owned.RestGeneration = restGeneration;
+            Array.Clear(_published, 0, MaxGrabPins);
+            _publishedFrame = -1;
+        }
+
+        void BindSolverArrays(ref JobExecuteSimulation job)
+        {
+            job.PointsR = _owned.PointsR;
+            job.PointsRW = _owned.PointsRW;
+            job.PointsP2T = _owned.PointsP2T;
+            job.MovableLimitTargets = _owned.MovableLimitTargets;
+            job.Constraints = _owned.Constraints;
+            job.SurfaceConstraints = _owned.SurfaceConstraints;
+            job.CollidersR = _owned.CollidersR;
+            job.CollidersRW = _owned.CollidersRW;
+            job.FlatPlanes = _owned.FlatPlanes;
+            job.GrabbersR = _owned.GrabbersR;
+            job.GrabbersRW = _owned.GrabbersRW;
+            job.GrabPins = _owned.GrabPins;
+            job.NanResetCounter = _owned.NanResetCounter;
+            job.ConstraintLambdas = _owned.ConstraintLambdas;
+            job.HorizAdjStart = _owned.HorizAdjStart;
+            job.HorizAdjIdx = _owned.HorizAdjIdx;
+            job.PointRootIds = _owned.PointRootIds;
+            job.Queue = _owned.Queue;
+            job.States = _owned.States;
+            job.Work = _owned.Work;
+            job.Pins = _owned.Pins;
+            job.Order = _owned.Order;
+            job.Residuals = _owned.Residuals;
+            job.PointCount = _owned.PointCount;
+            job.ConstraintCount = _owned.ConstraintCount;
+            job.NonVerticalCount = _owned.NonVerticalCount;
+            job.RootCount = _owned.RootCount;
+            job.ColliderCount = _owned.ColliderCount;
+            job.SurfaceCount = _owned.SurfaceCount;
+            job.PlaneCount = _owned.PlaneCount;
+            job.GrabberCount = _owned.GrabberCount;
+            job.Loop = _owned.Loop;
+            job.ComputeHorizontal = _owned.ComputeHorizontal;
+            job.Rigid = _owned.Rigid;
+            job.ReachScale = _reachScale;
+            job.SpreadHops = _spreadHops;
         }
 
         public void TransformInitialize()
         {
+            if (!_bInitialized) return;
             WaitJob();
 
             if (_MovableLimitTargetTransforms.Length > 0)
             {
                 var Job = new JobCaptureTransformPosition();
-                Job.Positions = _MovableLimitTargets;
+                Job.Positions = _owned.MovableLimitTargets;
                 JobSchedule(_MovableLimitTargetTransforms, Job);
             }
 
             {
                 var Job = new JobTransformInitialize();
-                Job.PointsR = _PointsR;
+                Job.PointsR = _owned.PointsR;
                 JobSchedule(_PointTransforms, Job);
             }
         }
@@ -1310,11 +1475,12 @@ namespace SPCR
 
         public void PreSimulation()
         {
+            if (!_bInitialized) return;
             WaitJob();
 
             {
                 var Job = new JobCaptureCurrentPositionFromTransform();
-                Job.PointsRW = _PointsRW;
+                Job.PointsRW = _owned.PointsRW;
                 JobSchedule(_PointTransforms, Job);
             }
         }
@@ -1322,7 +1488,6 @@ namespace SPCR
         public void Simulation(
             Transform RootTransform,
             float RootSlideLimit, float RootRotateLimit,
-            float ConstraintShrinkLimit,
             float StepTime,
             int SubSteps,
             Vector3 WindForce,
@@ -1335,7 +1500,11 @@ namespace SPCR
             int Relaxation,
             float RingAntiTwist = 0.35f)
         {
+            if (!_bInitialized) return;
+            _publishedFrame = -1;
             var IsPaused = StepTime <= 0.0f;
+            _lastSimulationActive = !IsPaused;
+            _pausedFrame = IsPaused ? Time.frameCount : -1;
             WaitJob();
             if (!IsPaused)
             {
@@ -1351,14 +1520,14 @@ namespace SPCR
                 if (flatPlane == null) continue;
                 var plane = new Plane();
                 plane.SetNormalAndPosition(flatPlane.up, flatPlane.position);
-                _FlatPlanes[i] = plane;
+                _owned.FlatPlanes[i] = plane;
             }
 
             // Grabber
             {
                 for (int i = 0; i < _RefGrabbers.Length; ++i)
                 {
-                    var grab = _GrabbersRW[i];
+                    var grab = _owned.GrabbersRW[i];
                     var grabberRef = _RefGrabbers[i];
                     if (grabberRef == null)
                     {
@@ -1369,7 +1538,7 @@ namespace SPCR
                         grab.Enabled = grabberRef.isActiveAndEnabled && grabberRef.IsEnabled ? 1 : 0;
                         grab.Position = grabberRef.RefTransform.position;
                     }
-                    _GrabbersRW[i] = grab;
+                    _owned.GrabbersRW[i] = grab;
                 }
             }
 
@@ -1377,7 +1546,7 @@ namespace SPCR
             {
                 for (int i = 0; i < _RefColliders.Length; ++i)
                 {
-                    var coll = _CollidersRW[i];
+                    var coll = _owned.CollidersRW[i];
                     var colliderRef = _RefColliders[i];
                     // グループ別の有効判定を優先する（共有コライダープool 対応）。
                     // UpdateColliderParams で設定済みの値は共有プロキシの活性で
@@ -1387,12 +1556,12 @@ namespace SPCR
                         ? _ColliderGroupEnabled[i] != 0
                         : proxyActive;
                     coll.Enabled = (groupEnabled && proxyActive) ? 1 : 0;
-                    _CollidersRW[i] = coll;
+                    _owned.CollidersRW[i] = coll;
                 }
 
                 var Job = new JobUpdateColliderTransform();
-                Job.CollidersR = _CollidersR;
-                Job.CollidersRW = _CollidersRW;
+                Job.CollidersR = _owned.CollidersR;
+                Job.CollidersRW = _owned.CollidersRW;
                 WaitJob();
                 JobSchedule(_CollidersTransforms, Job);
             }
@@ -1413,23 +1582,11 @@ namespace SPCR
                     Job.RootRotation = RootRotation;
                     Job.PreviousRootRotation = _PreviousRootRotation;
                     Job.RootRotateLimit = RootRotateLimit;
-                    Job.CollidersRW = _CollidersRW;
-                    Job.CollidersR = _CollidersR;
+                    BindSolverArrays(ref Job);
                     Job.CollisionScale = CollisionScale;
-                    Job.PointsP2T = _PointsP2T;
-                    Job.PointsRW = _PointsRW;
-                    Job.PointsR = _PointsR;
-                    Job.GrabbersR = _GrabbersR;
-                    Job.GrabbersRW = _GrabbersRW;
-                    Job.GrabPins = _GrabPins;
-                    Job.MovableLimitTargets = _MovableLimitTargets;
                     Job.WindForce = WindForce;
-                    Job.FlatPlanes = _FlatPlanes;
                     Job.EnableSurfaceCollision = EnableSurfaceCollision;
-                    Job.SurfaceConstraints = _SurfaceConstraints;
                     Job.Relaxation = Relaxation;
-                    Job.ConstraintShrinkLimit = ConstraintShrinkLimit;
-                    Job.Constraints = _Constraints;
                     Job.BlendRatio = BlendRatio;
                     Job.IsFakeWave = IsFakeWave;
                     Job.FakeWaveSpeed = FakeWaveSpeed;
@@ -1439,9 +1596,9 @@ namespace SPCR
                     Job.MaxPointDepth = _MaxPointDepth;
                     Job.RingAntiTwist = RingAntiTwist;
                     Job.IsSettleMode = false;
+                    Job.AllowAngleLimitInSettle = true;
                     Job.SettleDamping = 1.0f;
                     Job.PreviousStepTime = _previousStepTime;
-                    Job.NanResetCounter = _NanResetCounter;
 
 #if ENABLE_JOBSYSTEM
                     if (ForceMainThread)
@@ -1472,9 +1629,9 @@ namespace SPCR
 #endif//ENABLE_BURST
         struct JobExecuteSimulation
 #if ENABLE_JOBSYSTEM
-            : IJob, Job
+            : IJob, Job, Xpbd.IGrabBuffers
 #else//ENABLE_JOBSYSTEM
-            : Job
+            : Job, Xpbd.IGrabBuffers
 #endif//ENABLE_JOBSYSTEM
         {
             [ReadOnly] public bool IsPaused;
@@ -1505,7 +1662,6 @@ namespace SPCR
             [ReadOnly] public NativeArray<int> SurfaceConstraints;
 
             [ReadOnly] public int Relaxation;
-            [ReadOnly] public float ConstraintShrinkLimit;
             [ReadOnly] public NativeArray<Constraint> Constraints;
 
             [ReadOnly] public float BlendRatio;
@@ -1521,6 +1677,36 @@ namespace SPCR
             [ReadOnly] public float SettleDamping;
             [ReadOnly] public float PreviousStepTime;
             public NativeArray<int> NanResetCounter;
+            public int PointCount, ConstraintCount, NonVerticalCount, RootCount;
+            public int ColliderCount, SurfaceCount, PlaneCount, GrabberCount;
+            public int SpreadHops, SettleSteps;
+            public float ReachScale;
+            public bool Loop, ComputeHorizontal, Rigid;
+            public NativeArray<float> ConstraintLambdas;
+            [ReadOnly] public NativeArray<int> HorizAdjStart, HorizAdjIdx, PointRootIds;
+            public NativeArray<int> Queue, Order;
+            public NativeArray<Xpbd.GrabState> States;
+            public NativeArray<PointWork> Work;
+            public NativeArray<PinWork> Pins;
+            public NativeArray<Residual> Residuals;
+            int _winnerCount;
+
+            public int Parent(int i) => PointsR[i].Weight > 0 ? PointsR[i].Parent : -1;
+            public int RootId(int i) => PointRootIds[i];
+            public int Start(int i) => HorizAdjStart[i];
+            public int Neighbor(int j) => HorizAdjIdx[j];
+            public int Queued(int i) => Queue[i];
+            public void Enqueue(int i, int point) => Queue[i] = point;
+            public Xpbd.GrabState this[int i] { get => States[i]; set => States[i] = value; }
+            public Xpbd.Pin GetPin(int i)
+            {
+                var pin = GrabPins[i];
+                return new Xpbd.Pin
+                {
+                    Slot = i, Point = Pins[i].Valid != 0 ? pin.PointIndex : -1,
+                    Weight = pin.Weight, ReleaseScale = pin.ReleaseHardnessScale
+                };
+            }
 
 #if ENABLE_JOBSYSTEM
             void IJob.Execute()
@@ -1585,7 +1771,6 @@ namespace SPCR
                 }
 
                 StepTime /= (float)SubSteps;
-                int totalPinApplies = Mathf.Max(1, SubSteps * (1 + Relaxation));
                 var dt60 = Mathf.Clamp(StepTime * 60.0f, 0.05f, 1.5f);
                 var firstSubVelScale = (!IsSettleMode && PreviousStepTime > 1e-5f)
                     ? Mathf.Clamp(StepTime / PreviousStepTime, 0.25f, 2.0f)
@@ -1596,50 +1781,37 @@ namespace SPCR
                     var StepDelta = (float)iSubStep / (float)SubSteps;
                     var StepTimeSqr = StepTime * StepTime;
                     var velScale = (iSubStep == 1) ? firstSubVelScale : 1.0f;
-
+                    if (!IsPaused) PreparePins(StepDelta);
                     JobPointUpdatePass1(StepDelta, StepTimeSqr, dt60, velScale, RootSlideOffset, RootRotationOffset);
                     if (!IsPaused)
                     {
-                        ApplyGrabPins(totalPinApplies);
-                    }
-                    ComputeSkirtBroadphaseBounds(out Vector3 skirtMin, out Vector3 skirtMax, out float maxPointRadius);
-                    JobColliderUpdate(StepDelta, skirtMin, skirtMax, maxPointRadius);
-
-                    if (!IsPaused)
-                    {
+                        ResolvePins(false);
+                        ComputeSkirtBroadphaseBounds(out Vector3 min, out Vector3 max, out float radius);
+                        JobColliderUpdate(StepDelta, min, max, radius);
+                        ResolvePins(true);
+                        ApplyRecovery();
+                        ComputeSkirtBroadphaseBounds(out min, out max, out radius);
+                        RefreshBroadphase(min, max);
                         FakeWaveFreq += FakeWaveSpeed * StepTime;
-                        float softConstraintScale = Mathf.Min(1.0f, (dt60 * dt60 * 0.25f) / Mathf.Max(1, Relaxation));
-
                         for (int iRelax = Relaxation - 1; iRelax >= 0; --iRelax)
                         {
-                            bool reverseOrder = (iRelax & 1) == 1;
-                            JobConstraintUpdate(softConstraintScale, reverseOrder);
-                            JobPointColliderUpdate();
-                            ApplyGrabPins(totalPinApplies);
+                            JobConstraintUpdate((iRelax & 1) != 0);
+                            JobPointColliderUpdate(false);
+                            RestoreFullPins();
                         }
-
-                        if (RingAntiTwist > 0.0f && MaxPointDepth > 0)
+                        if (RingAntiTwist > 0 && MaxPointDepth > 0)
                         {
-                            float baseTwist = IsSettleMode ? Mathf.Max(RingAntiTwist, 0.5f) : RingAntiTwist;
-                            float effTwist = 1.0f - Mathf.Pow(1.0f - Mathf.Clamp(baseTwist, 0.0f, 0.99f), dt60);
-                            ApplyRingAntiTwist(StepDelta, effTwist);
+                            float strength = IsSettleMode ? Mathf.Max(RingAntiTwist, 0.5f) : RingAntiTwist;
+                            ApplyRingAntiTwist(StepDelta, 1f - Mathf.Pow(1f - Mathf.Clamp(strength, 0f, 0.99f), dt60));
                         }
-
-                        if ((!IsSettleMode || AllowAngleLimitInSettle) && AngleLockConfig.angleLimit >= 0)
-                        {
-                            ApplyAngleLimit();
-                        }
-
-                        if (EnableSurfaceCollision)
-                        {
-                            JobSurfaceCollision();
-                        }
-
-                        JobPointColliderUpdate();
+                        if ((!IsSettleMode || AllowAngleLimitInSettle) && AngleLockConfig.angleLimit >= 0) ApplyAngleLimit();
+                        RestoreFullPins();
+                        // Final contacts use individual AABBs, even outside the initial skirt bounds.
+                        if (EnableSurfaceCollision) JobSurfaceCollision();
+                        JobPointColliderUpdate(true);
+                        ApplyMovableLimitClamp();
+                        ReconstructVelocity(iSubStep == SubSteps);
                     }
-
-                    ApplyMovableLimitClamp();
-
                     JobPointUpdatePass2(StepDelta, FakeWaveFreq);
                 }
             }
@@ -1661,7 +1833,7 @@ namespace SPCR
             void ComputeSkirtBroadphaseBounds(out Vector3 minB, out Vector3 maxB, out float maxPointRadius)
             {
                 maxPointRadius = 0.0f;
-                if (PointsRW.Length == 0)
+                if (PointCount == 0)
                 {
                     minB = Vector3.zero;
                     maxB = Vector3.zero;
@@ -1670,7 +1842,7 @@ namespace SPCR
                 Vector3 p0 = PointsRW[0].Position_Current;
                 minB = p0;
                 maxB = p0;
-                for (int i = 0; i < PointsRW.Length; ++i)
+                for (int i = 0; i < PointCount; ++i)
                 {
                     maxPointRadius = Mathf.Max(maxPointRadius, PointsR[i].PointRadius);
                     Vector3 p = PointsRW[i].Position_Current;
@@ -1686,13 +1858,24 @@ namespace SPCR
                 maxB += margin;
             }
 
+            void RefreshBroadphase(Vector3 min, Vector3 max)
+            {
+                for (int i = 0; i < ColliderCount; ++i)
+                {
+                    var c = CollidersRW[i];
+                    c.ActiveBroadphase = c.Enabled != 0 && (CollidersR[i].IsInverseCollider ||
+                        OverlapsAABB(min, max, c.WorldBoundsMin, c.WorldBoundsMax)) ? 1 : 0;
+                    CollidersRW[i] = c;
+                }
+            }
+
             void ApplyRingAntiTwist(float StepDelta, float strength)
             {
                 Vector3 waistCenter = Vector3.zero;
                 int fixedCount = 0;
                 Vector3 restDown = Vector3.zero;
 
-                for (int i = 0; i < PointsR.Length; ++i)
+                for (int i = 0; i < PointCount; ++i)
                 {
                     var ptR = PointsR[i];
                     var ptRW = PointsRW[i];
@@ -1702,7 +1885,7 @@ namespace SPCR
                         waistCenter += restPos;
                         fixedCount++;
                     }
-                    else if (ptR.Depth == 1 && ptR.Parent >= 0 && ptR.Parent < PointsRW.Length)
+                    else if (ptR.Depth == 1 && ptR.Parent >= 0 && ptR.Parent < PointCount)
                     {
                         var pRW = PointsRW[ptR.Parent];
                         Vector3 pRest = Vector3.Lerp(pRW.Position_PreviousTransform, pRW.Position_CurrentTransform, StepDelta);
@@ -1722,7 +1905,7 @@ namespace SPCR
                     float cosSum = 0.0f;
                     float sinSum = 0.0f;
 
-                    for (int i = 0; i < PointsR.Length; ++i)
+                    for (int i = 0; i < PointCount; ++i)
                     {
                         var ptR = PointsR[i];
                         if (ptR.Depth != d || ptR.Weight <= EPSILON)
@@ -1742,7 +1925,7 @@ namespace SPCR
 
                         Vector3 rrN = rr / rm;
                         Vector3 rcN = rc / cm;
-                        float wt = Mathf.Min(cm, 0.25f);
+                        float wt = Mathf.Min(cm, 0.25f) * (1f - States[i].Influence);
                         cosSum += Vector3.Dot(rrN, rcN) * wt;
                         sinSum += Vector3.Dot(Vector3.Cross(rrN, rcN), axis) * wt;
                     }
@@ -1752,18 +1935,26 @@ namespace SPCR
                         float corrRad = -Mathf.Atan2(sinSum, cosSum) * clampedStrength;
                         if (Mathf.Abs(corrRad) > 1e-5f)
                         {
-                            Quaternion rotCur = Quaternion.AngleAxis(corrRad * Mathf.Rad2Deg, axis);
-                            Quaternion rotPrev = Quaternion.AngleAxis(corrRad * 0.7f * Mathf.Rad2Deg, axis);
-
-                            for (int i = 0; i < PointsR.Length; ++i)
+                            for (int i = 0; i < PointCount; ++i)
                             {
                                 var ptR = PointsR[i];
                                 if (ptR.Depth != d || ptR.Weight <= EPSILON)
                                     continue;
 
                                 var ptRW = PointsRW[i];
+                                float angle = corrRad * Mathf.Rad2Deg * (1f - States[i].Influence);
+                                var rotCur = Quaternion.AngleAxis(angle, axis);
+                                var rotPrev = Quaternion.AngleAxis(angle * 0.7f, axis);
+                                var w = Work[i];
+                                // Start is the pending Position_Previous for this substep.
+                                // Rotate both histories here, then commit previous once in step 12.
+                                w.Start = waistCenter + rotPrev * (w.Start - waistCenter);
+                                w.Compensation = rotCur * w.Compensation;
+                                w.ContactCompensation = rotCur * w.ContactCompensation;
+                                w.Normal0 = rotCur * w.Normal0;
+                                w.Normal1 = rotCur * w.Normal1;
+                                Work[i] = w;
                                 ptRW.Position_Current = waistCenter + rotCur * (ptRW.Position_Current - waistCenter);
-                                ptRW.Position_Previous = waistCenter + rotPrev * (ptRW.Position_Previous - waistCenter);
                                 PointsRW[i] = ptRW;
                             }
                         }
@@ -1771,113 +1962,457 @@ namespace SPCR
                 }
             }
 
-            float GetGrabChainInfluence(int index, out float releaseHardnessScale)
+            bool Earlier(int a, int b)
             {
-                float influence = 0.0f;
-                releaseHardnessScale = 1.0f;
+                var x = GrabPins[a];
+                var y = GrabPins[b];
+                int dx = PointsR[x.PointIndex].Depth, dy = PointsR[y.PointIndex].Depth;
+                if (dx != dy) return dx < dy;
+                return x.Weight != y.Weight ? x.Weight > y.Weight : a < b;
+            }
 
-                for (int p = 0; p < GrabPins.Length; ++p)
+            void PreparePins(float delta)
+            {
+                Residuals[0] = default;
+                for (int i = 0; i < ConstraintCount; ++i) ConstraintLambdas[i] = 0;
+                for (int i = 0; i < PointCount; ++i)
                 {
-                    var pin = GrabPins[p];
-                    if (pin.Active == 0 || pin.Weight <= 0.0f)
-                        continue;
-
-                    int cur = pin.PointIndex;
-                    int guard = 0;
-                    while (cur >= 0 && cur < PointsR.Length && guard++ < 64)
+                    var last = Work[i];
+                    Work[i] = new PointWork
                     {
-                        if (cur == index)
+                        Slot = -1, Excess = last.Excess, Request = last.Request, Recovery = last.Recovery
+                    };
+                }
+                _winnerCount = 0;
+                for (int s = 0; s < MaxGrabPins; ++s)
+                {
+                    var input = GrabPins[s];
+                    int point = input.PointIndex;
+                    if (input.Active == 0 || (uint)point >= (uint)PointCount || Parent(point) < 0 ||
+                        !(input.Weight > 0 && input.Weight <= 1) || !IsFinite(input.TargetPosition) ||
+                        !(input.ReleaseHardnessScale >= 0 && input.ReleaseHardnessScale <= 1))
+                    {
+                        Pins[s] = default;
+                        continue;
+                    }
+                    var w = Work[point];
+                    if (w.Slot >= 0)
+                    {
+                        if (!Earlier(s, w.Slot)) { Pins[s] = default; continue; }
+                        Pins[w.Slot] = default;
+                    }
+                    w.Slot = s;
+                    Work[point] = w;
+                    var pin = Pins[s];
+                    pin.Valid = 1;
+                    pin.Missed = pin.Clamped = 0;
+                    pin.Weight = input.Weight;
+                    pin.Raw = pin.HasPrevious != 0 && SettleSteps == 0
+                        ? Vector3.Lerp(pin.PreviousRaw, input.TargetPosition, delta) : input.TargetPosition;
+                    Pins[s] = pin;
+                }
+                for (int s = 0; s < MaxGrabPins; ++s)
+                {
+                    if (Pins[s].Valid == 0) continue;
+                    int j = _winnerCount++;
+                    while (j > 0 && Earlier(s, Order[j - 1])) { Order[j] = Order[j - 1]; --j; }
+                    Order[j] = s;
+                }
+                Xpbd.PropagateGrabInfluenceCsr(ref this, PointCount, RootCount, Loop,
+                    ComputeHorizontal, SpreadHops, MaxGrabPins);
+            }
+
+            static Vector3 SafeUnit(Vector3 direction, Vector3 previous, Vector3 rest)
+            {
+                if (direction.sqrMagnitude > 1e-12f) return direction / direction.magnitude;
+                if (previous.sqrMagnitude > 1e-12f) return previous / previous.magnitude;
+                if (rest.sqrMagnitude > 1e-12f) return rest / rest.magnitude;
+                return Vector3.up;
+            }
+
+            bool Compatible(int i, Vector3 target, int other)
+            {
+                if (RootId(i) != RootId(other)) return true;
+                var path = new Xpbd.ReachPath();
+                int a = i, b = other;
+                while (a != b)
+                {
+                    if (a < 0 || b < 0) return true;
+                    int child = a > b ? a : b;
+                    var w = Work[child];
+                    path.AddEdge(PointsR[child].ParentLength, w.Locked != 0 ? w.Allocation : w.Upper);
+                    if (child == a) a = Parent(a);
+                    else b = Parent(b);
+                }
+                float d = (target - PointsRW[other].Position_Current).magnitude;
+                var interval = Xpbd.ComputeReachInterval(path, d, Rigid);
+                return Mathf.Abs(d - interval.Distance) <= 1e-5f;
+            }
+
+            void ResolvePins(bool contacts)
+            {
+                if (_winnerCount == 0) return;
+                for (int i = 0; i < PointCount; ++i)
+                {
+                    var w = Work[i];
+                    w.Locked = 0;
+                    w.Allocation = PointsR[i].ParentLength;
+                    float budget = (ReachScale - 1f) * States[i].ChainWeight;
+                    // A live pin can also lose reach (e.g. a smaller global scale).
+                    // Decay the actual stretch before clamping T, not just the solver bound.
+                    if (w.Request > budget || w.Recovery > budget)
+                        budget = Xpbd.DecayStretchExcess(w.Excess, budget, StepTime);
+                    w.Upper = w.Allocation * (1f + budget);
+                    Work[i] = w;
+                }
+                for (int rank = 0; rank < _winnerCount; ++rank)
+                {
+                    int slot = Order[rank];
+                    int i = GrabPins[slot].PointIndex;
+                    var pin = Pins[slot];
+                    var path = new Xpbd.ReachPath();
+                    int root = i;
+                    while (Parent(root) >= 0)
+                    {
+                        var w = Work[root];
+                        path.AddEdge(PointsR[root].ParentLength, w.Locked != 0 ? w.Allocation : w.Upper);
+                        root = Parent(root);
+                        int prior = Work[root].Slot;
+                        if (prior >= 0 && Pins[prior].Weight >= 1f) break;
+                    }
+                    Vector3 anchor = PointsRW[root].Position_Current;
+                    Vector3 raw = pin.Raw - anchor;
+                    var interval = Xpbd.ComputeReachInterval(path, raw.magnitude, Rigid);
+                    var unit = SafeUnit(raw, Work[i].Start - Work[root].Start,
+                        PointsRW[i].Position_CurrentTransform - PointsRW[root].Position_CurrentTransform);
+                    Vector3 provisional = pin.Target;
+                    float previousWeight = pin.Weight;
+                    pin.Target = anchor + unit * interval.Distance;
+                    if (contacts)
+                    {
+                        for (int c = 0; c < ColliderCount; ++c)
                         {
-                            if (pin.Weight > influence)
-                            {
-                                influence = pin.Weight;
-                                releaseHardnessScale = Mathf.Clamp01(pin.ReleaseHardnessScale);
-                            }
-                            break;
+                            if (Excluded(i, c)) continue;
+                            Vector3 previous = pin.NormalCollider == c + 1 ? pin.Normal : Vector3.zero;
+                            if (!ProjectContact(i, c, ref pin.Target, previous, out Vector3 normal)) continue;
+                            pin.Normal = normal;
+                            pin.NormalCollider = c + 1;
                         }
-
-                        int parent = PointsR[cur].Parent;
-                        if (parent < 0 || parent >= PointsR.Length)
-                            break;
-                        cur = parent;
+                        // Body contact wins even if the reach interval is empty after projection.
+                        float d = (pin.Target - anchor).magnitude;
+                        if (d < interval.Min - 1e-5f || d > interval.Max + 1e-5f) pin.Missed = 1;
+                        for (int j = 0; j < rank; ++j)
+                        {
+                            int prior = Order[j];
+                            if (Pins[prior].Weight < 1f) continue;
+                            int other = GrabPins[prior].PointIndex;
+                            if (!Compatible(i, pin.Target, other) ||
+                                ((raw.magnitude > interval.Max + 1e-5f || raw.magnitude < interval.Min - 1e-5f) &&
+                                 !Compatible(i, pin.Raw, other)))
+                                pin.Missed = 1;
+                        }
+                        if (pin.Missed != 0) pin.Weight = Mathf.Min(pin.Weight, 0.95f);
+                        var state = States[i];
+                        state.PinWeight = pin.Weight;
+                        States[i] = state;
+                        pin.Clamped = (pin.Target - pin.Raw).sqrMagnitude > 1e-12f ? 1 : 0;
                     }
-                }
-
-                return Mathf.Clamp01(influence);
-            }
-
-            void ApplyGrabPins(int totalApplications)
-            {
-                for (int p = 0; p < GrabPins.Length; ++p)
-                {
-                    var pin = GrabPins[p];
-                    if (pin.Active == 0 || pin.Weight <= 0.0f)
-                        continue;
-
-                    int index = pin.PointIndex;
-                    if ((uint)index >= (uint)PointsRW.Length)
-                        continue;
-                    if (PointsR[index].Weight <= EPSILON)
-                        continue;
-
-                    float effWeight = SkirtGrabMath.ComputeSubstepPinWeight(pin.Weight, totalApplications);
-                    if (effWeight <= 0.0f)
-                        continue;
-
-                    Vector3 target = pin.TargetPosition;
-                    ClampPinTargetToReach(index, ref target);
-
-                    var ptRW = PointsRW[index];
-                    Vector3 current = ptRW.Position_Current;
-                    Vector3 previous = ptRW.Position_Previous;
-                    SkirtGrabMath.ApplyPin(
-                        ref current.x, ref current.y, ref current.z,
-                        ref previous.x, ref previous.y, ref previous.z,
-                        target.x, target.y, target.z,
-                        effWeight);
-                    ptRW.Position_Current = current;
-                    ptRW.Position_Previous = previous;
-                    PointsRW[index] = ptRW;
-                }
-            }
-
-            void ClampPinTargetToReach(int index, ref Vector3 target)
-            {
-                int cur = index;
-                int root = -1;
-                float reach = 0.0f;
-                int guard = 0;
-                while (cur >= 0 && cur < PointsR.Length && guard++ < 64)
-                {
-                    var ptR = PointsR[cur];
-                    if (ptR.Weight <= EPSILON)
+                    var free = Work[i].Free;
+                    var goal = PointsRW[i].Position_Current;
+                    if (!contacts || pin.Weight != previousWeight || (pin.Target - provisional).sqrMagnitude > 0f)
                     {
-                        root = cur;
-                        break;
+                        float q = SettleSteps > 0 ? Xpbd.ComputeSettlePinStepFactor(pin.Weight, SettleSteps)
+                            : Xpbd.ComputePinStepFactor(pin.Weight, StepTime);
+                        goal = pin.Weight >= 1f ? pin.Target : Vector3.Lerp(free, pin.Target, q);
+                        SetPosition(i, goal);
                     }
-                    reach += ptR.ParentLength;
-                    int parent = ptR.Parent;
-                    if (parent < 0 || parent >= PointsR.Length)
-                        break;
-                    cur = parent;
+                    Pins[slot] = pin;
+                    if (!contacts) continue;
+                    Compensate(i, goal - free);
+                    AllocatePath(i, root, goal, path, pin.Weight >= 1f);
                 }
-                if (root < 0 || reach <= EPSILON)
-                    return;
+            }
 
-                float maxReach = reach * 1.02f;
-                Vector3 rootPos = PointsRW[root].Position_Current;
-                SkirtGrabMath.ClampToReach(
-                    rootPos.x, rootPos.y, rootPos.z,
-                    maxReach,
-                    ref target.x, ref target.y, ref target.z);
+            void AllocatePath(int point, int root, Vector3 goal, Xpbd.ReachPath path, bool full)
+            {
+                Vector3 span = goal - PointsRW[root].Position_Current;
+                var interval = Xpbd.ComputeReachInterval(path, span.magnitude, Rigid);
+                Vector3 unit = span.sqrMagnitude > 1e-12f ? span / span.magnitude : Vector3.zero;
+                int count = 0;
+                float remaining = 0f, longest = 0f;
+                bool seed = full && Rigid;
+                for (int i = point; i != root; i = Parent(i))
+                {
+                    var w = Work[i];
+                    if (w.Locked != 0) { root = i; break; }
+                    float length = PointsR[i].ParentLength;
+                    w.Allocation = Mathf.Max(w.Allocation, interval.Allocate(length, w.Upper));
+                    if (full) w.Locked = 1;
+                    w.RemainingMin = Mathf.Max(0f, 2f * longest - remaining);
+                    w.RemainingMax = remaining;
+                    longest = Mathf.Max(longest, w.Allocation);
+                    remaining += w.Allocation;
+                    Queue[count++] = i;
+                    if (i != point && w.Slot >= 0) seed = false;
+                    Work[i] = w;
+                }
+                if (!seed || count < 2) return;
+
+                // Only seed intermediate bones when stretched straight (unique layout) or when
+                // all intermediate bones are nearly collinear with the root->goal line (zero
+                // transverse XPBD folding gradient). Otherwise let gravity, inertia, and XPBD solve.
+                Vector3 cursor = PointsRW[root].Position_Current;
+                Vector3 toGoal = goal - cursor;
+                float toGoalLen = toGoal.magnitude;
+                bool straight = toGoalLen >= remaining - 1e-6f;
+                if (!straight)
+                {
+                    const float collinearEpsSq = 1e-8f; // (1e-4 m)^2
+                    bool collinear = true;
+                    if (toGoalLen > 1e-6f)
+                    {
+                        Vector3 lineDir = toGoal / toGoalLen;
+                        for (int j = count - 1; j > 0; --j)
+                        {
+                            Vector3 p = PointsRW[Queue[j]].Position_Current - cursor;
+                            Vector3 perp = p - lineDir * Vector3.Dot(p, lineDir);
+                            if (perp.sqrMagnitude >= collinearEpsSq)
+                            {
+                                collinear = false;
+                                break;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (int j = count - 1; j > 0; --j)
+                        {
+                            if ((PointsRW[Queue[j]].Position_Current - cursor).sqrMagnitude >= collinearEpsSq)
+                            {
+                                collinear = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!collinear) return;
+                }
+                else
+                {
+                    unit = SafeUnit(toGoal, unit, Vector3.zero);
+                }
+                for (int j = count - 1; j > 0; --j)
+                {
+                    int i = Queue[j];
+                    var w = Work[i];
+                    float length = w.Allocation;
+                    Vector3 previous = Work[i].Start - Work[Parent(i)].Start;
+                    Vector3 rest = PointsRW[i].Position_CurrentTransform - PointsRW[Parent(i)].Position_CurrentTransform;
+                    var delta = goal - cursor;
+                    float d = delta.magnitude;
+                    if (straight) cursor += unit * length;
+                    else if (d < 1e-6f) cursor += SafeUnit(previous, rest, Vector3.zero) * length;
+                    else
+                    {
+                        var axis = delta / d;
+                        float min = Mathf.Max(w.RemainingMin, Mathf.Abs(d - length));
+                        float max = Mathf.Min(w.RemainingMax, d + length);
+                        float r = Mathf.Clamp((previous - delta).magnitude, min, max);
+                        float x = Mathf.Clamp((d * d + length * length - r * r) / (2f * d), -length, length);
+                        float y = Mathf.Sqrt(Mathf.Max(0f, length * length - x * x));
+                        previous -= axis * Vector3.Dot(previous, axis);
+                        rest -= axis * Vector3.Dot(rest, axis);
+                        Vector3 fallback = Vector3.Cross(axis, Mathf.Abs(axis.x) < .9f ? Vector3.right : Vector3.forward);
+                        cursor += axis * x + SafeUnit(previous, rest, fallback) * y;
+                    }
+                    MoveCompensated(i, cursor);
+                }
+            }
+
+
+            void ApplyRecovery()
+            {
+                for (int i = 0; i < PointCount; ++i)
+                {
+                    int parent = Parent(i);
+                    if (parent < 0) continue;
+                    var w = Work[i];
+                    float length = PointsR[i].ParentLength;
+                    float request = length > 1e-6f ? Mathf.Max(0, w.Allocation / length - 1f) : 0f;
+                    bool release = w.Request > request || w.Recovery > request;
+                    w.Request = request;
+                    w.Recovery = release && w.Excess > request
+                        ? Xpbd.DecayStretchExcess(w.Excess, request, StepTime) : 0f;
+                    w.Allocation = Mathf.Max(w.Allocation, length * (1f + w.Recovery));
+                    if (States[i].PinWeight < 1f)
+                    {
+                        Vector3 shift = Work[parent].ReleaseShift;
+                        if (release && w.Excess > request && length > 1e-6f)
+                        {
+                            var offset = PointsRW[i].Position_Current + shift - PointsRW[parent].Position_Current;
+                            float distance = offset.magnitude;
+                            if (distance > w.Allocation)
+                                shift -= offset * (Mathf.Min(distance - w.Allocation,
+                                    length * (w.Excess - w.Recovery)) / distance);
+                        }
+                        w.ReleaseShift = shift;
+                        w.Compensation += shift;
+                        SetPosition(i, PointsRW[i].Position_Current + shift);
+                    }
+                    Work[i] = w;
+                }
+            }
+
+            void RestoreFullPins()
+            {
+                for (int j = 0; j < _winnerCount; ++j)
+                {
+                    int s = Order[j];
+                    if (Pins[s].Weight >= 1f) SetPosition(GrabPins[s].PointIndex, Pins[s].Target);
+                }
+            }
+
+            void SetPosition(int i, Vector3 position)
+            {
+                var point = PointsRW[i];
+                point.Position_Current = position;
+                PointsRW[i] = point;
+            }
+
+            void MoveCompensated(int i, Vector3 position)
+            {
+                Compensate(i, position - PointsRW[i].Position_Current);
+                SetPosition(i, position);
+            }
+
+            void Compensate(int i, Vector3 offset)
+            {
+                var w = Work[i];
+                w.Compensation += offset;
+                Work[i] = w;
+            }
+
+            void CompensateContact(int i, Vector3 offset, Vector3 normal)
+            {
+                float mag = offset.magnitude;
+                if (!(mag > 0f) || float.IsInfinity(mag)) return;
+                var w = Work[i];
+                w.ContactCompensation += offset;
+                if (!IsFinite(normal) || normal.sqrMagnitude == 0f) normal = offset / mag;
+
+                // Keep the largest push and the largest distinct direction, even across relaxation passes.
+                const float distinctDot = 0.7f;
+                bool distinct = Vector3.Dot(normal, w.Normal0) < distinctDot;
+                if (mag > w.Normal0Mag)
+                {
+                    if (distinct)
+                    {
+                        w.Normal1 = w.Normal0;
+                        w.Normal1Mag = w.Normal0Mag;
+                    }
+                    else if (Vector3.Dot(normal, w.Normal1) >= distinctDot)
+                    {
+                        w.Normal1 = Vector3.zero;
+                        w.Normal1Mag = 0f;
+                    }
+                    w.Normal0 = normal;
+                    w.Normal0Mag = mag;
+                }
+                else if (distinct && mag > w.Normal1Mag)
+                {
+                    w.Normal1 = normal;
+                    w.Normal1Mag = mag;
+                }
+                Work[i] = w;
+            }
+
+            void ReconstructVelocity(bool last)
+            {
+                var residual = Residuals[0];
+                if (float.IsNaN(residual.Limit) || float.IsInfinity(residual.Limit)) residual.Limit = 0f;
+                if (float.IsNaN(residual.Pin) || float.IsInfinity(residual.Pin)) residual.Pin = 0f;
+                if (float.IsNaN(residual.Contact) || float.IsInfinity(residual.Contact)) residual.Contact = 0f;
+                for (int i = 0; i < PointCount; ++i)
+                {
+                    int parent = Parent(i);
+                    if (parent < 0) continue;
+                    var point = PointsRW[i];
+                    var w = Work[i];
+                    float p = States[i].PinWeight;
+                    if (!IsFinite(point.Position_Current))
+                    {
+                        point.Position_Current = IsFinite(point.Position_CurrentTransform) ? point.Position_CurrentTransform : Vector3.zero;
+                        point.Position_Previous = point.Position_Current;
+                        point.Friction = 0f;
+                        PointsRW[i] = point;
+                        w.Excess = 0f;
+                        Work[i] = w;
+                        if (w.Slot >= 0)
+                        {
+                            var badPin = Pins[w.Slot];
+                            badPin.Valid = 0;
+                            badPin.Target = point.Position_Current;
+                            Pins[w.Slot] = badPin;
+                        }
+                        continue;
+                    }
+                    Vector3 dNet = point.Position_Current - w.Start - w.Compensation;
+                    Vector3 c = w.ContactCompensation;
+                    Vec3f v = Xpbd.RemoveContactDisplacement(new Vec3f(dNet.x, dNet.y, dNet.z), new Vec3f(c.x, c.y, c.z));
+                    Vector3 velocity = new Vector3(v.X, v.Y, v.Z);
+                    if (p >= 1f) velocity = Vector3.zero;
+                    else if (p > 0f) velocity *= Mathf.Pow(1f - 0.8f * p, StepTime * 60f);
+                    for (int k = 0; k < 2; ++k)
+                    {
+                        if (w.Normal0Mag > 0f && IsFinite(w.Normal0))
+                            velocity -= w.Normal0 * Mathf.Min(0f, Vector3.Dot(velocity, w.Normal0));
+                        if (w.Normal1Mag > 0f && IsFinite(w.Normal1))
+                            velocity -= w.Normal1 * Mathf.Min(0f, Vector3.Dot(velocity, w.Normal1));
+                    }
+                    Vector3 prev = point.Position_Current - velocity;
+                    point.Position_Previous = IsFinite(prev) ? prev : point.Position_Current;
+                    if (float.IsNaN(point.Friction) || float.IsInfinity(point.Friction)) point.Friction = 0f;
+                    PointsRW[i] = point;
+                    float length = PointsR[i].ParentLength;
+                    float d = (point.Position_Current - PointsRW[parent].Position_Current).magnitude;
+                    bool finiteDistance = !float.IsNaN(d) && !float.IsInfinity(d);
+                    if (finiteDistance)
+                        residual.Vertical = Mathf.Max(residual.Vertical, d - Mathf.Max(length, w.Allocation));
+                    w.Excess = length > 1e-6f && finiteDistance ? Mathf.Max(0f, d / length - 1f) : 0f;
+                    Work[i] = w;
+                    if (w.Slot < 0) continue;
+                    var pin = Pins[w.Slot];
+                    if (IsFinite(pin.Target))
+                    {
+                        float pinErr = (point.Position_Current - pin.Target).magnitude;
+                        if (!float.IsNaN(pinErr) && !float.IsInfinity(pinErr))
+                            residual.Pin = Mathf.Max(residual.Pin, pinErr);
+                    }
+                    if (p >= 1f)
+                    {
+                        pin.Target = point.Position_Current;
+                        if (IsFinite(pin.Raw) && (pin.Raw - pin.Target).sqrMagnitude > 1e-12f) pin.Clamped = 1;
+                    }
+                    else if (!IsFinite(pin.Target))
+                    {
+                        pin.Target = point.Position_Current;
+                        pin.Valid = 0;
+                    }
+                    if (last && IsFinite(GrabPins[w.Slot].TargetPosition))
+                    {
+                        pin.PreviousRaw = GrabPins[w.Slot].TargetPosition;
+                        pin.HasPrevious = 1;
+                    }
+                    Pins[w.Slot] = pin;
+                }
+                Residuals[0] = residual;
             }
 
             void ApplyAngleLimit()
             {
-                for (int index = 0; index < PointsR.Length; ++index)
+                for (int index = 0; index < PointCount; ++index)
                 {
                     var ptR = PointsR[index];
-                    if (ptR.Parent == -1)
+                    if (Parent(index) < 0 || States[index].PinWeight >= 1f)
                         continue;
                     var ptRW = PointsRW[index];
 
@@ -1894,8 +2429,7 @@ namespace SPCR
                         parentBoneDir = ptRW.Position_CurrentTransform - ptRWp.Position_CurrentTransform;
                     }
 
-                    float grabReleaseScale;
-                    float grabInfluence = GetGrabChainInfluence(index, out grabReleaseScale);
+                    float grabInfluence = States[index].Influence;
                     float angleLimit = grabInfluence > 0.0f
                         ? Mathf.Lerp(AngleLockConfig.angleLimit, 175.0f, grabInfluence)
                         : AngleLockConfig.angleLimit;
@@ -1913,7 +2447,9 @@ namespace SPCR
                         }
                         if (axis.sqrMagnitude > 1e-8f)
                         {
+                            var before = ptRW.Position_Current;
                             ptRW.Position_Current = ptRWp.Position_Current + Quaternion.AngleAxis(-remainingAngle, axis) * boneDir;
+                            Compensate(index, ptRW.Position_Current - before);
                         }
                     }
 
@@ -1923,7 +2459,7 @@ namespace SPCR
 
             void JobColliderUpdate(float StepDelta, Vector3 skirtMin, Vector3 skirtMax, float maxPointRadius)
             {
-                for (int index = 0; index < CollidersR.Length; ++index)
+                for (int index = 0; index < ColliderCount; ++index)
                 {
                     var colR = CollidersR[index];
                     var colRW = CollidersRW[index];
@@ -1972,7 +2508,7 @@ namespace SPCR
 
             void JobPointUpdatePass1(float StepDelta, float StepTimeSqr, float dt60, float velScale, Vector3 RootSlideOffset, Quaternion RootRotationOffset)
             {
-                for (int index = 0; index < PointsR.Length; ++index)
+                for (int index = 0; index < PointCount; ++index)
                 {
                     var ptR = PointsR[index];
                     var ptRW = PointsRW[index];
@@ -1989,13 +2525,16 @@ namespace SPCR
                     }
                     else
                     {
-                        ptRW.Position_Previous = ApplySystemTransform(ptRW.Position_Previous, RootPosition, RootSlideOffset, RootRotationOffset);
+                        Vector3 previous = ApplySystemTransform(ptRW.Position_Previous, RootPosition, RootSlideOffset, RootRotationOffset);
                         ptRW.Position_Current = ApplySystemTransform(ptRW.Position_Current, RootPosition, RootSlideOffset, RootRotationOffset);
 
                         Vector3 Displacement = Vector3.zero;
                         if (!IsPaused)
                         {
-                            var MoveDir = (ptRW.Position_Current - ptRW.Position_Previous) * velScale;
+                            var w = Work[index];
+                            w.Start = ptRW.Position_Current;
+                            Work[index] = w;
+                            var MoveDir = (ptRW.Position_Current - previous) * velScale;
                             if (IsSettleMode)
                             {
                                 float moveMag = MoveDir.magnitude;
@@ -2023,19 +2562,17 @@ namespace SPCR
                                 Displacement *= SettleDamping;
                             }
 
-                            ptRW.Position_Previous = ptRW.Position_Current;
                             ptRW.Position_Current += Displacement;
                             ptRW.Friction = 0.0f;
                         }
+                        else ptRW.Position_Previous = previous;
 
                         if (!IsPaused)
                         {
                             if (!IsSettleMode && ptR.Hardness > 0.0f)
                             {
-                                float grabReleaseScale;
-                                float grabInfluence = GetGrabChainInfluence(index, out grabReleaseScale);
-                                float hardnessScale = grabInfluence > 0.0f ? Mathf.Lerp(1.0f, grabReleaseScale, grabInfluence) : 1.0f;
-                                float effHardness = Mathf.Min(ptR.Hardness * hardnessScale * dt60 * dt60, 0.5f);
+                                var state = States[index];
+                                float effHardness = Xpbd.ComputeSaturatedHardness(ptR.Hardness, state.ReleaseScale, state.Influence, dt60);
                                 var Restore = (CurrentTransformPosition - ptRW.Position_Current) * effHardness;
                                 ptRW.Position_Current += Restore;
                             }
@@ -2047,92 +2584,168 @@ namespace SPCR
 
                             if (!IsSettleMode)
                             {
-                            if (ptRW.GrabberIndex != -1)
-                            {
-                                var grR = GrabbersR[ptRW.GrabberIndex];
-                                var grRW = GrabbersRW[ptRW.GrabberIndex];
-                                if (grRW.Enabled == 0)
+                                if (ptRW.GrabberIndex != -1)
                                 {
-                                    ptRW.GrabberIndex = -1;
+                                    var grR = GrabbersR[ptRW.GrabberIndex];
+                                    var grRW = GrabbersRW[ptRW.GrabberIndex];
+                                    if (grRW.Enabled == 0)
+                                    {
+                                        ptRW.GrabberIndex = -1;
+                                    }
+                                    else
+                                    {
+                                        var Vec = ptRW.Position_Current - grRW.Position;
+                                        var Pos = grRW.Position + Vec.normalized * ptRW.GrabberDistance;
+                                        ptRW.Position_Current += (Pos - ptRW.Position_Current) * grR.Force;
+                                    }
                                 }
                                 else
                                 {
-                                    var Vec = ptRW.Position_Current - grRW.Position;
-                                    var Pos = grRW.Position + Vec.normalized * ptRW.GrabberDistance;
-                                    ptRW.Position_Current += (Pos - ptRW.Position_Current) * grR.Force;
-                                }
-                            }
-                            else
-                            {
-                                int NearIndex = -1;
-                                float sqrNearRange = 1000.0f * 1000.0f;
-                                for (int iGrabber = 0; iGrabber < GrabbersR.Length; ++iGrabber)
-                                {
-                                    var grR = GrabbersR[iGrabber];
-                                    var grRW = GrabbersRW[iGrabber];
-
-                                    if (grRW.Enabled != 0)
+                                    int NearIndex = -1;
+                                    float sqrNearRange = 1000.0f * 1000.0f;
+                                    for (int iGrabber = 0; iGrabber < GrabberCount; ++iGrabber)
                                     {
-                                        var Vec = grRW.Position - ptRW.Position_Current;
-                                        var sqrVecLength = Vec.sqrMagnitude;
-                                        if (sqrVecLength < grR.Radius * grR.Radius)
+                                        var grR = GrabbersR[iGrabber];
+                                        var grRW = GrabbersRW[iGrabber];
+
+                                        if (grRW.Enabled != 0)
                                         {
-                                            if (sqrVecLength < sqrNearRange)
+                                            var Vec = grRW.Position - ptRW.Position_Current;
+                                            var sqrVecLength = Vec.sqrMagnitude;
+                                            if (sqrVecLength < grR.Radius * grR.Radius)
                                             {
-                                                sqrNearRange = sqrVecLength;
-                                                NearIndex = iGrabber;
+                                                if (sqrVecLength < sqrNearRange)
+                                                {
+                                                    sqrNearRange = sqrVecLength;
+                                                    NearIndex = iGrabber;
+                                                }
                                             }
                                         }
                                     }
-                                }
-                                if (NearIndex != -1)
-                                {
-                                    ptRW.GrabberIndex = NearIndex;
-                                    ptRW.GrabberDistance = Mathf.Sqrt(sqrNearRange) / 2.0f;
-                                }
-                            }
-                            }
-
-                            // 移動制限: 元アニメ姿勢 (Position_CurrentTransform) からの逸脱量を
-                            // MovableLimitRadius 以内に直接クランプする（ゼロ GO 方式）。
-                            if (ptR.MovableLimitRadius >= 0f)
-                            {
-                                var Reference = ptRW.Position_CurrentTransform;
-                                var Move = ptRW.Position_Current - Reference;
-                                var MoveLength = Move.magnitude;
-                                if (MoveLength > ptR.MovableLimitRadius)
-                                {
-                                    ptRW.Position_Current = Reference + Move / MoveLength * ptR.MovableLimitRadius;
+                                    if (NearIndex != -1)
+                                    {
+                                        ptRW.GrabberIndex = NearIndex;
+                                        ptRW.GrabberDistance = Mathf.Sqrt(sqrNearRange) / 2.0f;
+                                    }
                                 }
                             }
                         }
 
-                        for (int i = 0; i < FlatPlanes.Length; ++i)
+                        for (int i = 0; i < PlaneCount; ++i)
                         {
                             var plane = FlatPlanes[i];
                             var Distance = plane.GetDistanceToPoint(ptRW.Position_Current);
                             if (Distance < 0.0f)
                             {
+                                CompensateContact(index, -plane.normal * Distance, plane.normal);
                                 ptRW.Position_Current -= plane.normal * Distance;
                                 ptRW.Friction = 0.3f;
                             }
                         }
                     }
-
+                    if (!IsPaused)
+                    {
+                        var work = Work[index];
+                        if (ptR.Weight <= 0) work.Start = ptRW.Position_Current;
+                        work.Free = ptRW.Position_Current;
+                        Work[index] = work;
+                    }
                     PointsRW[index] = ptRW;
+                }
+            }
+
+            bool Excluded(int point, int collider)
+            {
+                int slot = Work[point].Slot;
+                return slot >= 0 && (GrabPins[slot].SelfHand & CollidersR[collider].SelfHand) != 0;
+            }
+
+            float ContactWeight(int point, int collider)
+            {
+                if (Excluded(point, collider)) return 0f;
+                // Kinematic pins have zero distance mass, but still participate in body contact.
+                return PointsR[point].Weight;
+            }
+
+            bool ProjectContact(int i, int c, ref Vector3 position, Vector3 previous, out Vector3 normal)
+            {
+                normal = Vector3.zero;
+                var pose = CollidersRW[c];
+                if (pose.Enabled == 0) return false;
+                var col = CollidersR[c];
+                var point = PointsR[i];
+                if (col.IsInverseCollider)
+                {
+                    if (point.AppyInvertCollision == 0) return false;
+                    var before = position;
+                    bool hit = col.Height > EPSILON ? Collision.PushInFromCapsule(ref col, ref pose, ref position)
+                        : Collision.PushInFromSphere(ref col, ref pose, ref position);
+                    normal = (position - before).normalized;
+                    return hit;
+                }
+                if (!PointInAABB(position, pose.WorldBoundsMin, pose.WorldBoundsMax)) return false;
+                Vector3 axis = pose.Direction_Current;
+                float t = axis.sqrMagnitude > 1e-12f
+                    ? Mathf.Clamp01(Vector3.Dot(position - pose.Position_Current, axis) / axis.sqrMagnitude) : 0f;
+                var center = pose.Position_Current + axis * t;
+                float radius = pose.Radius * Mathf.Lerp(1f, col.RadiusTailScale, t) + point.PointRadius;
+                var offset = position - center;
+                if (offset.sqrMagnitude >= radius * radius || radius <= 0) return false;
+                var rest = PointsRW[i].Position_CurrentTransform - center;
+                if (offset.sqrMagnitude <= 1e-12f && axis.sqrMagnitude > 1e-12f)
+                {
+                    var n = axis.normalized;
+                    previous -= n * Vector3.Dot(previous, n);
+                    rest -= n * Vector3.Dot(rest, n);
+                    if (rest.sqrMagnitude < 1e-12f)
+                        rest = Vector3.Cross(n, Mathf.Abs(n.x) < .9f ? Vector3.right : Vector3.forward);
+                }
+                normal = SafeUnit(offset, previous, rest);
+                position = center + normal * radius;
+                return true;
+            }
+
+            float ContactScale(float penetration, float wa, float ba, float wb, float bb, float wc = 0f, float bc = 0f)
+            {
+                float freeDenom = wa * ba * ba + wb * bb * bb + wc * bc * bc;
+                float fixedDenom = (1f - wa) * ba * ba + (1f - wb) * bb * bb + (1f - wc) * bc * bc;
+                float maxFreeBary = Mathf.Max(wa * ba, Mathf.Max(wb * bb, wc * bc));
+                float scale = Xpbd.ComputeContactScale(penetration, freeDenom, fixedDenom, maxFreeBary, out float remaining);
+                if (remaining > 0f)
+                {
+                    var residual = Residuals[0];
+                    residual.Contact = Mathf.Max(residual.Contact, remaining);
+                    Residuals[0] = residual;
+                }
+                return scale;
+            }
+
+            void Push(int i, ref PointRW point, Vector3 dir, float amount)
+            {
+                if (!(amount > 0f) || float.IsInfinity(amount)) return;
+                var before = point.Position_Current;
+                point.Position_Current += dir * amount;
+                CompensateContact(i, point.Position_Current - before, dir);
+                if (States[i].PinWeight >= 1f)
+                {
+                    int slot = Work[i].Slot;
+                    var pin = Pins[slot];
+                    pin.Target = point.Position_Current;
+                    pin.Clamped = 1;
+                    Pins[slot] = pin;
                 }
             }
 
             void JobSurfaceCollision()
             {
-                for (int index = 0; index < SurfaceConstraints.Length; index += 6)
+                for (int index = 0; index < SurfaceCount; index += 6)
                 {
-                    for (int i = 0; i < CollidersR.Length; i++)
+                    for (int i = 0; i < ColliderCount; i++)
                     {
                         var colR = CollidersR[i];
                         var colRW = CollidersRW[i];
 
-                        if (colRW.Enabled == 0 || colRW.ActiveBroadphase == 0 || colR.IsInverseCollider)
+                        if (colRW.Enabled == 0 || colR.IsInverseCollider)
                             continue;
 
                         bool isCapsule = colR.Height > EPSILON;
@@ -2204,188 +2817,116 @@ namespace SPCR
                             }
 
                             float pen = effRadius - dist;
-                            float fullDenom = bary.x * bary.x + bary.y * bary.y + bary.z * bary.z;
-                            if (fullDenom <= 1e-6f) continue;
-
-                            float scale = pen / fullDenom;
-                            if (PointsR[indexA].Weight > EPSILON && bary.x > 0.0f) { RWPtA.Position_Current += dir * (scale * bary.x); PointsRW[indexA] = RWPtA; }
-                            if (PointsR[indexB].Weight > EPSILON && bary.y > 0.0f) { RWPtB.Position_Current += dir * (scale * bary.y); PointsRW[indexB] = RWPtB; }
-                            if (PointsR[indexC].Weight > EPSILON && bary.z > 0.0f) { RWPtC.Position_Current += dir * (scale * bary.z); PointsRW[indexC] = RWPtC; }
+                            float wa = ContactWeight(indexA, i), wb = ContactWeight(indexB, i), wc = ContactWeight(indexC, i);
+                            float scale = ContactScale(pen, wa, bary.x, wb, bary.y, wc, bary.z);
+                            Push(indexA, ref RWPtA, dir, scale * wa * bary.x);
+                            Push(indexB, ref RWPtB, dir, scale * wb * bary.y);
+                            Push(indexC, ref RWPtC, dir, scale * wc * bary.z);
+                            PointsRW[indexA] = RWPtA;
+                            PointsRW[indexB] = RWPtB;
+                            PointsRW[indexC] = RWPtC;
                         }
                     }
                 }
             }
 
-            void JobPointColliderUpdate()
+            void JobPointColliderUpdate(bool final)
             {
-                for (int index = 0; index < PointsR.Length; ++index)
+                for (int i = 0; i < PointCount; ++i)
                 {
-                    var ptR = PointsR[index];
-                    if (ptR.Weight <= EPSILON) continue;
-
-                    var ptRW = PointsRW[index];
-                    float friction = ptRW.Friction;
-                    float pr = ptR.PointRadius;
-
-                    for (int i = 0; i < CollidersR.Length; ++i)
+                    if (PointsR[i].Weight <= 0) continue;
+                    var point = PointsRW[i];
+                    // Test hands first, leaving the final projection to the body.
+                    for (int pass = 0; pass < 2; ++pass)
+                    for (int c = 0; c < ColliderCount; ++c)
                     {
-                        var colRW = CollidersRW[i];
-                        if (colRW.Enabled == 0 || colRW.ActiveBroadphase == 0)
-                            continue;
-
-                        var colR = CollidersR[i];
-                        if (!colR.IsInverseCollider)
+                        if ((CollidersR[c].SelfHand == 0) != (pass == 1) || Excluded(i, c) ||
+                            (!final && CollidersRW[c].ActiveBroadphase == 0)) continue;
+                        var before = point.Position_Current;
+                        if (!ProjectContact(i, c, ref point.Position_Current, Work[i].Normal0, out Vector3 normal)) continue;
+                        CompensateContact(i, point.Position_Current - before, normal);
+                        if (States[i].PinWeight >= 1f)
                         {
-                            Vector3 p = ptRW.Position_Current;
-                            if (p.x + pr < colRW.WorldBoundsMin.x || p.x - pr > colRW.WorldBoundsMax.x ||
-                                p.y + pr < colRW.WorldBoundsMin.y || p.y - pr > colRW.WorldBoundsMax.y ||
-                                p.z + pr < colRW.WorldBoundsMin.z || p.z - pr > colRW.WorldBoundsMax.z)
-                            {
-                                continue;
-                            }
+                            int slot = Work[i].Slot;
+                            var pin = Pins[slot];
+                            pin.Target = point.Position_Current;
+                            pin.Clamped = 1;
+                            pin.Normal = normal;
+                            pin.NormalCollider = c + 1;
+                            Pins[slot] = pin;
                         }
-
-                        if (colR.Height > EPSILON)
-                        {
-                            if (colR.IsInverseCollider)
-                            {
-                                if (ptR.AppyInvertCollision == 1 && Collision.PushInFromCapsule(ref colR, ref colRW, ref ptRW.Position_Current))
-                                {
-                                    friction = Mathf.Max(friction, colR.Friction * 0.25f);
-                                }
-                            }
-                            else
-                            {
-                                if (Collision.PushoutFromCapsule(ref colR, ref colRW, ref ptRW.Position_Current, ref ptR))
-                                {
-                                    friction = Mathf.Max(friction, colR.Friction * 0.25f);
-                                }
-                            }
-                        }
-                        else
-                        {
-                            if (colR.IsInverseCollider)
-                            {
-                                if (ptR.AppyInvertCollision == 1 && Collision.PushInFromSphere(ref colR, ref colRW, ref ptRW.Position_Current))
-                                {
-                                    friction = Mathf.Max(friction, colR.Friction * 0.25f);
-                                }
-                            }
-                            else
-                            {
-                                if (Collision.PushoutFromSphere(ref colR, ref colRW, ref ptRW.Position_Current, ref ptR))
-                                {
-                                    friction = Mathf.Max(friction, colR.Friction * 0.25f);
-                                }
-                            }
-                        }
+                        point.Friction = Mathf.Max(point.Friction, CollidersR[c].Friction * 0.25f);
                     }
-
-                    ptRW.Friction = friction;
-                    PointsRW[index] = ptRW;
+                    PointsRW[i] = point;
                 }
             }
 
-            void JobConstraintUpdate(float softConstraintScale, bool reverseOrder)
+
+            void JobConstraintUpdate(bool reverseOrder)
             {
-                for (int iter = 0; iter < Constraints.Length; ++iter)
+                for (int iter = 0; iter < ConstraintCount; ++iter)
                 {
-                    int index = reverseOrder ? (Constraints.Length - 1 - iter) : iter;
+                    int index = reverseOrder && iter < NonVerticalCount ? NonVerticalCount - 1 - iter : iter;
                     var constraint = Constraints[index];
 
                     var ptRA = PointsR[constraint.IndexA];
                     var ptRB = PointsR[constraint.IndexB];
 
-                    float WeightA = ptRA.Weight;
-                    float WeightB = ptRB.Weight;
-
-                    if ((WeightA <= EPSILON) && (WeightB <= EPSILON))
-                        continue;
-
+                    int a = constraint.IndexA, b = constraint.IndexB;
+                    float wa = ptRA.Weight * (1f - States[a].PinWeight);
+                    float wb = ptRB.Weight * (1f - States[b].PinWeight);
                     var RWptA = PointsRW[constraint.IndexA];
                     var RWptB = PointsRW[constraint.IndexB];
 
                     var Direction = RWptB.Position_Current - RWptA.Position_Current;
 
                     float Distance = Direction.magnitude;
-
-                    float ShrinkLength = constraint.Length;
-                    float StretchLength = ShrinkLength;
+                    float lo = constraint.Length, hi = lo;
+                    float tension, compression;
                     switch (constraint.Type)
                     {
-                    case SPCRJointDynamicsController.ConstraintType.Structural_Horizontal:
-                    case SPCRJointDynamicsController.ConstraintType.Bending_Horizontal:
-                    case SPCRJointDynamicsController.ConstraintType.Shear:
-                        StretchLength += ptRA.SliderJointLength + ptRB.SliderJointLength;
-                        break;
+                        case SPCRJointDynamicsController.ConstraintType.Structural_Horizontal:
+                            tension = ptRA.HorizontalTension;
+                            compression = ptRA.HorizontalCompression;
+                            hi += .5f * (ptRA.HorizontalSlack + ptRB.HorizontalSlack);
+                            break;
+                        case SPCRJointDynamicsController.ConstraintType.Structural_Vertical:
+                            tension = compression = ptRA.VerticalStiffness;
+                            hi = Mathf.Max(lo, Work[b].Allocation);
+                            break;
+                        case SPCRJointDynamicsController.ConstraintType.Shear:
+                            tension = compression = ptRA.ShearStiffness;
+                            break;
+                        case SPCRJointDynamicsController.ConstraintType.Bending_Vertical:
+                            tension = compression = ptRA.BendingVertical;
+                            int mid = ptRB.Parent;
+                            if (mid >= 0 && PointsR[mid].Parent == a)
+                                lo = hi = Xpbd.ReachInterval.CorrectBending(lo,
+                                    PointsR[mid].ParentLength + ptRB.ParentLength,
+                                    Work[mid].Allocation + Work[b].Allocation);
+                            break;
+                        default:
+                            tension = compression = ptRA.BendingHorizontal;
+                            break;
                     }
 
-                    float Force = 0.0f;
-                    if (Distance <= ShrinkLength)
+                    float lambda = ConstraintLambdas[index];
+                    if (Xpbd.SolveDistanceConstraint(Distance, lo, hi, tension, compression, wa, wb,
+                        StepTime, hi > lo, ref lambda, out float da, out float db))
                     {
-                        Force = Distance - ShrinkLength;
+                        var unit = Direction / Distance;
+                        RWptA.Position_Current -= unit * da;
+                        RWptB.Position_Current += unit * db;
                     }
-                    else if (Distance >= StretchLength)
-                    {
-                        Force = Distance - StretchLength;
-                    }
-
-                    bool IsShrink = Force >= 0.0f;
-                    float ConstraintPower;
-                    switch (constraint.Type)
-                    {
-                    case SPCRJointDynamicsController.ConstraintType.Structural_Vertical:
-                        ConstraintPower = IsShrink
-                            ? (ptRA.StructuralShrinkVertical + ptRB.StructuralShrinkVertical)
-                            : (ptRA.StructuralStretchVertical + ptRB.StructuralStretchVertical);
-                        break;
-                    case SPCRJointDynamicsController.ConstraintType.Structural_Horizontal:
-                        ConstraintPower = IsShrink
-                            ? Mathf.Min(ConstraintShrinkLimit, ptRA.StructuralShrinkHorizontal + ptRB.StructuralShrinkHorizontal)
-                            : (ptRA.StructuralStretchHorizontal + ptRB.StructuralStretchHorizontal);
-                        break;
-                    case SPCRJointDynamicsController.ConstraintType.Shear:
-                        ConstraintPower = IsShrink
-                            ? Mathf.Min(ConstraintShrinkLimit, ptRA.ShearShrink + ptRB.ShearShrink)
-                            : (ptRA.ShearStretch + ptRB.ShearStretch);
-                        break;
-                    case SPCRJointDynamicsController.ConstraintType.Bending_Vertical:
-                        ConstraintPower = IsShrink
-                            ? (ptRA.BendingShrinkVertical + ptRB.BendingShrinkVertical)
-                            : (ptRA.BendingStretchVertical + ptRB.BendingStretchVertical);
-                        break;
-                    case SPCRJointDynamicsController.ConstraintType.Bending_Horizontal:
-                        ConstraintPower = IsShrink
-                            ? Mathf.Min(ConstraintShrinkLimit, ptRA.BendingShrinkHorizontal + ptRB.BendingShrinkHorizontal)
-                            : (ptRA.BendingStretchHorizontal + ptRB.BendingStretchHorizontal);
-                        break;
-                    default:
-                        ConstraintPower = 0.0f;
-                        break;
-                    }
-
-                    if (constraint.Type != SPCRJointDynamicsController.ConstraintType.Structural_Vertical)
-                    {
-                        ConstraintPower = Mathf.Min(ConstraintPower * softConstraintScale, 0.95f);
-                    }
-
-                    if (ConstraintPower > 0.0f)
-                    {
-                        var Displacement = Direction.normalized * (Force * ConstraintPower);
-
-                        float WightAB = WeightA + WeightB;
-                        RWptA.Position_Current += Displacement * WeightA / WightAB;
-                        RWptB.Position_Current -= Displacement * WeightB / WightAB;
-                    }
-
+                    // For coincident endpoints there is no reliable gradient. Keep testing contacts.
+                    ConstraintLambdas[index] = lambda;
                     if (constraint.IsCollision != 0)
                     {
-                        float Friction = 0.0f;
                         Vector3 segMin = Vector3.Min(RWptA.Position_Current, RWptB.Position_Current);
                         Vector3 segMax = Vector3.Max(RWptA.Position_Current, RWptB.Position_Current);
 
                         float edgeRadius = 0.5f * (ptRA.PointRadius + ptRB.PointRadius);
-                        for (int i = 0; i < CollidersR.Length; ++i)
+                        for (int i = 0; i < ColliderCount; ++i)
                         {
                             var colRW = CollidersRW[i];
                             if (colRW.Enabled == 0 || colRW.ActiveBroadphase == 0)
@@ -2421,22 +2962,17 @@ namespace SPCR
                                 {
                                     float bA = 1.0f - segT;
                                     float bB = segT;
-                                    float fullDenom = bA * bA + bB * bB;
-                                    if (fullDenom > 1e-6f)
-                                    {
-                                        float scale = pen / fullDenom;
-                                        if (WeightA > EPSILON && bA > 0.0f) RWptA.Position_Current += pushDir * (scale * bA);
-                                        if (WeightB > EPSILON && bB > 0.0f) RWptB.Position_Current += pushDir * (scale * bB);
-                                    }
-
-                                    var Dot = Vector3.Dot(Vector3.up, pushDir);
-                                    Friction = Mathf.Max(Friction, colR.Friction * Mathf.Clamp01(Dot));
+                                    float ma = ContactWeight(a, i), mb = ContactWeight(b, i);
+                                    float scale = ContactScale(pen, ma, bA, mb, bB);
+                                    Push(a, ref RWptA, pushDir, scale * ma * bA);
+                                    Push(b, ref RWptB, pushDir, scale * mb * bB);
+                                    float friction = colR.Friction * Mathf.Clamp01(Vector3.Dot(Vector3.up, pushDir));
+                                    if (ma > 0) RWptA.Friction = Mathf.Max(friction, RWptA.Friction);
+                                    if (mb > 0) RWptB.Friction = Mathf.Max(friction, RWptB.Friction);
                                 }
                             }
                         }
 
-                        RWptA.Friction = Mathf.Max(Friction, RWptA.Friction);
-                        RWptB.Friction = Mathf.Max(Friction, RWptB.Friction);
                     }
 
                     PointsRW[constraint.IndexA] = RWptA;
@@ -2450,10 +2986,10 @@ namespace SPCR
             /// </summary>
             void ApplyMovableLimitClamp()
             {
-                for (int index = 0; index < PointsR.Length; ++index)
+                for (int index = 0; index < PointCount; ++index)
                 {
                     var ptR = PointsR[index];
-                    if (ptR.MovableLimitRadius < 0f) continue;
+                    if (ptR.Weight <= 0 || ptR.MovableLimitRadius < 0f) continue;
 
                     var ptRW = PointsRW[index];
                     var Reference = ptRW.Position_CurrentTransform;
@@ -2461,48 +2997,43 @@ namespace SPCR
                     var MoveLength = Move.magnitude;
                     if (MoveLength > ptR.MovableLimitRadius)
                     {
-                        ptRW.Position_Current = Reference + Move / MoveLength * ptR.MovableLimitRadius;
-                        PointsRW[index] = ptRW;
+                        var candidate = Reference + Move / MoveLength * ptR.MovableLimitRadius;
+                        bool blocked = false;
+                        for (int c = 0; c < ColliderCount; ++c)
+                        {
+                            if (Excluded(index, c)) continue;
+                            if (!ProjectContact(index, c, ref candidate, Vector3.zero, out _)) continue;
+                            blocked = true;
+                            break;
+                        }
+                        if (blocked)
+                        {
+                            var residual = Residuals[0];
+                            residual.Limit = Mathf.Max(residual.Limit, MoveLength - ptR.MovableLimitRadius);
+                            Residuals[0] = residual;
+                        }
+                        else MoveCompensated(index, candidate);
                     }
                 }
             }
 
             void JobPointUpdatePass2(float StepDelta, float FakeWaveFreq)
             {
-                for (int index = 0; index < PointsR.Length; ++index)
+                for (int index = 0; index < PointCount; ++index)
                 {
                     var ptR = PointsR[index];
                     var ptRW = PointsRW[index];
-
-                    //if (EnablePointRayCollision)
-                    //{
-                    //    if ((ptRW.Position_Current - ptRW.Position_Previous).sqrMagnitude > 0.01f * 0.01f)
-                    //    {
-                    //        for (int i = 0; i < ColliderCount; ++i)
-                    //        {
-                    //            var colR = CollidersR[i];
-                    //            var colRW = CollidersRW[i];
-                    //            if (colRW.Enabled == 0)
-                    //                continue;
-                    //
-                    //            float Radius;
-                    //            Vector3 pointOnLine, pointOnCollider;
-                    //            if (Collision.CollisionDetection(ref colR, ref colRW, ptRW.Position_Current, ptRW.Position_Previous, out pointOnLine, out pointOnCollider, out Radius))
-                    //            {
-                    //                //var Dot = Vector3.Dot(Vector3.up, (pointOnLine - pointOnCollider).normalized);
-                    //                //ptRW.Friction = Mathf.Max(ptRW.Friction, colR.Friction * Mathf.Clamp01(Dot));
-                    //                ptRW.Position_Current = pointOnLine;
-                    //            }
-                    //        }
-                    //    }
-                    //}
-
                     var CurrentTransformPosition = Vector3.Lerp(ptRW.Position_PreviousTransform, ptRW.Position_CurrentTransform, StepDelta);
-                    if (!IsFinite(ptRW.Position_Current))
+                    if (!IsFinite(ptRW.Position_Current) || !IsFinite(ptRW.Position_Previous))
                     {
                         if (NanResetCounter.IsCreated) NanResetCounter[0] = NanResetCounter[0] + 1;
                         ptRW.Position_Current = CurrentTransformPosition;
                         ptRW.Position_Previous = CurrentTransformPosition;
+                        ptRW.Friction = 0.0f;
+                    }
+                    else if (float.IsNaN(ptRW.Friction) || float.IsInfinity(ptRW.Friction))
+                    {
+                        ptRW.Friction = 0.0f;
                     }
                     ptRW.Position_ToTransform = Vector3.Lerp(
                         ptRW.Position_Current, CurrentTransformPosition,
@@ -2750,34 +3281,36 @@ namespace SPCR
 
         public void PostSimulation(float BlendRatio)
         {
+            if (!_bInitialized) return;
             {
                 var Job = new JobApplySimlationResult();
-                Job.PointsR = _PointsR;
-                Job.PointsRW = _PointsRW;
-                Job.PointsP2T = _PointsP2T;
+                Job.PointsR = _owned.PointsR;
+                Job.PointsRW = _owned.PointsRW;
+                Job.PointsP2T = _owned.PointsP2T;
                 Job.BlendRatio = BlendRatio;
                 WaitJob();
                 JobSchedule(_PointTransforms, Job);
+                if (_lastSimulationActive) Publish();
             }
         }
 
         public void WaitSimulation()
         {
             WaitJob();
-            if (_NanResetCounter.IsCreated)
+            if (_owned.NanResetCounter.IsCreated)
             {
-                _nanResetCount = _NanResetCounter[0];
+                _nanResetCount = _owned.NanResetCounter[0];
             }
         }
 
         public void DrawGizmos_LateUpdatePoints()
         {
-            if (_PointsRW.IsCreated)
+            if (_owned.PointsRW.IsCreated)
             {
                 Gizmos.color = Color.cyan;
-                for (int i = 0; i < _PointCount; ++i)
+                for (int i = 0; i < _owned.PointCount; ++i)
                 {
-                    Gizmos.DrawSphere(_PointsRW[i].Position_CurrentTransform, 0.005f);
+                    Gizmos.DrawSphere(_owned.PointsRW[i].Position_CurrentTransform, 0.005f);
                 }
             }
         }
@@ -2803,12 +3336,12 @@ namespace SPCR
             }
             else
             {
-                if (_PointsRW.IsCreated)
+                if (_owned.PointsRW.IsCreated)
                 {
                     Gizmos.color = Color.blue;
-                    for (int i = 0; i < _PointCount; ++i)
+                    for (int i = 0; i < _owned.PointCount; ++i)
                     {
-                        Gizmos.DrawSphere(_PointsRW[i].Position_Current, 0.005f);
+                        Gizmos.DrawSphere(_owned.PointsRW[i].Position_Current, 0.005f);
                     }
                 }
             }
@@ -2859,17 +3392,17 @@ namespace SPCR
         public void DrawGizmos_Constraint(bool StructuralVertical, bool StructuralHorizontal, bool Shear, bool BendingVertical, bool BendingHorizontal)
         {
             //if (!Application.isPlaying) return;
-            //if (_Constraints == null) return;
-            //if (_PointsRW == null) return;
+            //if (_owned.Constraints == null) return;
+            //if (_owned.PointsRW == null) return;
 
             //Gizmos.color = new Color(1.0f, 0.0f, 0.0f);
 
-            //foreach (var constraint in _Constraints)
+            //foreach (var constraint in _owned.Constraints)
             //{
             //    for (int i = 0; i < constraint.Length; ++i)
             //    {
-            //        var A = _PointsRW[constraint[i].IndexA];
-            //        var B = _PointsRW[constraint[i].IndexB];
+            //        var A = _owned.PointsRW[constraint[i].IndexA];
+            //        var B = _owned.PointsRW[constraint[i].IndexB];
             //        Gizmos.DrawLine(A.Position, B.Position);
             //    }
             //}
@@ -2878,22 +3411,22 @@ namespace SPCR
         public void DrawGizmos_ColliderEx()
         {
             var BoundsColor = new Color(0.4f, 0.4f, 0.4f, 1.0f);
-            for (int i = 0; i < _CollidersRW.Length; i++)
+            for (int i = 0; i < ColliderCount; i++)
             {
-                if (_CollidersRW[i].Enabled == 0)
+                if (_owned.CollidersRW[i].Enabled == 0)
                     continue;
 
                 Vector3 CurHead, CurTail, OldHead, OldTail;
 
                 ComputeCapsule_Pos(
-                    _CollidersRW[i].Position_CurrentTransform,
-                    _CollidersRW[i].Direction_CurrentTransform,
-                    _CollidersR[i].Height,
+                    _owned.CollidersRW[i].Position_CurrentTransform,
+                    _owned.CollidersRW[i].Direction_CurrentTransform,
+                    _owned.CollidersR[i].Height,
                     out CurHead, out CurTail);
                 ComputeCapsule_Pos(
-                    _CollidersRW[i].Position_PreviousTransform,
-                    _CollidersRW[i].Direction_PreviousTransform,
-                    _CollidersR[i].Height,
+                    _owned.CollidersRW[i].Position_PreviousTransform,
+                    _owned.CollidersRW[i].Direction_PreviousTransform,
+                    _owned.CollidersR[i].Height,
                     out OldHead, out OldTail);
 
                 Gizmos.color = Color.black;
@@ -2903,9 +3436,9 @@ namespace SPCR
                 Gizmos.color = Color.gray;
                 Gizmos.DrawLine(OldHead, OldTail);
 
-                var LocalToWorld = _CollidersRW[i].WorldToLocal.inverse;
-                var BoundsMin = _CollidersRW[i].LocalBounds.min;
-                var BoundsMax = _CollidersRW[i].LocalBounds.max;
+                var LocalToWorld = _owned.CollidersRW[i].WorldToLocal.inverse;
+                var BoundsMin = _owned.CollidersRW[i].LocalBounds.min;
+                var BoundsMax = _owned.CollidersRW[i].LocalBounds.max;
 
                 var BV000 = LocalToWorld.MultiplyPoint(new Vector3(BoundsMin.x, BoundsMin.y, BoundsMin.z));
                 var BV100 = LocalToWorld.MultiplyPoint(new Vector3(BoundsMax.x, BoundsMin.y, BoundsMin.z));

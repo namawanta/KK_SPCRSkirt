@@ -27,13 +27,38 @@ namespace SPCRSkirt.Timeline
         public const string ParamPhysWind = "phys.wind";
         public const string ParamPhysGravity = "phys.gravity";
         public const string ParamPhysBlendRatio = "phys.blendRatio";
-        public const string ParamPhysAllShrink = "phys.allShrink";
-        public const string ParamPhysAllStretch = "phys.allStretch";
+        public const string ParamPhysHorizontalTension = "phys.horizontalTension";
+        public const string ParamPhysHorizontalCompression = "phys.horizontalCompression";
         public const string ParamPhysFakeWavePower = "phys.fakeWavePower";
         public const string ParamPhysFakeWaveSpeed = "phys.fakeWaveSpeed";
         public const string ParamDeformEnabled = "deform.enabled";
         public const string ParamDeformMaxOffset = "deform.maxOffset";
         public const string ParamDeformMargin = "deform.margin";
+
+        public static bool IsSupportedParamId(string paramId)
+        {
+            switch (paramId)
+            {
+                case ParamGrabEnabled:
+                case ParamGrabWeight:
+                case ParamGrabChain:
+                case ParamGrabDepth:
+                case ParamGrabOffset:
+                case ParamPhysWind:
+                case ParamPhysGravity:
+                case ParamPhysBlendRatio:
+                case ParamPhysHorizontalTension:
+                case ParamPhysHorizontalCompression:
+                case ParamPhysFakeWavePower:
+                case ParamPhysFakeWaveSpeed:
+                case ParamDeformEnabled:
+                case ParamDeformMaxOffset:
+                case ParamDeformMargin:
+                    return true;
+                default:
+                    return false;
+            }
+        }
 
         public sealed class SelectedTargetInfo
         {
@@ -181,7 +206,7 @@ namespace SPCRSkirt.Timeline
                 readParameterFromXml: ReadParameterFromXml,
                 writeParameterToXml: WriteParameterToXml,
                 checkIntegrity: (oci, parameter, leftValue, rightValue) =>
-                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                    parameter != null && IsSupportedParamId(parameter.ParamId) && GetController(oci) != null,
                 useOciInHash: true,
                 getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
 
@@ -198,7 +223,7 @@ namespace SPCRSkirt.Timeline
                 readParameterFromXml: ReadParameterFromXml,
                 writeParameterToXml: WriteParameterToXml,
                 checkIntegrity: (oci, parameter, leftValue, rightValue) =>
-                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                    parameter != null && IsSupportedParamId(parameter.ParamId) && GetController(oci) != null,
                 useOciInHash: true,
                 getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
 
@@ -215,7 +240,7 @@ namespace SPCRSkirt.Timeline
                 readParameterFromXml: ReadParameterFromXml,
                 writeParameterToXml: WriteParameterToXml,
                 checkIntegrity: (oci, parameter, leftValue, rightValue) =>
-                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                    parameter != null && IsSupportedParamId(parameter.ParamId) && GetController(oci) != null,
                 useOciInHash: true,
                 getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
 
@@ -232,7 +257,7 @@ namespace SPCRSkirt.Timeline
                 readParameterFromXml: ReadParameterFromXml,
                 writeParameterToXml: WriteParameterToXml,
                 checkIntegrity: (oci, parameter, leftValue, rightValue) =>
-                    parameter != null && !string.IsNullOrEmpty(parameter.ParamId) && GetController(oci) != null,
+                    parameter != null && IsSupportedParamId(parameter.ParamId) && GetController(oci) != null,
                 useOciInHash: true,
                 getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
         }
@@ -396,8 +421,8 @@ namespace SPCRSkirt.Timeline
                 if (depthSlot != null) depthSlot.DepthRatio = Mathf.Clamp(value, 0.00f, 1.00f);
                 break;
             case ParamPhysBlendRatio:
-            case ParamPhysAllShrink:
-            case ParamPhysAllStretch:
+            case ParamPhysHorizontalTension:
+            case ParamPhysHorizontalCompression:
             case ParamPhysFakeWavePower:
             case ParamPhysFakeWaveSpeed:
             case ParamDeformMaxOffset:
@@ -478,8 +503,8 @@ namespace SPCRSkirt.Timeline
                 var depthSlot = GetGrabSlot(controller, parameter);
                 return depthSlot != null ? depthSlot.DepthRatio : 0.85f;
             case ParamPhysBlendRatio:
-            case ParamPhysAllShrink:
-            case ParamPhysAllStretch:
+            case ParamPhysHorizontalTension:
+            case ParamPhysHorizontalCompression:
             case ParamPhysFakeWavePower:
             case ParamPhysFakeWaveSpeed:
             case ParamDeformMaxOffset:
@@ -535,8 +560,8 @@ namespace SPCRSkirt.Timeline
             case ParamPhysWind: return Loc.T("timeline.physWind", "Wind Force");
             case ParamPhysGravity: return Loc.T("timeline.physGravity", "Gravity");
             case ParamPhysBlendRatio: return Loc.T("timeline.physBlendRatio", "Blend Ratio");
-            case ParamPhysAllShrink: return Loc.T("timeline.physAllShrink", "All Shrink");
-            case ParamPhysAllStretch: return Loc.T("timeline.physAllStretch", "All Stretch");
+            case ParamPhysHorizontalTension: return Loc.T("timeline.physHorizontalTension", "Horizontal Tension");
+            case ParamPhysHorizontalCompression: return Loc.T("timeline.physHorizontalCompression", "Horizontal Compression");
             case ParamPhysFakeWavePower: return Loc.T("timeline.physFakeWavePower", "Fake Wave Power");
             case ParamPhysFakeWaveSpeed: return Loc.T("timeline.physFakeWaveSpeed", "Fake Wave Speed");
             case ParamDeformEnabled: return Loc.T("timeline.deformEnabled", "Surface Deform Enabled");

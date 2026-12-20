@@ -218,11 +218,16 @@ internal static partial class Program
             }
         }
         Check("ab24-ramp-monotonic", rampMonotonic, "All depths monotonic non-increasing; d>=1 reaches full 0 external at s=1.0");
-        string legacyXml = cfg.ToXml().Replace("<WeightCleanupStrength>0.6</WeightCleanupStrength>", "");
-        var legacy = SPCRSkirtConfig.FromXml(legacyXml);
+        string xml = cfg.ToXml();
+        string missingFieldXml = xml.Replace("<WeightCleanupStrength>0.6</WeightCleanupStrength>", "");
+        var loadedWithoutField = SPCRSkirtConfig.FromXml(missingFieldXml);
         var cloned = cfg.Groups[0].Clone();
-        Check("ab25-v13-clone", legacy != null && legacy.SchemaVersion == 13 && legacy.Groups[0].WeightCleanupStrength == 0f &&
-            cloned.WeightCleanupStrength == 0.6f && clamp, "Missing old v13 field defaults0; Clone and Normalize preserve contract");
+        Check("ab25-v14-clone", missingFieldXml != xml && loadedWithoutField != null &&
+            loadedWithoutField.SchemaVersion == 14 && loadedWithoutField.Groups[0].WeightCleanupStrength == 0f &&
+            cloned.WeightCleanupStrength == 0.6f && clamp, "Missing v14 field defaults to 0; Clone and Normalize preserve contract");
+        string legacyXml = xml.Replace("<SchemaVersion>14</SchemaVersion>", "<SchemaVersion>13</SchemaVersion>");
+        Check("ab25-legacy-schema-rejected", legacyXml != xml && SPCRSkirtConfig.FromXml(legacyXml) == null,
+            "Explicit v13 XML is rejected");
         cfg.Groups[0].CustomPhysics = cfg.ClonePhysicsSnapshot();
         Check("ab26-preset-snapshot", cfg.Groups[0].WeightCleanupStrength == 0.6f && cfg.Groups[0].Clone().WeightCleanupStrength == 0.6f,
             "Preset-equivalent physics snapshot does not erase group option");

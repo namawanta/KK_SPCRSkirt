@@ -1303,7 +1303,7 @@ namespace SPCRSkirt.UI
                     var loaded = SPCRSkirtConfig.FromXml(xml);
                     if (loaded == null)
                     {
-                        _statusMessage = Loc.T("status.importInvalidSchema", "Failed to import XML (invalid or unsupported schema < v13).");
+                        _statusMessage = Loc.T("status.importInvalidSchema", "Failed to import XML (invalid or unsupported schema < v14).");
                         return;
                     }
 
@@ -2090,8 +2090,9 @@ namespace SPCRSkirt.UI
             dst.HardnessCurve = src.HardnessCurve?.Clone() ?? CurveDto.Linear(3f, 0.15f);
             dst.ResistanceCurve = src.ResistanceCurve?.Clone() ?? CurveDto.Linear(1f, 5f);
             dst.Gravity.Y = src.Gravity != null ? src.Gravity.Y : -9.8f;
-            dst.AllShrink = src.AllShrink;
-            dst.AllStretch = src.AllStretch;
+            dst.HorizontalTension = src.HorizontalTension;
+            dst.HorizontalCompression = src.HorizontalCompression;
+            dst.ShearStiffness = src.ShearStiffness;
             dst.PointRadius = src.PointRadius;
             dst.IsEnableSurfaceCollision = src.IsEnableSurfaceCollision;
             dst.LoopMode = src.LoopMode;
@@ -2114,7 +2115,6 @@ namespace SPCRSkirt.UI
             dst.BlendRatio = src.BlendRatio;
             dst.RootSlideLimit = src.RootSlideLimit;
             dst.RootRotateLimit = src.RootRotateLimit;
-            dst.ConstraintShrinkLimit = src.ConstraintShrinkLimit;
             dst.ResetDelaySeconds = src.ResetDelaySeconds;
             if (src.Gravity != null)
             {
@@ -2130,9 +2130,7 @@ namespace SPCRSkirt.UI
             dst.GravityScaleCurve = src.GravityScaleCurve?.Clone() ?? CurveDto.Constant(1f);
             dst.WindForceScaleCurve = src.WindForceScaleCurve?.Clone() ?? CurveDto.Constant(1f);
             dst.FrictionCurve = src.FrictionCurve?.Clone() ?? CurveDto.Constant(0.7f);
-            dst.SliderJointLengthCurve = src.SliderJointLengthCurve?.Clone() ?? CurveDto.Constant(0f);
-            dst.AllShrinkScaleCurve = src.AllShrinkScaleCurve?.Clone() ?? CurveDto.Linear(0.8f, 0.7f);
-            dst.AllStretchScaleCurve = src.AllStretchScaleCurve?.Clone() ?? CurveDto.Linear(0.8f, 0.7f);
+            dst.HorizontalSlackCurve = src.HorizontalSlackCurve?.Clone() ?? CurveDto.Linear(0f, 0.015f);
         }
 
         private static void CopySection_Constraints(SPCRSkirtConfig src, SPCRSkirtConfig dst)
@@ -2143,26 +2141,9 @@ namespace SPCRSkirt.UI
             dst.RingAntiTwist = src.RingAntiTwist;
             dst.IsComputeBendingVertical = src.IsComputeBendingVertical;
             dst.IsComputeBendingHorizontal = src.IsComputeBendingHorizontal;
-            dst.StructuralShrinkVertical = src.StructuralShrinkVertical;
-            dst.StructuralStretchVertical = src.StructuralStretchVertical;
-            dst.StructuralShrinkHorizontal = src.StructuralShrinkHorizontal;
-            dst.StructuralStretchHorizontal = src.StructuralStretchHorizontal;
-            dst.ShearShrink = src.ShearShrink;
-            dst.ShearStretch = src.ShearStretch;
-            dst.BendingShrinkVertical = src.BendingShrinkVertical;
-            dst.BendingStretchVertical = src.BendingStretchVertical;
-            dst.BendingShrinkHorizontal = src.BendingShrinkHorizontal;
-            dst.BendingStretchHorizontal = src.BendingStretchHorizontal;
-            dst.IsAllStructuralShrinkVertical = src.IsAllStructuralShrinkVertical;
-            dst.IsAllStructuralStretchVertical = src.IsAllStructuralStretchVertical;
-            dst.IsAllStructuralShrinkHorizontal = src.IsAllStructuralShrinkHorizontal;
-            dst.IsAllStructuralStretchHorizontal = src.IsAllStructuralStretchHorizontal;
-            dst.IsAllShearShrink = src.IsAllShearShrink;
-            dst.IsAllShearStretch = src.IsAllShearStretch;
-            dst.IsAllBendingShrinkVertical = src.IsAllBendingShrinkVertical;
-            dst.IsAllBendingStretchVertical = src.IsAllBendingStretchVertical;
-            dst.IsAllBendingShrinkHorizontal = src.IsAllBendingShrinkHorizontal;
-            dst.IsAllBendingStretchHorizontal = src.IsAllBendingStretchHorizontal;
+            dst.BendingVertical = src.BendingVertical;
+            dst.BendingHorizontal = src.BendingHorizontal;
+            dst.VerticalStiffness = src.VerticalStiffness;
         }
 
         private static void CopySection_EdgeCollisionAngle(SPCRSkirtConfig src, SPCRSkirtConfig dst)
@@ -2244,6 +2225,8 @@ namespace SPCRSkirt.UI
             if (src == null || dst == null) return;
 
             dst.GrabReleaseHardnessScale = src.GrabReleaseHardnessScale;
+            dst.GrabMaxReachScale = src.GrabMaxReachScale;
+            dst.GrabSpreadHops = src.GrabSpreadHops;
             dst.GrabExcludePushRadius = src.GrabExcludePushRadius;
             dst.GrabMaxVertexOffset = src.GrabMaxVertexOffset;
 

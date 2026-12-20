@@ -441,7 +441,7 @@ namespace SPCRSkirt.Config
     [XmlRoot("SPCRSkirtConfig")]
     public class SPCRSkirtConfig
     {
-        public const int CurrentSchemaVersion = 13;
+        public const int CurrentSchemaVersion = 14;
         public const int MaxGrabSlots = 4;
 
         public int SchemaVersion = CurrentSchemaVersion;
@@ -470,7 +470,6 @@ namespace SPCRSkirt.Config
         public float BlendRatio = 0.0f;
         public float RootSlideLimit = 2.0f;
         public float RootRotateLimit = 360.0f;
-        public float ConstraintShrinkLimit = -1.0f;
         public float PointRadius = 0.008f;
         public float ResetDelaySeconds = 0.0f;
 
@@ -496,61 +495,30 @@ namespace SPCRSkirt.Config
         public CurveDto ResistanceCurve = CurveDto.Linear(1.0f, 5.0f);
         public CurveDto HardnessCurve = CurveDto.Linear(3.0f, 0.15f);
         public CurveDto FrictionCurve = CurveDto.Constant(0.7f);
-        public CurveDto SliderJointLengthCurve = CurveDto.Constant(0.0f);
 
         // Constraints Topology & Computation Flags
         public SkirtLoopMode LoopMode = SkirtLoopMode.Auto;
         public bool IsComputeStructuralVertical = true;
         public bool IsComputeStructuralHorizontal = true;
-        public bool IsComputeShear = false;
+        public bool IsComputeShear = true;
         public float RingAntiTwist = 0.35f;
         public bool IsComputeBendingVertical = true;
         public bool IsComputeBendingHorizontal = true;
 
-        // Global Shrink/Stretch
-        public float AllShrink = 0.35f;
-        public float AllStretch = 0.70f;
-        public CurveDto AllShrinkScaleCurve = CurveDto.Linear(0.8f, 0.7f);
-        public CurveDto AllStretchScaleCurve = CurveDto.Linear(0.8f, 0.7f);
-
-        // Individual Shrink/Stretch
-        public float StructuralShrinkVertical = 1.0f;
-        public float StructuralStretchVertical = 1.0f;
-        public float StructuralShrinkHorizontal = 1.0f;
-        public float StructuralStretchHorizontal = 1.0f;
-        public float ShearShrink = 1.0f;
-        public float ShearStretch = 1.0f;
-        public float BendingShrinkVertical = 1.0f;
-        public float BendingStretchVertical = 1.0f;
-        public float BendingShrinkHorizontal = 1.0f;
-        public float BendingStretchHorizontal = 1.0f;
-
-        public bool IsAllStructuralShrinkVertical = false;
-        public bool IsAllStructuralStretchVertical = false;
-        public bool IsAllStructuralShrinkHorizontal = true;
-        public bool IsAllStructuralStretchHorizontal = true;
-        public bool IsAllShearShrink = true;
-        public bool IsAllShearStretch = true;
-        public bool IsAllBendingShrinkVertical = true;
-        public bool IsAllBendingStretchVertical = true;
-        public bool IsAllBendingShrinkHorizontal = true;
-        public bool IsAllBendingStretchHorizontal = true;
-
-        public CurveDto StructuralShrinkVerticalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto StructuralStretchVerticalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto StructuralShrinkHorizontalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto StructuralStretchHorizontalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto ShearShrinkScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto ShearStretchScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto BendingShrinkVerticalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto BendingStretchVerticalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto BendingShrinkHorizontalScaleCurve = CurveDto.Constant(1.0f);
-        public CurveDto BendingStretchHorizontalScaleCurve = CurveDto.Constant(1.0f);
+        public float HorizontalTension = 0.65f;
+        public float HorizontalCompression = 0.45f;
+        public float ShearStiffness = 0.30f;
+        public float BendingVertical = 0.40f;
+        public float BendingHorizontal = 0.35f;
+        public float VerticalStiffness = 1f;
+        public CurveDto HorizontalSlackCurve = CurveDto.Linear(0f, 0.015f);
+        public float GrabMaxReachScale = 1.05f;
+        public int GrabSpreadHops = 2;
 
         // Collision Flags
         public bool IsCollideStructuralVertical = true;
         public bool IsCollideStructuralHorizontal = true;
-        public bool IsCollideShear = true;
+        public bool IsCollideShear = false;
         public bool IsEnableSurfaceCollision = true;
         public float CollisionReturnStart = 0.5f;
         public float CollisionReturnSpeed = 0.5f;
@@ -617,8 +585,51 @@ namespace SPCRSkirt.Config
             return slots;
         }
 
+        private static bool IsFinite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private void NormalizeGrabTuning()
+        {
+            GrabMaxReachScale = IsFinite(GrabMaxReachScale) ? Mathf.Clamp(GrabMaxReachScale, 1f, 1.30f) : 1.05f;
+            GrabSpreadHops = Mathf.Clamp(GrabSpreadHops, 0, 3);
+        }
+
+        private static void NormalizeCurve(ref CurveDto curve, CurveDto fallback, float minVal, float maxVal)
+        {
+            var keys = curve?.Keys;
+            if (keys != null && keys.Count > 0)
+            {
+                for (int i = 0; i < keys.Count; ++i)
+                {
+                    var k = keys[i];
+                    if (k == null || !IsFinite(k.Time) || !IsFinite(k.Value) ||
+                        !IsFinite(k.InTangent) || !IsFinite(k.OutTangent))
+                    {
+                        curve = fallback;
+                        return;
+                    }
+                    k.Value = Mathf.Clamp(k.Value, minVal, maxVal);
+                }
+            }
+            else curve = fallback;
+        }
+
+        private void NormalizeXpbd()
+        {
+            HorizontalTension = IsFinite(HorizontalTension) ? Mathf.Clamp01(HorizontalTension) : 0.65f;
+            HorizontalCompression = IsFinite(HorizontalCompression) ? Mathf.Clamp01(HorizontalCompression) : 0.45f;
+            ShearStiffness = IsFinite(ShearStiffness) ? Mathf.Clamp01(ShearStiffness) : 0.30f;
+            BendingVertical = IsFinite(BendingVertical) ? Mathf.Clamp01(BendingVertical) : 0.40f;
+            BendingHorizontal = IsFinite(BendingHorizontal) ? Mathf.Clamp01(BendingHorizontal) : 0.35f;
+            VerticalStiffness = IsFinite(VerticalStiffness) ? Mathf.Clamp01(VerticalStiffness) : 1f;
+            RingAntiTwist = IsFinite(RingAntiTwist) ? Mathf.Clamp01(RingAntiTwist) : 0.35f;
+            NormalizeCurve(ref HardnessCurve, CurveDto.Linear(3f, 0.15f), 0f, 30f);
+            NormalizeCurve(ref ResistanceCurve, CurveDto.Linear(1f, 5f), 0f, 20f);
+            NormalizeCurve(ref HorizontalSlackCurve, CurveDto.Linear(0f, 0.015f), 0f, 0.20f);
+        }
+
         public void EnsureGrabSlotsNormalized()
         {
+            NormalizeGrabTuning();
             if (GrabSlots == null) GrabSlots = new List<SkirtGrabSlotConfig>(MaxGrabSlots);
             while (GrabSlots.Count < MaxGrabSlots)
                 GrabSlots.Add(SkirtGrabSlotConfig.CreateDefault(GrabSlots.Count));
@@ -937,7 +948,7 @@ namespace SPCRSkirt.Config
         }
 
         /// <summary>
-        /// グループ固有物理の遅延生成用スナップショット。グループ割当・Grab 設定は含めない。
+        /// グループ固有物理の遅延生成用スナップショット。グループ割当は含めない。Grab 設定は Clone と同様に保持する。
         /// </summary>
         public SPCRSkirtConfig ClonePhysicsSnapshot()
         {
@@ -1006,7 +1017,6 @@ namespace SPCRSkirt.Config
             BlendRatio = src.BlendRatio;
             RootSlideLimit = src.RootSlideLimit;
             RootRotateLimit = src.RootRotateLimit;
-            ConstraintShrinkLimit = src.ConstraintShrinkLimit;
             PointRadius = src.PointRadius;
             ResetDelaySeconds = src.ResetDelaySeconds;
 
@@ -1030,7 +1040,6 @@ namespace SPCRSkirt.Config
             ResistanceCurve = src.ResistanceCurve?.Clone() ?? CurveDto.Linear(1f, 5f);
             HardnessCurve = src.HardnessCurve?.Clone() ?? CurveDto.Linear(3f, 0.15f);
             FrictionCurve = src.FrictionCurve?.Clone() ?? CurveDto.Constant(0.7f);
-            SliderJointLengthCurve = src.SliderJointLengthCurve?.Clone() ?? CurveDto.Constant(0f);
 
             LoopMode = src.LoopMode;
             IsComputeStructuralVertical = src.IsComputeStructuralVertical;
@@ -1040,43 +1049,15 @@ namespace SPCRSkirt.Config
             IsComputeBendingVertical = src.IsComputeBendingVertical;
             IsComputeBendingHorizontal = src.IsComputeBendingHorizontal;
 
-            AllShrink = src.AllShrink;
-            AllStretch = src.AllStretch;
-            AllShrinkScaleCurve = src.AllShrinkScaleCurve?.Clone() ?? CurveDto.Linear(0.8f, 0.7f);
-            AllStretchScaleCurve = src.AllStretchScaleCurve?.Clone() ?? CurveDto.Linear(0.8f, 0.7f);
-
-            StructuralShrinkVertical = src.StructuralShrinkVertical;
-            StructuralStretchVertical = src.StructuralStretchVertical;
-            StructuralShrinkHorizontal = src.StructuralShrinkHorizontal;
-            StructuralStretchHorizontal = src.StructuralStretchHorizontal;
-            ShearShrink = src.ShearShrink;
-            ShearStretch = src.ShearStretch;
-            BendingShrinkVertical = src.BendingShrinkVertical;
-            BendingStretchVertical = src.BendingStretchVertical;
-            BendingShrinkHorizontal = src.BendingShrinkHorizontal;
-            BendingStretchHorizontal = src.BendingStretchHorizontal;
-
-            IsAllStructuralShrinkVertical = src.IsAllStructuralShrinkVertical;
-            IsAllStructuralStretchVertical = src.IsAllStructuralStretchVertical;
-            IsAllStructuralShrinkHorizontal = src.IsAllStructuralShrinkHorizontal;
-            IsAllStructuralStretchHorizontal = src.IsAllStructuralStretchHorizontal;
-            IsAllShearShrink = src.IsAllShearShrink;
-            IsAllShearStretch = src.IsAllShearStretch;
-            IsAllBendingShrinkVertical = src.IsAllBendingShrinkVertical;
-            IsAllBendingStretchVertical = src.IsAllBendingStretchVertical;
-            IsAllBendingShrinkHorizontal = src.IsAllBendingShrinkHorizontal;
-            IsAllBendingStretchHorizontal = src.IsAllBendingStretchHorizontal;
-
-            StructuralShrinkVerticalScaleCurve = src.StructuralShrinkVerticalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            StructuralStretchVerticalScaleCurve = src.StructuralStretchVerticalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            StructuralShrinkHorizontalScaleCurve = src.StructuralShrinkHorizontalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            StructuralStretchHorizontalScaleCurve = src.StructuralStretchHorizontalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            ShearShrinkScaleCurve = src.ShearShrinkScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            ShearStretchScaleCurve = src.ShearStretchScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            BendingShrinkVerticalScaleCurve = src.BendingShrinkVerticalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            BendingStretchVerticalScaleCurve = src.BendingStretchVerticalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            BendingShrinkHorizontalScaleCurve = src.BendingShrinkHorizontalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
-            BendingStretchHorizontalScaleCurve = src.BendingStretchHorizontalScaleCurve?.Clone() ?? CurveDto.Constant(1f);
+            HorizontalTension = src.HorizontalTension;
+            HorizontalCompression = src.HorizontalCompression;
+            ShearStiffness = src.ShearStiffness;
+            BendingVertical = src.BendingVertical;
+            BendingHorizontal = src.BendingHorizontal;
+            VerticalStiffness = src.VerticalStiffness;
+            HorizontalSlackCurve = src.HorizontalSlackCurve?.Keys?.Exists(k => k == null) == false
+                ? src.HorizontalSlackCurve.Clone() : null;
+            NormalizeXpbd();
 
             IsCollideStructuralVertical = src.IsCollideStructuralVertical;
             IsCollideStructuralHorizontal = src.IsCollideStructuralHorizontal;
@@ -1123,6 +1104,9 @@ namespace SPCRSkirt.Config
 
             GrabSlots = CloneGrabSlots(src.GrabSlots);
             GrabReleaseHardnessScale = src.GrabReleaseHardnessScale;
+            GrabMaxReachScale = src.GrabMaxReachScale;
+            GrabSpreadHops = src.GrabSpreadHops;
+            NormalizeGrabTuning();
             GrabExcludePushRadius = src.GrabExcludePushRadius;
             GrabMaxVertexOffset = src.GrabMaxVertexOffset;
         }
@@ -1165,7 +1149,8 @@ namespace SPCRSkirt.Config
             ctrl._BlendRatio = Mathf.Clamp01(BlendRatio);
             ctrl._RootSlideLimit = RootSlideLimit;
             ctrl._RootRotateLimit = RootRotateLimit;
-            ctrl._ConstraintShrinkLimit = ConstraintShrinkLimit;
+            NormalizeXpbd();
+            NormalizeGrabTuning();
             ctrl._ResetDelaySeconds = Mathf.Max(0f, ResetDelaySeconds);
             ctrl._AutoSettleOnInit = AutoSettleOnInit;
             ctrl._AutoSettleOnPoseSnap = AutoSettleOnPoseSnap;
@@ -1185,9 +1170,8 @@ namespace SPCRSkirt.Config
             ctrl._GravityScaleCurve = (GravityScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
             ctrl._WindForceScaleCurve = (WindForceScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
             ctrl._ResistanceCurve = (ResistanceCurve ?? CurveDto.Linear(1f, 5f)).ToAnimationCurve();
-            ctrl._HardnessCurve = (HardnessCurve ?? CurveDto.Linear(5f, 0.1f)).ToAnimationCurve();
+            ctrl._HardnessCurve = HardnessCurve.ToAnimationCurve();
             ctrl._FrictionCurve = (FrictionCurve ?? CurveDto.Constant(0.7f)).ToAnimationCurve();
-            ctrl._SliderJointLengthCurve = (SliderJointLengthCurve ?? CurveDto.Constant(0f)).ToAnimationCurve();
 
             ctrl._IsLoopRootPoints = resolvedLoop;
             ctrl._IsComputeStructuralVertical = IsComputeStructuralVertical;
@@ -1197,43 +1181,14 @@ namespace SPCRSkirt.Config
             ctrl._IsComputeBendingVertical = IsComputeBendingVertical;
             ctrl._IsComputeBendingHorizontal = IsComputeBendingHorizontal;
 
-            ctrl._AllShrink = AllShrink;
-            ctrl._AllStretch = AllStretch;
-            ctrl._AllShrinkScaleCurve = (AllShrinkScaleCurve ?? CurveDto.Linear(0.8f, 0.7f)).ToAnimationCurve();
-            ctrl._AllStretchScaleCurve = (AllStretchScaleCurve ?? CurveDto.Linear(0.8f, 0.7f)).ToAnimationCurve();
-
-            ctrl._StructuralShrinkVertical = StructuralShrinkVertical;
-            ctrl._StructuralStretchVertical = StructuralStretchVertical;
-            ctrl._StructuralShrinkHorizontal = StructuralShrinkHorizontal;
-            ctrl._StructuralStretchHorizontal = StructuralStretchHorizontal;
-            ctrl._ShearShrink = ShearShrink;
-            ctrl._ShearStretch = ShearStretch;
-            ctrl._BendingShrinkVertical = BendingShrinkVertical;
-            ctrl._BendingStretchVertical = BendingStretchVertical;
-            ctrl._BendingShrinkHorizontal = BendingShrinkHorizontal;
-            ctrl._BendingStretchHorizontal = BendingStretchHorizontal;
-
-            ctrl._IsAllStructuralShrinkVertical = IsAllStructuralShrinkVertical;
-            ctrl._IsAllStructuralStretchVertical = IsAllStructuralStretchVertical;
-            ctrl._IsAllStructuralShrinkHorizontal = IsAllStructuralShrinkHorizontal;
-            ctrl._IsAllStructuralStretchHorizontal = IsAllStructuralStretchHorizontal;
-            ctrl._IsAllShearShrink = IsAllShearShrink;
-            ctrl._IsAllShearStretch = IsAllShearStretch;
-            ctrl._IsAllBendingShrinkVertical = IsAllBendingShrinkVertical;
-            ctrl._IsAllBendingStretchVertical = IsAllBendingStretchVertical;
-            ctrl._IsAllBendingShrinkHorizontal = IsAllBendingShrinkHorizontal;
-            ctrl._IsAllBendingStretchHorizontal = IsAllBendingStretchHorizontal;
-
-            ctrl._StructuralShrinkVerticalScaleCurve = (StructuralShrinkVerticalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._StructuralStretchVerticalScaleCurve = (StructuralStretchVerticalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._StructuralShrinkHorizontalScaleCurve = (StructuralShrinkHorizontalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._StructuralStretchHorizontalScaleCurve = (StructuralStretchHorizontalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._ShearShrinkScaleCurve = (ShearShrinkScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._ShearStretchScaleCurve = (ShearStretchScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._BendingShrinkVerticalScaleCurve = (BendingShrinkVerticalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._BendingStretchVerticalScaleCurve = (BendingStretchVerticalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._BendingShrinkHorizontalScaleCurve = (BendingShrinkHorizontalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
-            ctrl._BendingStretchHorizontalScaleCurve = (BendingStretchHorizontalScaleCurve ?? CurveDto.Constant(1f)).ToAnimationCurve();
+            ctrl._HorizontalTension = HorizontalTension;
+            ctrl._HorizontalCompression = HorizontalCompression;
+            ctrl._ShearStiffness = ShearStiffness;
+            ctrl._BendingVertical = BendingVertical;
+            ctrl._BendingHorizontal = BendingHorizontal;
+            ctrl._VerticalStiffness = VerticalStiffness;
+            ctrl._HorizontalSlackCurve = HorizontalSlackCurve.ToAnimationCurve();
+            ctrl.SetGrabGlobalTuning(GrabMaxReachScale, GrabSpreadHops);
 
             ctrl._IsCollideStructuralVertical = IsCollideStructuralVertical;
             ctrl._IsCollideStructuralHorizontal = IsCollideStructuralHorizontal;
@@ -1270,6 +1225,7 @@ namespace SPCRSkirt.Config
 
         public string ToXml()
         {
+            NormalizeXpbd();
             EnsureGrabSlotsNormalized();
             EnsureGroupsNormalized();
 
@@ -1300,14 +1256,35 @@ namespace SPCRSkirt.Config
         public static SPCRSkirtConfig FromXml(string xml)
         {
             if (string.IsNullOrEmpty(xml)) return null;
-            using (var sr = new StringReader(xml))
+            try
             {
-                var cfg = Serializer.Deserialize(sr) as SPCRSkirtConfig;
-                if (cfg == null) return null;
-                if (cfg.SchemaVersion < CurrentSchemaVersion) return null;
-                cfg.EnsureNonNullFields();
-                return cfg;
+                var document = new XmlDocument { XmlResolver = null };
+                document.LoadXml(xml);
+                var root = document.DocumentElement;
+                if (root == null || root.Name != "SPCRSkirtConfig") return null;
+
+                var versions = root.SelectNodes("SchemaVersion");
+                if (versions.Count != 1 || !IsSupportedSchema(versions[0])) return null;
+                foreach (XmlNode version in root.SelectNodes(".//Groups/*/CustomPhysics/SchemaVersion"))
+                {
+                    if (!IsSupportedSchema(version)) return null;
+                }
+
+                using (var reader = new XmlNodeReader(document))
+                {
+                    var cfg = Serializer.Deserialize(reader) as SPCRSkirtConfig;
+                    if (cfg == null || cfg.SchemaVersion < CurrentSchemaVersion) return null;
+                    cfg.EnsureNonNullFields();
+                    return cfg;
+                }
             }
+            catch (XmlException) { return null; }
+            catch (InvalidOperationException) { return null; }
+        }
+
+        private static bool IsSupportedSchema(XmlNode version)
+        {
+            return int.TryParse(version.InnerText, out int value) && value >= CurrentSchemaVersion;
         }
 
         public void EnsureNonNullFields()
@@ -1323,21 +1300,8 @@ namespace SPCRSkirt.Config
             if (GravityScaleCurve == null) GravityScaleCurve = CurveDto.Constant(1f);
             if (WindForceScaleCurve == null) WindForceScaleCurve = CurveDto.Constant(1f);
             if (ResistanceCurve == null) ResistanceCurve = CurveDto.Linear(1f, 5f);
-            if (HardnessCurve == null) HardnessCurve = CurveDto.Linear(5f, 0.1f);
+            NormalizeXpbd();
             if (FrictionCurve == null) FrictionCurve = CurveDto.Constant(0.7f);
-            if (SliderJointLengthCurve == null) SliderJointLengthCurve = CurveDto.Constant(0f);
-            if (AllShrinkScaleCurve == null) AllShrinkScaleCurve = CurveDto.Linear(0.8f, 0.7f);
-            if (AllStretchScaleCurve == null) AllStretchScaleCurve = CurveDto.Linear(0.8f, 0.7f);
-            if (StructuralShrinkVerticalScaleCurve == null) StructuralShrinkVerticalScaleCurve = CurveDto.Constant(1f);
-            if (StructuralStretchVerticalScaleCurve == null) StructuralStretchVerticalScaleCurve = CurveDto.Constant(1f);
-            if (StructuralShrinkHorizontalScaleCurve == null) StructuralShrinkHorizontalScaleCurve = CurveDto.Constant(1f);
-            if (StructuralStretchHorizontalScaleCurve == null) StructuralStretchHorizontalScaleCurve = CurveDto.Constant(1f);
-            if (ShearShrinkScaleCurve == null) ShearShrinkScaleCurve = CurveDto.Constant(1f);
-            if (ShearStretchScaleCurve == null) ShearStretchScaleCurve = CurveDto.Constant(1f);
-            if (BendingShrinkVerticalScaleCurve == null) BendingShrinkVerticalScaleCurve = CurveDto.Constant(1f);
-            if (BendingStretchVerticalScaleCurve == null) BendingStretchVerticalScaleCurve = CurveDto.Constant(1f);
-            if (BendingShrinkHorizontalScaleCurve == null) BendingShrinkHorizontalScaleCurve = CurveDto.Constant(1f);
-            if (BendingStretchHorizontalScaleCurve == null) BendingStretchHorizontalScaleCurve = CurveDto.Constant(1f);
             if (LimitPowerCurve == null) LimitPowerCurve = CurveDto.Constant(1f);
             if (FakeWavePowerCurve == null) FakeWavePowerCurve = CurveDto.Linear(0f, 1f);
             if (FakeWaveFreqCurve == null) FakeWaveFreqCurve = CurveDto.Linear(0f, 2f);
@@ -1367,18 +1331,24 @@ namespace SPCRSkirt.Config
             }
         }
 
+        private void PromoteCloneSchema()
+        {
+            if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
+            if (Groups == null) return;
+            for (int i = 0; i < Groups.Count; i++)
+                Groups[i]?.CustomPhysics?.PromoteCloneSchema();
+        }
+
         public SPCRSkirtConfig Clone()
         {
-            // 旧スキーマの値が残っていても Clone は現行スキーマとして往復させる。
-            int prevVersion = SchemaVersion;
-            try
+            // 自身が生成したメモリ内 XML は外部 XML の世代拒否を通さず、クローン側を昇格する。
+            using (var reader = new StringReader(ToXml()))
             {
-                SchemaVersion = CurrentSchemaVersion;
-                return FromXml(ToXml()) ?? new SPCRSkirtConfig();
-            }
-            finally
-            {
-                SchemaVersion = prevVersion;
+                var clone = (SPCRSkirtConfig)Serializer.Deserialize(reader);
+                clone.SchemaVersion = CurrentSchemaVersion;
+                clone.PromoteCloneSchema();
+                clone.EnsureNonNullFields();
+                return clone;
             }
         }
     }

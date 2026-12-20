@@ -155,6 +155,8 @@ namespace SPCRSkirt.UI
                         _theme.DrawDivider();
                         GUILayout.Space(4f);
                         GUILayout.Label(Loc.T("grab.globalTuning", "Global Grab Tuning"), _theme.BoldLabelStyle);
+                        c |= DrawFloatSlider(Loc.T("grab.maxReachScale", "Grab Max Reach Scale"), ref cfg.GrabMaxReachScale, 1f, 1.30f, 1.05f, "grabMaxReachScale", labelWidth: 172f);
+                        c |= DrawIntSlider(Loc.T("grab.spreadHops", "Grab Spread Hops"), ref cfg.GrabSpreadHops, 0, 3, 2, "grabSpreadHops", labelWidth: 172f);
                         c |= DrawFloatSlider(Loc.T("grab.releaseHardness", "Grab Release Hardness Scale"), ref cfg.GrabReleaseHardnessScale, 0.01f, 1f, 0.15f, "grabRelHard", labelWidth: 172f);
                         c |= DrawFloatSlider(Loc.T("grab.excludePushRadius", "Grab Exclude Push Radius"), ref cfg.GrabExcludePushRadius, 0f, 0.30f, 0.06f, "grabExclPush", labelWidth: 172f);
                         c |= DrawFloatSlider(Loc.T("grab.maxVertexOffset", "Grab Max Vertex Offset"), ref cfg.GrabMaxVertexOffset, 0.005f, 0.20f, 0.06f, "grabMaxVert", labelWidth: 172f);

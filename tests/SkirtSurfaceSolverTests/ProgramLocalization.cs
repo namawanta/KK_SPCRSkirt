@@ -276,6 +276,68 @@ internal static partial class Program
             " missingInJa=" + missingInJa.Count + (missingInJa.Count > 0 ? " [" + string.Join(", ", missingInJa.ToArray()) + "]" : "") +
             " extraInJa=" + extraInJa.Count + (extraInJa.Count > 0 ? " [" + string.Join(", ", extraInJa.ToArray()) + "]" : ""));
 
+        // Explicit Clean Cut catalog checks, including keys unused by source callsites.
+        string[] retiredKeys =
+        {
+            "basic.core.allShrink",
+            "basic.core.allStretch",
+            "adv.solver.shrinkLimit",
+            "adv.curves.sliderJointLen",
+            "adv.curves.allShrinkScale",
+            "adv.curves.allStretchScale",
+            "timeline.physAllShrink",
+            "timeline.physAllStretch",
+            "adv.constraints.allStructShrinkV",
+            "adv.constraints.structShrinkV",
+            "adv.constraints.allStructStretchV",
+            "adv.constraints.structStretchV",
+            "adv.constraints.allStructShrinkH",
+            "adv.constraints.structShrinkH",
+            "adv.constraints.allStructStretchH",
+            "adv.constraints.structStretchH",
+            "adv.constraints.allShearShrink",
+            "adv.constraints.shearShrink",
+            "adv.constraints.allShearStretch",
+            "adv.constraints.shearStretch",
+            "adv.constraints.allBendShrinkV",
+            "adv.constraints.bendShrinkV",
+            "adv.constraints.allBendStretchV",
+            "adv.constraints.bendStretchV",
+            "adv.constraints.allBendShrinkH",
+            "adv.constraints.bendShrinkH",
+            "adv.constraints.allBendStretchH",
+            "adv.constraints.bendStretchH",
+        };
+        string[] xpbdKeys =
+        {
+            "basic.core.horizontalTension",
+            "basic.core.horizontalCompression",
+            "basic.core.shearStiffness",
+            "adv.constraints.bendingVertical",
+            "adv.constraints.bendingHorizontal",
+            "adv.constraints.verticalStiffness",
+            "adv.curves.horizontalSlack",
+            "grab.maxReachScale",
+            "grab.spreadHops",
+            "timeline.physHorizontalTension",
+            "timeline.physHorizontalCompression",
+        };
+        bool retiredAbsent = true;
+        foreach (string key in retiredKeys)
+            retiredAbsent &= !enDict.ContainsKey(key) && !jaDict.ContainsKey(key);
+        Check("loc-xpbd-retired-keys", retiredKeys.Length == 28 && retiredAbsent, "28 retired keys absent in both catalogs");
+
+        bool xpbdPresent = true;
+        foreach (string key in xpbdKeys)
+            xpbdPresent &= enDict.TryGetValue(key, out string enValue) && !string.IsNullOrEmpty(enValue.Trim()) &&
+                jaDict.TryGetValue(key, out string jaValue) && !string.IsNullOrEmpty(jaValue.Trim());
+        Check("loc-xpbd-new-keys", xpbdKeys.Length == 11 && xpbdPresent, "11 XPBD keys present in both catalogs");
+        Check("loc-xpbd-updated-labels",
+            enDict["adv.constraints.title"] == "Constraints {0}" && jaDict["adv.constraints.title"] == "拘束 {0}" &&
+            enDict["adv.constraints.shear"] == "Compute Shear" && jaDict["adv.constraints.shear"] == "斜め拘束計算" &&
+            enDict["status.importInvalidSchema"].Contains("< v14") && jaDict["status.importInvalidSchema"].Contains("< v14"),
+            "Updated constraint and schema labels");
+
         // 2. Non-empty values & placeholder parity
         var emptyValues = new List<string>();
         var placeholderMismatches = new List<string>();

@@ -304,7 +304,7 @@ namespace SPCRSkirt.Collider
                     false,
                     colliderConfig != null ? colliderConfig.SurfaceColliderForce : SPCRJointDynamicsCollider.ColliderForce.Off,
                     layer1,
-                    entry.RadiusTailScale);
+                    entry.RadiusTailScale, ColliderBridge.SelfHandBit(entry.Part));
             }
 
             surfaceColliderCount = BuildSurfaceColliders(

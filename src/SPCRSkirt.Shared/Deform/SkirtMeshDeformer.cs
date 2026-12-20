@@ -20,6 +20,9 @@ namespace SPCRSkirt.Deform
         public struct GrabDeformInput
         {
             public int AnchorGroup;
+            public int Generation;
+            public bool Valid;
+            public Vector3 BonePosition;
             public Vector3 TargetPosition;
             public float Weight;
             public float PinchSharpness;
@@ -166,6 +169,7 @@ namespace SPCRSkirt.Deform
         private bool[] _groupActive;
         private bool[] _groupPrepared;
         private bool[] _groupGrabInfluence;
+        private bool[] _isPinchAnchor;
         private readonly GrabDeformInput[] _grabInputs = new GrabDeformInput[MaxGrabInputs];
         private readonly int[] _grabAnchorGroup = new int[MaxGrabInputs];
         private readonly bool[] _grabAnchorLocked = new bool[MaxGrabInputs];
@@ -425,6 +429,7 @@ namespace SPCRSkirt.Deform
             _nrmDirtyCur = new int[vc];
             _groupHasContact = new bool[g];
             _groupGrabInfluence = new bool[g];
+            _isPinchAnchor = new bool[g];
             _smoothMark = new bool[g];
             _smoothList = new int[g];
             _pairOuter = new int[g];
@@ -1005,43 +1010,56 @@ namespace SPCRSkirt.Deform
             return _workVertices[v] + ToVector(_blendOffset[v]);
         }
 
-        public void SetGrabInput(int slot, int anchorGroup, Vector3 targetPosition, float weight, float pinchSharpness)
+        public void SetGrabInput(int slot, int generation, bool valid, Transform bone, bool explicitChain,
+            Vector3 resolvedTarget, float weight, float pinchSharpness)
         {
-            if (slot < 0 || slot >= MaxGrabInputs) return;
-
-            weight = Mathf.Clamp01(weight);
-            var input = _grabInputs[slot];
-            input.AnchorGroup = anchorGroup;
-            input.TargetPosition = targetPosition;
-            input.Weight = weight;
-            input.PinchSharpness = Mathf.Clamp01(pinchSharpness);
-            _grabInputs[slot] = input;
-
-            if (slot >= _grabInputCount) _grabInputCount = slot + 1;
-
-            if (weight <= GrabWeightEpsilon)
+            if ((uint)slot >= MaxGrabInputs) return;
+            var last = _grabInputs[slot];
+            if (last.Valid && unchecked(generation - last.Generation) < 0) return;
+            if (!valid || bone == null || float.IsNaN(weight) || float.IsInfinity(weight) ||
+                !(weight > GrabWeightEpsilon) || float.IsNaN(pinchSharpness) || float.IsInfinity(pinchSharpness) ||
+                !IsFinite(resolvedTarget))
             {
-                _grabAnchorGroup[slot] = -1;
-                _grabAnchorLocked[slot] = false;
+                ClearGrabInput(slot);
+                return;
             }
-            else if (anchorGroup >= 0)
+            Vector3 bonePos = bone.position;
+            if (!IsFinite(bonePos))
+            {
+                ClearGrabInput(slot);
+                return;
+            }
+
+            int anchorGroup = explicitChain ? ResolveAnchorGroupForBone(bone) : -1;
+            _grabInputs[slot] = new GrabDeformInput
+            {
+                Generation = generation, Valid = true, BonePosition = bonePos,
+                AnchorGroup = anchorGroup, TargetPosition = resolvedTarget,
+                Weight = Mathf.Clamp01(weight), PinchSharpness = Mathf.Clamp01(pinchSharpness)
+            };
+            if (slot >= _grabInputCount) _grabInputCount = slot + 1;
+            if (anchorGroup >= 0)
             {
                 _grabAnchorGroup[slot] = anchorGroup;
                 _grabAnchorLocked[slot] = true;
             }
         }
 
+        public void ClearGrabInput(int slot)
+        {
+            if ((uint)slot >= MaxGrabInputs) return;
+            if (_grabInputs[slot].Valid) _forceUploadOnce = true;
+            _grabInputs[slot] = default;
+            _grabAnchorGroup[slot] = -1;
+            _grabAnchorLocked[slot] = false;
+            _grabAnchorPinchDelta[slot] = Vec3f.Zero;
+            _grabAnchorPinchActive[slot] = false;
+            while (_grabInputCount > 0 && !_grabInputs[_grabInputCount - 1].Valid) --_grabInputCount;
+        }
+
         public void ClearGrabInputs()
         {
-            for (int i = 0; i < MaxGrabInputs; i++)
-            {
-                _grabInputs[i] = default(GrabDeformInput);
-                _grabAnchorGroup[i] = -1;
-                _grabAnchorLocked[i] = false;
-                _grabAnchorPinchDelta[i] = Vec3f.Zero;
-                _grabAnchorPinchActive[i] = false;
-            }
-            _grabInputCount = 0;
+            for (int i = 0; i < MaxGrabInputs; ++i) ClearGrabInput(i);
         }
 
         public int ResolveAnchorGroupForBone(Transform bone)
@@ -1295,9 +1313,29 @@ namespace SPCRSkirt.Deform
                 int g = _grabAnchorGroup[i];
                 if (g < 0 || g >= _groupCount || !_isMovableGroup[g]) continue;
 
+                // Multiple bones can map to one welded group. Choose once before adding any offset.
+                bool winner = true;
+                for (int j = 0; j < _grabInputCount; ++j)
+                {
+                    if (j == i || _grabAnchorGroup[j] != g || !_grabInputs[j].Valid) continue;
+                    float other = _grabInputs[j].Weight;
+                    if (other > input.Weight || (other == input.Weight && j < i)) { winner = false; break; }
+                }
+                if (!winner) continue;
+                float scale = input.Weight * input.PinchSharpness;
+                if (scale <= 1e-6f) continue;
                 EnsurePrepared(g);
-                float scale = Mathf.Clamp01(input.Weight) * Mathf.Clamp01(input.PinchSharpness);
-                Vec3f pinch = (ToVec(input.TargetPosition) - _nativeWorld[g]) * scale;
+                // Keep only ordinary contact in the decay buffer. Pinch is regenerated from
+                // the completed bone pose each frame and must disappear immediately on release.
+                _isPinchAnchor[g] = true;
+                if (_groupHasContact[g])
+                {
+                    var local = SkirtSurfaceSolver.InverseSkin(_skinX[g], _skinY[g], _skinZ[g], _targetDelta[g]);
+                    if (SkirtSurfaceSolver.IsFinite(local)) _prevLocalDelta[g] = local;
+                }
+                Vec3f boneResidual = ToVec(input.TargetPosition - input.BonePosition);
+                Vec3f skinOffset = _nativeWorld[g] - ToVec(input.BonePosition);
+                Vec3f pinch = (boneResidual - skinOffset) * scale;
                 ClampMagnitude(ref pinch, maxOffset);
 
                 _grabAnchorPinchDelta[i] = pinch;
@@ -1415,6 +1453,7 @@ namespace SPCRSkirt.Deform
             Array.Clear(_localDelta, 0, _groupCount);
             Array.Clear(_groupHasContact, 0, _groupCount);
             Array.Clear(_groupGrabInfluence, 0, _groupCount);
+            Array.Clear(_isPinchAnchor, 0, _groupCount);
             Array.Clear(_smoothMark, 0, _groupCount);
             _smoothCount = 0;
 
@@ -1709,7 +1748,7 @@ namespace SPCRSkirt.Deform
 
                 if (_targetDelta[g].SqrMagnitude <= ResidualZeroEpsilonSq)
                 {
-                    _prevLocalDelta[g] = Vec3f.Zero;
+                    if (!_isPinchAnchor[g]) _prevLocalDelta[g] = Vec3f.Zero;
                     _localDelta[g] = Vec3f.Zero;
                     continue;
                 }
@@ -1848,7 +1887,8 @@ namespace SPCRSkirt.Deform
 
                 _targetDelta[inner] = worldDelta;
                 _localDelta[inner] = local;
-                _prevLocalDelta[inner] = local;
+                if (_isPinchAnchor[outer]) _isPinchAnchor[inner] = true;
+                if (!_isPinchAnchor[inner]) _prevLocalDelta[inner] = local;
                 if (_groupGrabInfluence[outer]) _groupGrabInfluence[inner] = true;
 
                 if (!_candidateMark[inner] && _candidateCount < _candidateList.Length)
@@ -1896,7 +1936,7 @@ namespace SPCRSkirt.Deform
 
                 _targetDelta[g] = target;
                 _localDelta[g] = local;
-                _prevLocalDelta[g] = local;
+                if (!_isPinchAnchor[g]) _prevLocalDelta[g] = local;
             }
         }
 
@@ -2325,6 +2365,7 @@ namespace SPCRSkirt.Deform
             _groupActive = null;
             _groupPrepared = null;
             _groupGrabInfluence = null;
+            _isPinchAnchor = null;
             _boneAnchorGroup = null;
             _activeList = null;
             _finalList = null;

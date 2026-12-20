@@ -23,6 +23,14 @@ namespace SPCRSkirt.Collider
         private bool[] _surfaceColliderIsLimb = new bool[0];
         private int _surfaceColliderCount;
 
+        // Only the owning character's pool may supply these bits. External hands stay unmarked.
+        internal static int SelfHandBit(BodyColliderPartMask part)
+        {
+            if (part == BodyColliderPartMask.HandL) return SPCRJointDynamicsJob.SelfLeftHand;
+            if (part == BodyColliderPartMask.HandR) return SPCRJointDynamicsJob.SelfRightHand;
+            return 0;
+        }
+
         /// <summary>このインスタンスが参照する共有プール。</summary>
         public CharacterColliderPool Pool => _pool;
 

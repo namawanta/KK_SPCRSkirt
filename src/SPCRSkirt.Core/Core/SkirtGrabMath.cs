@@ -6,11 +6,6 @@ namespace SPCRSkirt.Core
     {
         public const float PinVelocityRetain = 0.8f;
 
-        public const int MaskStructuralVertical = 1 << 0;
-        public const int MaskStructuralHorizontal = 1 << 1;
-        public const int MaskShear = 1 << 2;
-        public const int MaskBendingVertical = 1 << 3;
-        public const int MaskBendingHorizontal = 1 << 4;
 
         public static void ApplyPin(
             ref float currentX, ref float currentY, ref float currentZ,
@@ -129,19 +124,6 @@ namespace SPCRSkirt.Core
             float dy = pointY - targetY;
             float dz = pointZ - targetZ;
             return dx * dx + dy * dy + dz * dz <= radius * radius;
-        }
-
-        public static void ApplyAllConstraint(
-            float allValue, float curveScale, int mask,
-            ref float structuralVertical, ref float structuralHorizontal, ref float shear,
-            ref float bendingVertical, ref float bendingHorizontal)
-        {
-            float value = allValue * curveScale * 0.5f;
-            if ((mask & MaskStructuralVertical) != 0) structuralVertical = value;
-            if ((mask & MaskStructuralHorizontal) != 0) structuralHorizontal = value;
-            if ((mask & MaskShear) != 0) shear = value;
-            if ((mask & MaskBendingVertical) != 0) bendingVertical = value;
-            if ((mask & MaskBendingHorizontal) != 0) bendingHorizontal = value;
         }
 
         // ---- トポロジ別チェーン追従（グループ内インスタンス間） --------------------------------

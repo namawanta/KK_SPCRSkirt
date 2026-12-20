@@ -115,6 +115,14 @@ namespace SPCRSkirt.Core
         private readonly bool[] _grabSlotApplied = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly bool[] _grabAutoLocked = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly int[] _grabAutoLockedPoint = new int[SPCRSkirtConfig.MaxGrabSlots];
+        private struct GrabBinding
+        {
+            public int Point, TargetId, Hand;
+            public float Weight, Sharpness;
+            public bool Explicit;
+        }
+        private readonly GrabBinding[] _bindings = new GrabBinding[SPCRSkirtConfig.MaxGrabSlots];
+        private int _lastGrabGeneration;
         private float[] _initialChainAnglesRad;
 
         public int GrabChainCount => _grabChains != null ? _grabChains.Length : 0;
@@ -1379,19 +1387,24 @@ namespace SPCRSkirt.Core
             _grabAutoLockedPoint[slot] = pointIndex;
         }
 
+        public void ClearGrabMapping(int slot)
+        {
+            _grabAutoLocked[slot] = false;
+            _grabAutoLockedPoint[slot] = -1;
+        }
+
         /// <summary>
         /// スロットに対応する解決済みポイント番号を返す。
         /// Auto ロック済みならロック済みポイントを使い、異なるチェーン数でも
         /// グループ内全インスタンスが同時に掴めるようにする（A3 反映）。
         /// </summary>
-        public int ResolveGrabPointIndexForSlot(int slot, int primaryPointIndex)
+        public int ResolveGrabPointIndexForSlot(int slot)
         {
             if (slot >= 0 && slot < _grabAutoLocked.Length && _grabAutoLocked[slot] &&
                 IsValidGrabPoint(_grabAutoLockedPoint[slot]))
             {
                 return _grabAutoLockedPoint[slot];
             }
-            if (IsValidGrabPoint(primaryPointIndex)) return primaryPointIndex;
             return -1;
         }
 
@@ -1415,31 +1428,50 @@ namespace SPCRSkirt.Core
             ClearGrabSlot(slot);
         }
 
-        public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight, float pinchSharpness, float releaseHardnessScale, bool explicitChain)
+        public void SetGrabGlobalTuning(float maxReachScale, int spreadHops)
         {
-            if (_tornDown || Controller == null) return;
-            if (slot < 0 || slot >= _grabSlotApplied.Length) return;
+            if (!_tornDown && Controller != null) Controller.SetGrabGlobalTuning(maxReachScale, spreadHops);
+        }
 
-            Controller.SetGrabPin(slot, pointIndex, targetPosition, weight, releaseHardnessScale);
-
-            Transform anchorBone = null;
-            if (explicitChain && pointIndex >= 0)
+        public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight,
+            float pinchSharpness, float releaseHardnessScale, bool explicitChain, int selfHand, int targetId)
+        {
+            if (_tornDown || Controller == null || (uint)slot >= _grabSlotApplied.Length) return;
+            var prior = _bindings[slot];
+            if (_grabSlotApplied[slot] && (prior.Point != pointIndex || prior.TargetId != targetId ||
+                prior.Hand != selfHand || prior.Explicit != explicitChain)) ClearGrabSlot(slot);
+            Controller.SetGrabPin(slot, pointIndex, targetPosition, weight, releaseHardnessScale, selfHand, targetId);
+            _bindings[slot] = new GrabBinding
             {
-                var points = Controller.PointTbl;
-                if (points != null && pointIndex < points.Length && points[pointIndex] != null)
+                Point = pointIndex, Weight = weight, Sharpness = pinchSharpness,
+                Explicit = explicitChain, Hand = selfHand, TargetId = targetId
+            };
+            _grabSlotApplied[slot] = true;
+        }
+
+        public void SyncResolvedGrabs()
+        {
+            if (_tornDown || Controller == null || _deformers.Count == 0) return;
+            int generation = Controller.GrabGeneration;
+            for (int s = 0; s < _bindings.Length; ++s)
+            {
+                if (!_grabSlotApplied[s]) continue;
+                var binding = _bindings[s];
+                bool completed = Controller.TryGetGrabPinDebugInfo(s, out _, out Vector3 target, out bool valid);
+                bool usable = IsValidGrabPoint(binding.Point) && Controller.IsJobInitialized;
+                // A paused frame has no new sample. Keep the last resolved input for this binding.
+                if (usable && generation == _lastGrabGeneration && Controller.HasHeldGrab(s)) continue;
+                valid &= completed && usable && generation != _lastGrabGeneration;
+                Transform bone = valid ? Controller.PointTbl[binding.Point].transform : null;
+                for (int i = 0; i < _deformers.Count; ++i)
                 {
-                    anchorBone = points[pointIndex].transform;
+                    var deformer = _deformers[i];
+                    if (deformer == null) continue;
+                    deformer.SetGrabInput(s, generation, valid, bone, binding.Explicit, target,
+                        binding.Weight, binding.Sharpness);
                 }
             }
-
-            for (int i = 0; i < _deformers.Count; i++)
-            {
-                var deformer = _deformers[i];
-                if (deformer == null) continue;
-                int anchorGroup = anchorBone != null ? deformer.ResolveAnchorGroupForBone(anchorBone) : -1;
-                deformer.SetGrabInput(slot, anchorGroup, targetPosition, weight, pinchSharpness);
-            }
-            _grabSlotApplied[slot] = true;
+            _lastGrabGeneration = generation;
         }
 
         public void ClearGrabSlot(int slot)
@@ -1452,7 +1484,7 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < _deformers.Count; i++)
             {
                 var deformer = _deformers[i];
-                if (deformer != null) deformer.SetGrabInput(slot, -1, Vector3.zero, 0f, 0f);
+                if (deformer != null) deformer.ClearGrabInput(slot);
             }
         }
 
@@ -1482,8 +1514,8 @@ namespace SPCRSkirt.Core
             switch (paramId)
             {
             case "phys.blendRatio": value = Controller._BlendRatio; return true;
-            case "phys.allShrink": value = Controller._AllShrink; return true;
-            case "phys.allStretch": value = Controller._AllStretch; return true;
+            case "phys.horizontalTension": value = Controller._HorizontalTension; return true;
+            case "phys.horizontalCompression": value = Controller._HorizontalCompression; return true;
             case "phys.fakeWavePower": value = Controller._FakeWavePower; return true;
             case "phys.fakeWaveSpeed": value = Controller._FakeWaveSpeed; return true;
             case "deform.maxOffset":
@@ -1537,20 +1569,20 @@ namespace SPCRSkirt.Core
             Controller._BlendRatio = Mathf.Clamp01(blendRatio);
         }
 
-        public void SetAllShrinkInPlace(float allShrink)
+        public void SetHorizontalTensionInPlace(float horizontalTension)
         {
             if (_tornDown || Controller == null) return;
-            if (!IsFinite(allShrink)) return;
-            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._AllShrink, allShrink)) return;
-            Controller.SetAllShrinkInPlace(allShrink);
+            horizontalTension = IsFinite(horizontalTension) ? Mathf.Clamp01(horizontalTension) : 0.65f;
+            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._HorizontalTension, horizontalTension)) return;
+            Controller.SetHorizontalTensionInPlace(horizontalTension);
         }
 
-        public void SetAllStretchInPlace(float allStretch)
+        public void SetHorizontalCompressionInPlace(float horizontalCompression)
         {
             if (_tornDown || Controller == null) return;
-            if (!IsFinite(allStretch)) return;
-            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._AllStretch, allStretch)) return;
-            Controller.SetAllStretchInPlace(allStretch);
+            horizontalCompression = IsFinite(horizontalCompression) ? Mathf.Clamp01(horizontalCompression) : 0.45f;
+            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._HorizontalCompression, horizontalCompression)) return;
+            Controller.SetHorizontalCompressionInPlace(horizontalCompression);
         }
 
         public void SetFakeWavePowerInPlace(float power)

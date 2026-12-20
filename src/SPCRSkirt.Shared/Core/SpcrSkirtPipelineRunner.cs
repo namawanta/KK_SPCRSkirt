@@ -96,6 +96,7 @@ namespace SPCRSkirt.Core
             }
 
             SPCRJointDynamicsJobManager.TickLateUpdateIfAlive();
+            SpcrSkirtCharaController.SyncAllResolvedGrabs();
             SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
 
             if (!_loggedFirstActiveFrame && activeCharaTicks > 0)

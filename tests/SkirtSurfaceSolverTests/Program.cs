@@ -70,7 +70,7 @@ internal static partial class Program
         Console.WriteLine("== (o) Fix-6 outward representative, decay retention, pair pass2 ==");
         TestFix6Geometry();
 
-        Console.WriteLine("== (p) Grab pin / exclusion / All constraint / Timeline key / GCT gate ==");
+        Console.WriteLine("== (p) Grab pin / exclusion / Timeline key / GCT gate ==");
         TestGrabTimelinePureLogic();
 
         Console.WriteLine("== (q) Grab pin normalization / reach clamp / anchor re-pin / depth ratio / timeline param ==");
@@ -85,7 +85,7 @@ internal static partial class Program
         Console.WriteLine("== (t) Mod slot separation: chain sorter / attach classifier / 3D waist / config ==");
         TestModSlotSeparation();
 
-        Console.WriteLine("== (u) Group & collider architecture (shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v13) ==");
+        Console.WriteLine("== (u) Group & collider architecture (shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v14) ==");
         TestGroupColliderArchitecture();
 
         Console.WriteLine("== (u2) Tail m_notRolls depth cutoff fix (pass-through / uniform ring depth / unreadable & system-B guard / minCloneDepth) ==");
@@ -112,6 +112,8 @@ internal static partial class Program
         Console.WriteLine("== (ab) Weight Cleanup ==");
         TestWeightCleanup();
 
+        Console.WriteLine("== (ac) XPBD solver and grab propagation ==");
+        TestXpbdSolver();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
@@ -1418,13 +1420,6 @@ internal static partial class Program
         Check("grab-exclude-outside", !SkirtGrabMath.IsWithinRadius(0.061f, 0f, 0f, 0f, 0f, 0f, 0.06f), "0.061m > 0.06m");
         Check("grab-exclude-zero-radius", !SkirtGrabMath.IsWithinRadius(0f, 0f, 0f, 0f, 0f, 0f, 0f), "radius 0 disables");
 
-        float sv = 9f, sh = 9f, shear = 9f, bv = 9f, bh = 9f;
-        int mask = SkirtGrabMath.MaskStructuralVertical | SkirtGrabMath.MaskBendingHorizontal;
-        SkirtGrabMath.ApplyAllConstraint(0.5f, 1.5f, mask, ref sv, ref sh, ref shear, ref bv, ref bh);
-        Check("all-shrink-mask", Close(sv, 0.375f, 1e-6f) && Close(bh, 0.375f, 1e-6f) &&
-                                  Close(sh, 9f, 0f) && Close(shear, 9f, 0f) && Close(bv, 9f, 0f),
-            $"v={sv:F6} bh={bh:F6} untouched=({sh},{shear},{bv})");
-
         int h1 = SkirtTimelineKey.ComputeHash("slot", "grab.weight", 1);
         int h2 = SkirtTimelineKey.ComputeHash("slot", "grab.weight", 1);
         int h3 = SkirtTimelineKey.ComputeHash("slot", "grab.weight", 2);
@@ -2025,7 +2020,7 @@ internal static partial class Program
                 "7 rows + shared body skirt never auto-excluded");
         }
 
-        // ---- 4. Config: Groups / SlotAssignments / GrabSlots (SchemaVersion 13) ---------------
+        // ---- 4. Config: Groups / SlotAssignments / GrabSlots (SchemaVersion 14) ---------------
         {
             var cfg = new SPCRSkirtConfig();
             cfg.EnsureNonNullFields();
@@ -2088,15 +2083,17 @@ internal static partial class Program
                 "Groups + SlotAssignments + TargetGroupId + Anchors round-trip, ChainIndex<=63");
         }
 
-        // ---- 4b. SchemaVersion < 13 の旧 XML は null を返す（N1 / クリーンスタート） ------------
+        // ---- 4b. SchemaVersion < 14 の旧 XML は null を返す（N1 / クリーンスタート） ------------
         {
             var cfg = new SPCRSkirtConfig();
             cfg.EnsureNonNullFields();
             string xml = cfg.ToXml();
-            string legacy = xml.Replace("<SchemaVersion>13</SchemaVersion>", "<SchemaVersion>12</SchemaVersion>");
-            var legacyLoaded = SPCRSkirtConfig.FromXml(legacy);
-            Check("config-legacy-schema-returns-null", legacyLoaded == null,
-                "SchemaVersion 12 -> null (PresetManager の再生成条件を壊さない)");
+            foreach (int version in new[] { 13, 12 })
+            {
+                string legacy = xml.Replace("<SchemaVersion>14</SchemaVersion>", $"<SchemaVersion>{version}</SchemaVersion>");
+                Check("config-legacy-schema-returns-null", legacy != xml && SPCRSkirtConfig.FromXml(legacy) == null,
+                    $"SchemaVersion {version} -> null (PresetManager の再生成条件を壊さない)");
+            }
         }
     }
 

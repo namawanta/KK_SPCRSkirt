@@ -26,6 +26,8 @@
     <Compile Include="ProgramBuildSpikeFix.cs" />
     <Compile Include="ProgramUiSteppers.cs" />
     <Compile Include="ProgramWeightCleanup.cs" />
+    <Compile Include="ProgramXpbdSolver.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtXpbdSolverLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtWeightCleanupLogic.cs" />
     <Compile Include="OfflineTestStubs.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
@@ -42,6 +44,7 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineKey.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Localization\SpcrLocalizationCore.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\BuiltInSkirtPresets.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\CurveDto.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\SPCRSkirtConfig.cs" />
   </ItemGroup>

@@ -12,14 +12,14 @@ internal static partial class Program
 {
     private static void TestGroupColliderArchitecture()
     {
-        Console.WriteLine("== (u) Group &amp; collider architecture: shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v13 ==");
+        Console.WriteLine("== (u) Group &amp; collider architecture: shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v14 ==");
 
         TestU1_ResolveSharedBodyPlan();
         TestU2_EvaluateColliderPartState();
         TestU3_SingleChainConstraintGates();
         TestU4_MapChainAcrossTopology();
         TestU5_TimelineGroupKey();
-        TestU6_SchemaV13Config();
+        TestU6_SchemaV14Config();
         TestU7_DefaultGroupDedup();
     }
 
@@ -307,10 +307,10 @@ internal static partial class Program
             "equal + same hash + group differs + legacy compat");
     }
 
-    // ---- (u)-6: SPCRSkirtConfig (SchemaVersion 13) --------------------------------------
-    private static void TestU6_SchemaV13Config()
+    // ---- (u)-6: SPCRSkirtConfig (SchemaVersion 14) --------------------------------------
+    private static void TestU6_SchemaV14Config()
     {
-        Check("u6-schema-version-13", SPCRSkirtConfig.CurrentSchemaVersion == 13,
+        Check("u6-schema-version-14", SPCRSkirtConfig.CurrentSchemaVersion == 14,
             "CurrentSchemaVersion=" + SPCRSkirtConfig.CurrentSchemaVersion);
 
         // --- null 初期値規約（追記重複なし） ---
@@ -371,7 +371,7 @@ internal static partial class Program
         string xml = cfg.ToXml();
         var loaded = SPCRSkirtConfig.FromXml(xml);
         bool loadedOk = loaded != null &&
-                        loaded.SchemaVersion == 13 &&
+                        loaded.SchemaVersion == 14 &&
                         loaded.Groups.Count == 2 &&
                         loaded.SlotAssignments.Count == 3 &&
                         loaded.GrabSlots.Count == SPCRSkirtConfig.MaxGrabSlots;
@@ -441,21 +441,24 @@ internal static partial class Program
             Check("u6-clone-deep-copy", cloneOk, "TargetGroupId/Anchors/Groups copied, not shared");
         }
 
-        // --- SchemaVersion <= 12 は FromXml() が null を返す（N1） ---
-        string legacy = xml.Replace("<SchemaVersion>13</SchemaVersion>", "<SchemaVersion>12</SchemaVersion>");
-        var legacyLoaded = SPCRSkirtConfig.FromXml(legacy);
-        Check("u6-legacy-schema-null", legacyLoaded == null,
-            "SchemaVersion 12 -> null");
+        // --- SchemaVersion < 14 は FromXml() が null を返す（N1） ---
+        foreach (int version in new[] { 13, 12 })
+        {
+            string legacy = xml.Replace("<SchemaVersion>14</SchemaVersion>", $"<SchemaVersion>{version}</SchemaVersion>");
+            var legacyLoaded = SPCRSkirtConfig.FromXml(legacy);
+            Check("u6-legacy-schema-null", legacy != xml && legacyLoaded == null,
+                $"SchemaVersion {version} -> null");
 
-        // 旧スキーマのプリセット再生成条件（PresetManager.Initialize）相当の判定。
-        bool needsRegen = legacyLoaded == null || legacyLoaded.SchemaVersion < SPCRSkirtConfig.CurrentSchemaVersion;
-        Check("u6-preset-regeneration-condition", needsRegen,
-            "existing == null || existing.SchemaVersion < Current -> regenerate");
+            // 旧スキーマのプリセット再生成条件（PresetManager.Initialize）相当の判定。
+            bool needsRegen = legacyLoaded == null || legacyLoaded.SchemaVersion < SPCRSkirtConfig.CurrentSchemaVersion;
+            Check("u6-preset-regeneration-condition", legacy != xml && needsRegen,
+                "existing == null || existing.SchemaVersion < Current -> regenerate");
+        }
 
-        // --- ClonePhysicsSnapshot はグループ割当・Grab 設定を含まない ---
+        // --- ClonePhysicsSnapshot はグループ割当を含めず Grab 設定を保持する ---
         var snap = cfg.ClonePhysicsSnapshot();
         bool snapOk = snap != null && snap.Groups == null && snap.SlotAssignments == null &&
-                      snap.SchemaVersion == 13;
+                      snap.SchemaVersion == 14;
         Check("u6-physics-snapshot-excludes-groups", snapOk,
             "groups=" + (snap != null && snap.Groups != null ? snap.Groups.Count : -1));
 

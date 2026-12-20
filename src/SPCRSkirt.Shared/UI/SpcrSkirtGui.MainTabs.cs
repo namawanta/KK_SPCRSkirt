@@ -85,22 +85,23 @@ namespace SPCRSkirt.UI
                     c = true;
                 }
 
-                float dispShrink = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysAllShrink, physics.AllShrink);
-                if (DrawFloatSlider(Loc.T("basic.core.allShrink", "All Shrink (Flare Lim)"), ref dispShrink, 0f, 1.5f, baseline.AllShrink, "all_shrink",
-                    SpcrSkirtTimeline.ParamPhysAllShrink, -1, groupId))
+                float dispTension = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysHorizontalTension, physics.HorizontalTension);
+                if (DrawFloatSlider(Loc.T("basic.core.horizontalTension", "Horizontal Tension"), ref dispTension, 0f, 1f, baseline.HorizontalTension, "horizontal_tension",
+                    SpcrSkirtTimeline.ParamPhysHorizontalTension, -1, groupId))
                 {
-                    physics.AllShrink = dispShrink;
+                    physics.HorizontalTension = dispTension;
                     c = true;
                 }
 
-                float dispStretch = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysAllStretch, physics.AllStretch);
-                if (DrawFloatSlider(Loc.T("basic.core.allStretch", "All Stretch (Volume)"), ref dispStretch, 0f, 1.5f, baseline.AllStretch, "all_stretch",
-                    SpcrSkirtTimeline.ParamPhysAllStretch, -1, groupId))
+                float dispCompression = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysHorizontalCompression, physics.HorizontalCompression);
+                if (DrawFloatSlider(Loc.T("basic.core.horizontalCompression", "Horizontal Compression"), ref dispCompression, 0f, 1f, baseline.HorizontalCompression, "horizontal_compression",
+                    SpcrSkirtTimeline.ParamPhysHorizontalCompression, -1, groupId))
                 {
-                    physics.AllStretch = dispStretch;
+                    physics.HorizontalCompression = dispCompression;
                     c = true;
                 }
 
+                c |= DrawFloatSlider(Loc.T("basic.core.shearStiffness", "Shear Stiffness"), ref physics.ShearStiffness, 0f, 1f, baseline.ShearStiffness, "shear_stiffness");
                 c |= DrawFloatSlider(Loc.T("basic.core.pointRadius", "Point Radius"), ref physics.PointRadius, 0f, 0.05f, baseline.PointRadius, "point_radius");
                 c |= DrawToggle(Loc.T("basic.core.surfaceCollision", "Surface Collision (Pushout)"), ref physics.IsEnableSurfaceCollision, baseline.IsEnableSurfaceCollision);
 
@@ -181,7 +182,6 @@ namespace SPCRSkirt.UI
 
                 c |= DrawFloatSlider(Loc.T("adv.solver.rootSlide", "Root Slide Limit"), ref physics.RootSlideLimit, -1f, 10f, baseline.RootSlideLimit, "root_slide_limit");
                 c |= DrawFloatSlider(Loc.T("adv.solver.rootRotate", "Root Rotate Limit"), ref physics.RootRotateLimit, -1f, 720f, baseline.RootRotateLimit, "root_rotate_limit");
-                c |= DrawFloatSlider(Loc.T("adv.solver.shrinkLimit", "Constraint Shrink Limit"), ref physics.ConstraintShrinkLimit, -1f, 5f, baseline.ConstraintShrinkLimit, "constraint_shrink_limit");
                 c |= DrawFloatSlider(Loc.T("adv.solver.resetDelay", "Reset Delay (sec)"), ref physics.ResetDelaySeconds, 0f, 2f, baseline.ResetDelaySeconds, "reset_delay");
 
                 Vector3 dispGrav = ResolveRuntimeVector(target, groupId, SpcrSkirtTimeline.ParamPhysGravity, physics.Gravity.ToVector3());
@@ -207,46 +207,23 @@ namespace SPCRSkirt.UI
                 c |= DrawCurveEndpoints(Loc.T("adv.curves.gravityScale", "Gravity Scale"), physics.GravityScaleCurve, baseline.GravityScaleCurve, 0f, 5f, "gravity_scale");
                 c |= DrawCurveEndpoints(Loc.T("adv.curves.windForceScale", "Wind Force Scale"), physics.WindForceScaleCurve, baseline.WindForceScaleCurve, 0f, 5f, "wind_force_scale");
                 c |= DrawCurveEndpoints(Loc.T("adv.curves.friction", "Friction Curve"), physics.FrictionCurve, baseline.FrictionCurve, 0f, 1f, "friction_curve");
-                c |= DrawCurveEndpoints(Loc.T("adv.curves.sliderJointLen", "Slider Joint Length"), physics.SliderJointLengthCurve, baseline.SliderJointLengthCurve, 0f, 0.2f, "slider_joint_len");
-                c |= DrawCurveEndpoints(Loc.T("adv.curves.allShrinkScale", "All Shrink Scale"), physics.AllShrinkScaleCurve, baseline.AllShrinkScaleCurve, 0f, 1.5f, "all_shrink_scale");
-                c |= DrawCurveEndpoints(Loc.T("adv.curves.allStretchScale", "All Stretch Scale"), physics.AllStretchScaleCurve, baseline.AllStretchScaleCurve, 0f, 1.5f, "all_stretch_scale");
+                c |= DrawCurveEndpoints(Loc.T("adv.curves.horizontalSlack", "Horizontal Slack"), physics.HorizontalSlackCurve, baseline.HorizontalSlackCurve, 0f, 0.2f, "horizontal_slack");
                 return c;
             }, ref changed, ref unusedRebuild);
 
-            DrawSectionCard("Constraints", Loc.F("adv.constraints.title", "Constraints Compute & Individual {0}", groupTag), physics, baseline, CopySection_Constraints, () =>
+            DrawSectionCard("Constraints", Loc.F("adv.constraints.title", "Constraints {0}", groupTag), physics, baseline, CopySection_Constraints, () =>
             {
                 bool c = false;
                 c |= DrawToggle(Loc.T("adv.constraints.structV", "Compute Structural Vertical"), ref physics.IsComputeStructuralVertical, baseline.IsComputeStructuralVertical);
                 c |= DrawToggle(Loc.T("adv.constraints.structH", "Compute Structural Horizontal"), ref physics.IsComputeStructuralHorizontal, baseline.IsComputeStructuralHorizontal);
-                c |= DrawToggle(Loc.T("adv.constraints.shear", "Compute Shear (Rigid Truss; OFF rec.)"), ref physics.IsComputeShear, baseline.IsComputeShear);
-                c |= DrawFloatSlider(Loc.T("adv.constraints.ringAntiTwist", "Ring Anti-Twist (Stop Spin)"), ref physics.RingAntiTwist, 0f, 1f, baseline.RingAntiTwist, "ring_anti_twist");
+                c |= DrawToggle(Loc.T("adv.constraints.shear", "Compute Shear"), ref physics.IsComputeShear, baseline.IsComputeShear);
                 c |= DrawToggle(Loc.T("adv.constraints.bendV", "Compute Bending Vertical"), ref physics.IsComputeBendingVertical, baseline.IsComputeBendingVertical);
                 c |= DrawToggle(Loc.T("adv.constraints.bendH", "Compute Bending Horizontal"), ref physics.IsComputeBendingHorizontal, baseline.IsComputeBendingHorizontal);
 
-                c |= DrawToggle(Loc.T("adv.constraints.allStructShrinkV", "All->Struct Shrink V"), ref physics.IsAllStructuralShrinkVertical, baseline.IsAllStructuralShrinkVertical);
-                if (!physics.IsAllStructuralShrinkVertical) c |= DrawFloatSlider(Loc.T("adv.constraints.structShrinkV", "  Struct Shrink V"), ref physics.StructuralShrinkVertical, 0f, 1.5f, baseline.StructuralShrinkVertical, "struct_shrink_v");
-                c |= DrawToggle(Loc.T("adv.constraints.allStructStretchV", "All->Struct Stretch V"), ref physics.IsAllStructuralStretchVertical, baseline.IsAllStructuralStretchVertical);
-                if (!physics.IsAllStructuralStretchVertical) c |= DrawFloatSlider(Loc.T("adv.constraints.structStretchV", "  Struct Stretch V"), ref physics.StructuralStretchVertical, 0f, 1.5f, baseline.StructuralStretchVertical, "struct_stretch_v");
-
-                c |= DrawToggle(Loc.T("adv.constraints.allStructShrinkH", "All->Struct Shrink H"), ref physics.IsAllStructuralShrinkHorizontal, baseline.IsAllStructuralShrinkHorizontal);
-                if (!physics.IsAllStructuralShrinkHorizontal) c |= DrawFloatSlider(Loc.T("adv.constraints.structShrinkH", "  Struct Shrink H"), ref physics.StructuralShrinkHorizontal, 0f, 1.5f, baseline.StructuralShrinkHorizontal, "struct_shrink_h");
-                c |= DrawToggle(Loc.T("adv.constraints.allStructStretchH", "All->Struct Stretch H"), ref physics.IsAllStructuralStretchHorizontal, baseline.IsAllStructuralStretchHorizontal);
-                if (!physics.IsAllStructuralStretchHorizontal) c |= DrawFloatSlider(Loc.T("adv.constraints.structStretchH", "  Struct Stretch H"), ref physics.StructuralStretchHorizontal, 0f, 1.5f, baseline.StructuralStretchHorizontal, "struct_stretch_h");
-
-                c |= DrawToggle(Loc.T("adv.constraints.allShearShrink", "All->Shear Shrink"), ref physics.IsAllShearShrink, baseline.IsAllShearShrink);
-                if (!physics.IsAllShearShrink) c |= DrawFloatSlider(Loc.T("adv.constraints.shearShrink", "  Shear Shrink"), ref physics.ShearShrink, 0f, 1.5f, baseline.ShearShrink, "shear_shrink");
-                c |= DrawToggle(Loc.T("adv.constraints.allShearStretch", "All->Shear Stretch"), ref physics.IsAllShearStretch, baseline.IsAllShearStretch);
-                if (!physics.IsAllShearStretch) c |= DrawFloatSlider(Loc.T("adv.constraints.shearStretch", "  Shear Stretch"), ref physics.ShearStretch, 0f, 1.5f, baseline.ShearStretch, "shear_stretch");
-
-                c |= DrawToggle(Loc.T("adv.constraints.allBendShrinkV", "All->Bend Shrink V"), ref physics.IsAllBendingShrinkVertical, baseline.IsAllBendingShrinkVertical);
-                if (!physics.IsAllBendingShrinkVertical) c |= DrawFloatSlider(Loc.T("adv.constraints.bendShrinkV", "  Bend Shrink V"), ref physics.BendingShrinkVertical, 0f, 1.5f, baseline.BendingShrinkVertical, "bend_shrink_v");
-                c |= DrawToggle(Loc.T("adv.constraints.allBendStretchV", "All->Bend Stretch V"), ref physics.IsAllBendingStretchVertical, baseline.IsAllBendingStretchVertical);
-                if (!physics.IsAllBendingStretchVertical) c |= DrawFloatSlider(Loc.T("adv.constraints.bendStretchV", "  Bend Stretch V"), ref physics.BendingStretchVertical, 0f, 1.5f, baseline.BendingStretchVertical, "bend_stretch_v");
-
-                c |= DrawToggle(Loc.T("adv.constraints.allBendShrinkH", "All->Bend Shrink H"), ref physics.IsAllBendingShrinkHorizontal, baseline.IsAllBendingShrinkHorizontal);
-                if (!physics.IsAllBendingShrinkHorizontal) c |= DrawFloatSlider(Loc.T("adv.constraints.bendShrinkH", "  Bend Shrink H"), ref physics.BendingShrinkHorizontal, 0f, 1.5f, baseline.BendingShrinkHorizontal, "bend_shrink_h");
-                c |= DrawToggle(Loc.T("adv.constraints.allBendStretchH", "All->Bend Stretch H"), ref physics.IsAllBendingStretchHorizontal, baseline.IsAllBendingStretchHorizontal);
-                if (!physics.IsAllBendingStretchHorizontal) c |= DrawFloatSlider(Loc.T("adv.constraints.bendStretchH", "  Bend Stretch H"), ref physics.BendingStretchHorizontal, 0f, 1.5f, baseline.BendingStretchHorizontal, "bend_stretch_h");
+                c |= DrawFloatSlider(Loc.T("adv.constraints.ringAntiTwist", "Ring Anti-Twist (Stop Spin)"), ref physics.RingAntiTwist, 0f, 1f, baseline.RingAntiTwist, "ring_anti_twist");
+                c |= DrawFloatSlider(Loc.T("adv.constraints.bendingVertical", "Bending Vertical"), ref physics.BendingVertical, 0f, 1f, baseline.BendingVertical, "bending_vertical");
+                c |= DrawFloatSlider(Loc.T("adv.constraints.bendingHorizontal", "Bending Horizontal"), ref physics.BendingHorizontal, 0f, 1f, baseline.BendingHorizontal, "bending_horizontal");
+                c |= DrawFloatSlider(Loc.T("adv.constraints.verticalStiffness", "Vertical Stiffness"), ref physics.VerticalStiffness, 0f, 1f, baseline.VerticalStiffness, "vertical_stiffness");
                 return c;
             }, ref changed, ref unusedRebuild);
 

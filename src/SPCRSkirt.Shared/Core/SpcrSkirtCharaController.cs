@@ -104,6 +104,7 @@ namespace SPCRSkirt.Core
         private bool _lastOutfitLogSuppress;
         private readonly int[] _grabInstanceIndex = new int[MaxGrabSlots];
         private readonly int[] _grabPointIndex = new int[MaxGrabSlots];
+        private readonly int[] _grabTargetIds = new int[MaxGrabSlots];
         private readonly bool[] _grabLocked = new bool[MaxGrabSlots];
         private readonly Vector3[] _grabTargets = new Vector3[MaxGrabSlots];
         private readonly bool[] _grabActive = new bool[MaxGrabSlots];
@@ -1304,34 +1305,36 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public float TimelineAllShrink
+        public float TimelineHorizontalTension
         {
-            get { return Config.AllShrink; }
+            get { return Config.HorizontalTension; }
             set
             {
-                if (!GctValueGate.FloatChanged(Config.AllShrink, value)) return;
-                Config.AllShrink = value;
+                value = float.IsNaN(value) || float.IsInfinity(value) ? 0.65f : Mathf.Clamp01(value);
+                if (!GctValueGate.FloatChanged(Config.HorizontalTension, value)) return;
+                Config.HorizontalTension = value;
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetAllShrinkInPlace(value);
+                    _instances[i].SetHorizontalTensionInPlace(value);
                 }
             }
         }
 
-        public float TimelineAllStretch
+        public float TimelineHorizontalCompression
         {
-            get { return Config.AllStretch; }
+            get { return Config.HorizontalCompression; }
             set
             {
-                if (!GctValueGate.FloatChanged(Config.AllStretch, value)) return;
-                Config.AllStretch = value;
+                value = float.IsNaN(value) || float.IsInfinity(value) ? 0.45f : Mathf.Clamp01(value);
+                if (!GctValueGate.FloatChanged(Config.HorizontalCompression, value)) return;
+                Config.HorizontalCompression = value;
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetAllStretchInPlace(value);
+                    _instances[i].SetHorizontalCompressionInPlace(value);
                 }
             }
         }
@@ -1402,8 +1405,8 @@ namespace SPCRSkirt.Core
             switch (paramId)
             {
             case "phys.blendRatio": value = physics.BlendRatio; return true;
-            case "phys.allShrink": value = physics.AllShrink; return true;
-            case "phys.allStretch": value = physics.AllStretch; return true;
+            case "phys.horizontalTension": value = physics.HorizontalTension; return true;
+            case "phys.horizontalCompression": value = physics.HorizontalCompression; return true;
             case "phys.fakeWavePower": value = physics.FakeWavePower; return true;
             case "phys.fakeWaveSpeed": value = physics.FakeWaveSpeed; return true;
             case "deform.maxOffset": value = physics.SurfaceDeformMaxOffset; return true;
@@ -1449,11 +1452,11 @@ namespace SPCRSkirt.Core
                 case "phys.blendRatio":
                     inst.SetRuntimeBlendRatio(Mathf.Clamp01(value));
                     break;
-                case "phys.allShrink":
-                    inst.SetAllShrinkInPlace(value);
+                case "phys.horizontalTension":
+                    inst.SetHorizontalTensionInPlace(value);
                     break;
-                case "phys.allStretch":
-                    inst.SetAllStretchInPlace(value);
+                case "phys.horizontalCompression":
+                    inst.SetHorizontalCompressionInPlace(value);
                     break;
                 case "phys.fakeWavePower":
                     inst.SetFakeWavePowerInPlace(value);
@@ -1981,6 +1984,7 @@ namespace SPCRSkirt.Core
                         if (TryResolveGrabSlot(s, rearmSlot, target))
                         {
                             _grabTargets[s] = target;
+                            _grabTargetIds[s] = basis != null ? basis.GetInstanceID() : rearmSlot.TargetObjectKey;
                             active = true;
                         }
                     }
@@ -2190,6 +2194,7 @@ namespace SPCRSkirt.Core
                 {
                     var inst = _instances[i];
                     if (inst == null) continue;
+                    inst.ClearGrabMapping(slot);
                     if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
 
                     int pointIndex;
@@ -2252,6 +2257,7 @@ namespace SPCRSkirt.Core
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
+                inst.ClearGrabMapping(slot);
                 if (!IsInstanceGrabAllowed(inst, autoGroupId)) continue;
                 int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
                 if (pointIndex < 0) continue;
@@ -2331,19 +2337,23 @@ namespace SPCRSkirt.Core
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
-
+                inst.SetGrabGlobalTuning(Config.GrabMaxReachScale, Config.GrabSpreadHops);
                 for (int s = 0; s < MaxGrabSlots; s++)
                 {
                     var slot = slots != null && s < slots.Count ? slots[s] : null;
                     if (_grabActive[s] && slot != null && IsInstanceGrabAllowed(inst, GetResolvedGroupId(s, slot)))
                     {
-                        // 対象グループに複数インスタンスがある場合、1 つの Grab Slot で
-                        // グループ内の全インスタンスへ同時に SetGrabSlot を適用する（A3 反映）。
-                        int pointIndex = inst.ResolveGrabPointIndexForSlot(s, _grabPointIndex[s]);
-                        if (!inst.IsValidGrabPoint(pointIndex)) continue;
+                        int pointIndex = inst.ResolveGrabPointIndexForSlot(s);
+                        if (!inst.IsValidGrabPoint(pointIndex))
+                        {
+                            inst.ClearGrabSlot(s);
+                            continue;
+                        }
+                        int hand = slot.TargetType == SkirtGrabTargetType.SelfLeftHand ? SPCRJointDynamicsJob.SelfLeftHand
+                            : slot.TargetType == SkirtGrabTargetType.SelfRightHand ? SPCRJointDynamicsJob.SelfRightHand : 0;
                         inst.SetGrabSlot(s, pointIndex, _grabTargets[s],
                             slot.Weight, slot.PinchSharpness, Config.GrabReleaseHardnessScale,
-                            slot.ChainIndex >= 0);
+                            slot.ChainIndex >= 0, hand, _grabTargetIds[s]);
                     }
                     else
                     {
@@ -2377,6 +2387,17 @@ namespace SPCRSkirt.Core
                 count++;
             }
             return count;
+        }
+
+        internal static void SyncAllResolvedGrabs()
+        {
+            for (int i = AllControllers.Count - 1; i >= 0; --i)
+            {
+                var ctrl = AllControllers[i];
+                if (ctrl == null || !ctrl.isActiveAndEnabled) continue;
+                for (int j = 0; j < ctrl._instances.Count; ++j)
+                    ctrl._instances[j]?.SyncResolvedGrabs();
+            }
         }
 
         internal void TickLateUpdate()
@@ -2706,6 +2727,17 @@ namespace SPCRSkirt.Core
                 if (inst.Controller != null)
                 {
                     sb.AppendLine($"    Telemetry: {inst.Controller.GetJobDebugTelemetry()}");
+                    var c = inst.Controller;
+                    sb.AppendLine($"    XPBD HorizontalTension={c._HorizontalTension:F3} HorizontalCompression={c._HorizontalCompression:F3}" +
+                        $" ShearStiffness={c._ShearStiffness:F3} VerticalStiffness={c._VerticalStiffness:F3}" +
+                        $" BendingHorizontal={c._BendingHorizontal:F3} BendingVertical={c._BendingVertical:F3}" +
+                        $" HorizontalSlack={c._HorizontalSlackCurve.Evaluate(0):F4}..{c._HorizontalSlackCurve.Evaluate(1):F4}");
+                    sb.AppendLine($"    GrabMaxReachScale={c._GrabMaxReachScale:F3} GrabSpreadHops={c._GrabSpreadHops}" +
+                        $" generation={c.GrabGeneration} pinResidual={c.GrabResidual:F5} limitResidual={c.MovableLimitResidual:F5}" +
+                        $" contactResidual={c.ContactResidual:F5} verticalResidual={c.VerticalResidual:F5}");
+                    for (int slot = 0; slot < MaxGrabSlots; ++slot)
+                        if (c.TryGetGrabPinDebugInfo(slot, out var raw, out var target, out bool valid, allowPreviousFrame: true) && valid)
+                            sb.AppendLine($"    Grab[{slot}] clamp={(raw - target).magnitude:F5} raw={raw} resolved={target}");
                 }
                 inst.AppendColliderDiagnostics(sb, Config);
                 inst.AppendWeightCleanupDiagnostics(sb);
