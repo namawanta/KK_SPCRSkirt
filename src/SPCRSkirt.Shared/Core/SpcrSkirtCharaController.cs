@@ -2735,6 +2735,12 @@ namespace SPCRSkirt.Core
                     sb.AppendLine($"    GrabMaxReachScale={c._GrabMaxReachScale:F3} GrabSpreadHops={c._GrabSpreadHops}" +
                         $" generation={c.GrabGeneration} pinResidual={c.GrabResidual:F5} limitResidual={c.MovableLimitResidual:F5}" +
                         $" contactResidual={c.ContactResidual:F5} verticalResidual={c.VerticalResidual:F5}");
+                    sb.AppendLine(
+                        $"    AngleDiag: hits={c.AngleHitCount} fallbacks={c.AngleFallbackCount}" +
+                        $" maxBefore={c.MaxAngleBefore:F1}deg maxShift={c.MaxAngleShift * 1000f:F2}mm" +
+                        $" maxSpeed={c.MaxReconstructedSpeed:F3}m/s" +
+                        $" vRes[relax={c.VResAfterRelax * 1000f:F2} ring={c.VResAfterRing * 1000f:F2}" +
+                        $" angle={c.VResAfterAngle * 1000f:F2} contact={c.VResAfterContact * 1000f:F2}]mm");
                     for (int slot = 0; slot < MaxGrabSlots; ++slot)
                         if (c.TryGetGrabPinDebugInfo(slot, out var raw, out var target, out bool valid, allowPreviousFrame: true) && valid)
                             sb.AppendLine($"    Grab[{slot}] clamp={(raw - target).magnitude:F5} raw={raw} resolved={target}");

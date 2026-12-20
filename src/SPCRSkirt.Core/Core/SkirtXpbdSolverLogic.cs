@@ -43,6 +43,14 @@ namespace SPCRSkirt.Core
             return projection > 0f ? dNet - direction * Math.Min(projection, magnitude) : dNet;
         }
 
+        /// <summary>Independently project out contact, angle-limit, and movable-limit compensations.</summary>
+        public static Vec3f RemoveConstraintDisplacements(Vec3f dNet, Vec3f contact, Vec3f angle, Vec3f limit)
+        {
+            Vec3f v = RemoveContactDisplacement(dNet, contact);
+            v = RemoveContactDisplacement(v, angle);
+            return RemoveContactDisplacement(v, limit);
+        }
+
         public static double StiffnessToCompliance(float stiffness)
         {
             if (!Finite(stiffness) || stiffness <= 0) return double.PositiveInfinity;

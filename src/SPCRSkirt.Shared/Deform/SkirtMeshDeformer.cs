@@ -158,6 +158,7 @@ namespace SPCRSkirt.Deform
         private Vec3f[] _targetDelta;
         private Vec3f[] _decayedWorldDelta;
         private Vec3f[] _localDelta;
+        private bool[] _groupUsedInverseFallback;
         private Vec3f[] _prevLocalDelta;
         private Vec3f[] _uploadedLocalDelta;
         private Vec3f[] _nativeWorld;
@@ -244,6 +245,15 @@ namespace SPCRSkirt.Deform
         public bool IsCloneActive { get { return _clone != null; } }
         public Mesh CloneMesh { get { return _clone; } }
         public bool HasResidual { get { return _hasResidual; } }
+        public float MaxWorldOffsetMm { get; private set; }
+        public int InverseFallbackCount { get; private set; }
+
+        private void EnterRest()
+        {
+            State = DeformState.Rest;
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
+        }
 
         public float MaxLocalOffsetMm
         {
@@ -392,7 +402,7 @@ namespace SPCRSkirt.Deform
             AllocateWorkArrays();
             BuildSurfacePairs();
 
-            State = DeformState.Rest;
+            EnterRest();
             _hasResidual = false;
             _boundsOwned = false;
             _boundsForeign = false;
@@ -409,6 +419,7 @@ namespace SPCRSkirt.Deform
             _targetDelta = new Vec3f[g];
             _decayedWorldDelta = new Vec3f[g];
             _localDelta = new Vec3f[g];
+            _groupUsedInverseFallback = new bool[g];
             _prevLocalDelta = new Vec3f[g];
             _uploadedLocalDelta = new Vec3f[g];
             _nativeWorld = new Vec3f[g];
@@ -1193,7 +1204,7 @@ namespace SPCRSkirt.Deform
                     UploadOriginalMesh();
                     RestoreBounds();
                 }
-                State = DeformState.Rest;
+                EnterRest();
                 ActiveVertexCount = 0;
                 return;
             }
@@ -1764,10 +1775,14 @@ namespace SPCRSkirt.Deform
             if (UseParallelWork(_candidateCount)) SkirtDeformParallel.RunRange(_candidateCount, _finalizeRangeAction);
             else FinalizeRange(0, _candidateCount);
 
-            int finalCount = 0;
+            int finalCount = 0, fallbackCount = 0;
+            float maxWorldSq = 0f;
             for (int i = 0; i < _candidateCount; i++)
             {
                 int g = _candidateList[i];
+                float worldSq = _targetDelta[g].SqrMagnitude;
+                if (worldSq > maxWorldSq && !float.IsInfinity(worldSq)) maxWorldSq = worldSq;
+                if (_groupUsedInverseFallback[g]) ++fallbackCount;
                 if (_localDelta[g].SqrMagnitude > ResidualZeroEpsilonSq)
                 {
                     _finalList[finalCount++] = g;
@@ -1785,7 +1800,7 @@ namespace SPCRSkirt.Deform
                     RestoreBounds();
                 }
                 Array.Clear(_uploadedLocalDelta, 0, _groupCount);
-                State = DeformState.Rest;
+                EnterRest();
                 return;
             }
 
@@ -1806,6 +1821,8 @@ namespace SPCRSkirt.Deform
             ExpandToVertices(finalCount);
             UpdateSparseNormals(finalCount, cfg);
             UploadWorkMesh(cfg);
+            MaxWorldOffsetMm = (float)Math.Sqrt(maxWorldSq) * 1000f;
+            InverseFallbackCount = fallbackCount;
             Array.Copy(_localDelta, _uploadedLocalDelta, _groupCount);
             UpdateBounds(HasActiveGrabInput() ? Mathf.Max(maxOffset, cfg.GrabMaxVertexOffset) : maxOffset);
 
@@ -1931,7 +1948,8 @@ namespace SPCRSkirt.Deform
                 }
                 if (corrected) ClampMagnitude(ref target, groupMaxOffset * _groupSoftWeight[g]);
 
-                Vec3f local = SkirtSurfaceSolver.InverseSkin(_skinX[g], _skinY[g], _skinZ[g], target);
+                Vec3f local = SkirtSurfaceSolver.InverseSkin(_skinX[g], _skinY[g], _skinZ[g], target, out bool usedFallback);
+                _groupUsedInverseFallback[g] = usedFallback;
                 if (!SkirtSurfaceSolver.IsFinite(local)) local = Vec3f.Zero;
 
                 _targetDelta[g] = target;
@@ -2231,7 +2249,7 @@ namespace SPCRSkirt.Deform
                     if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _groupCount);
                     _hasResidual = false;
                     ActiveVertexCount = 0;
-                    State = DeformState.Rest;
+                    EnterRest();
                 }
                 _paused = true;
             }
@@ -2279,6 +2297,8 @@ namespace SPCRSkirt.Deform
             if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _prevLocalDelta.Length);
             if (_localDelta != null) Array.Clear(_localDelta, 0, _localDelta.Length);
             if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _uploadedLocalDelta.Length);
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
             State = DeformState.Suspended;
         }
 
@@ -2354,6 +2374,9 @@ namespace SPCRSkirt.Deform
             _targetDelta = null;
             _decayedWorldDelta = null;
             _localDelta = null;
+            _groupUsedInverseFallback = null;
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
             _prevLocalDelta = null;
             _uploadedLocalDelta = null;
             _nativeWorld = null;

@@ -1706,7 +1706,8 @@ namespace SPCRSkirt.Core
                 string mesh = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
                 sb.AppendLine($"      * '{mesh}' verts={deformer.VertexCount} groups={deformer.GroupCount} clusters={deformer.ClusterCount}" +
                               $" state={deformer.State} activeVerts={deformer.ActiveVertexCount} clone={deformer.IsCloneActive} residual={deformer.HasResidual}" +
-                              $" maxOffset={deformer.MaxLocalOffsetMm:F1}mm");
+                              $" maxOffset={deformer.MaxLocalOffsetMm:F1}mm" +
+                              $" maxWorld={deformer.MaxWorldOffsetMm:F1}mm invFallback={deformer.InverseFallbackCount}");
             }
 
             var manager = SkirtSurfaceDeformManager.Instance;

@@ -516,6 +516,15 @@ namespace SPCR
         public bool HasHeldGrab(int slot) => _Job.HasHeldGrab(slot);
         public float ContactResidual => _Job.ContactResidual;
         public float VerticalResidual => _Job.VerticalResidual;
+        public int AngleHitCount => _Job.AngleHitCount;
+        public int AngleFallbackCount => _Job.AngleFallbackCount;
+        public float MaxAngleBefore => _Job.MaxAngleBefore;
+        public float MaxAngleShift => _Job.MaxAngleShift;
+        public float VResAfterRelax => _Job.VResAfterRelax;
+        public float VResAfterRing => _Job.VResAfterRing;
+        public float VResAfterAngle => _Job.VResAfterAngle;
+        public float VResAfterContact => _Job.VResAfterContact;
+        public float MaxReconstructedSpeed => _Job.MaxReconstructedSpeed;
         public float MovableLimitResidual => _Job.MovableLimitResidual;
         public float GrabResidual => _Job.GrabResidual;
 

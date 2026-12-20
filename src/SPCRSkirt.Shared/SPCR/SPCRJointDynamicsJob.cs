@@ -209,6 +209,7 @@ namespace SPCR
         struct PointWork
         {
             public Vector3 Start, Free, Compensation, ContactCompensation, ReleaseShift;
+            public Vector3 AngleCompensation, LimitCompensation;
             public Vector3 Normal0, Normal1;
             public float Normal0Mag, Normal1Mag;
             public float Excess, Request, Allocation, Upper, Recovery;
@@ -227,6 +228,10 @@ namespace SPCR
         struct Residual
         {
             public float Limit, Pin, Contact, Vertical;
+            public int AngleHitCount, AngleFallbackCount;
+            public float MaxAngleBefore, MaxAngleShift;
+            public float VResAfterRelax, VResAfterRing, VResAfterAngle, VResAfterContact;
+            public float MaxReconstructedSpeed;
         }
 
         // Only this owner (or an uncommitted pending owner) may dispose the buffers.
@@ -274,6 +279,15 @@ namespace SPCR
         public float GrabResidual { get; private set; }
         public float ContactResidual { get; private set; }
         public float VerticalResidual { get; private set; }
+        public int AngleHitCount { get; private set; }
+        public int AngleFallbackCount { get; private set; }
+        public float MaxAngleBefore { get; private set; }
+        public float MaxAngleShift { get; private set; }
+        public float VResAfterRelax { get; private set; }
+        public float VResAfterRing { get; private set; }
+        public float VResAfterAngle { get; private set; }
+        public float VResAfterContact { get; private set; }
+        public float MaxReconstructedSpeed { get; private set; }
 
         bool _bInitialized = false;
 #if ENABLE_JOBSYSTEM
@@ -824,13 +838,26 @@ namespace SPCR
         void Publish()
         {
             for (int i = 0; i < MaxGrabPins; ++i) _published[i] = _owned.Pins[i];
-            var residual = _owned.Residuals[0];
+            PublishResiduals(_owned.Residuals[0]);
+            ++GrabGeneration;
+            _publishedFrame = Time.frameCount;
+        }
+
+        void PublishResiduals(Residual residual)
+        {
             MovableLimitResidual = residual.Limit;
             GrabResidual = residual.Pin;
             ContactResidual = residual.Contact;
             VerticalResidual = residual.Vertical;
-            ++GrabGeneration;
-            _publishedFrame = Time.frameCount;
+            AngleHitCount = residual.AngleHitCount;
+            AngleFallbackCount = residual.AngleFallbackCount;
+            MaxAngleBefore = residual.MaxAngleBefore;
+            MaxAngleShift = residual.MaxAngleShift;
+            VResAfterRelax = residual.VResAfterRelax;
+            VResAfterRing = residual.VResAfterRing;
+            VResAfterAngle = residual.VResAfterAngle;
+            VResAfterContact = residual.VResAfterContact;
+            MaxReconstructedSpeed = residual.MaxReconstructedSpeed;
         }
 
         public bool TryGetGrabPinDebugInfo(int slot, out Vector3 rawTarget, out Vector3 resolvedTarget,
@@ -1064,7 +1091,7 @@ namespace SPCR
             pending = old;
             Array.Clear(_published, 0, MaxGrabPins);
             _publishedFrame = -1;
-            MovableLimitResidual = GrabResidual = ContactResidual = VerticalResidual = 0;
+            PublishResiduals(default);
         }
 
         void SwapOwned(ref Owned pending)
@@ -1074,7 +1101,7 @@ namespace SPCR
             pending = old;
             Array.Clear(_published, 0, MaxGrabPins);
             _publishedFrame = -1;
-            MovableLimitResidual = GrabResidual = ContactResidual = VerticalResidual = 0;
+            PublishResiduals(default);
         }
 
         static PointR Parameters(Point src, PointR ptR)
@@ -1271,7 +1298,7 @@ namespace SPCR
             {
                 DisposeOwned(ref _owned);
                 _retiring = false;
-                GrabResidual = MovableLimitResidual = ContactResidual = VerticalResidual = 0;
+                PublishResiduals(default);
             }
         }
 
@@ -1799,18 +1826,44 @@ namespace SPCR
                             JobPointColliderUpdate(false);
                             RestoreFullPins();
                         }
+                        bool lastSub = iSubStep == SubSteps;
+                        if (lastSub)
+                        {
+                            var residual = Residuals[0];
+                            residual.VResAfterRelax = ComputeMaxVerticalResidual();
+                            residual.VResAfterRing = residual.VResAfterRelax;
+                            Residuals[0] = residual;
+                        }
                         if (RingAntiTwist > 0 && MaxPointDepth > 0)
                         {
                             float strength = IsSettleMode ? Mathf.Max(RingAntiTwist, 0.5f) : RingAntiTwist;
                             ApplyRingAntiTwist(StepDelta, 1f - Mathf.Pow(1f - Mathf.Clamp(strength, 0f, 0.99f), dt60));
+                            if (lastSub)
+                            {
+                                var residual = Residuals[0];
+                                residual.VResAfterRing = ComputeMaxVerticalResidual();
+                                Residuals[0] = residual;
+                            }
                         }
                         if ((!IsSettleMode || AllowAngleLimitInSettle) && AngleLockConfig.angleLimit >= 0) ApplyAngleLimit();
                         RestoreFullPins();
+                        if (lastSub)
+                        {
+                            var residual = Residuals[0];
+                            residual.VResAfterAngle = ComputeMaxVerticalResidual();
+                            Residuals[0] = residual;
+                        }
                         // Final contacts use individual AABBs, even outside the initial skirt bounds.
                         if (EnableSurfaceCollision) JobSurfaceCollision();
                         JobPointColliderUpdate(true);
+                        if (lastSub)
+                        {
+                            var residual = Residuals[0];
+                            residual.VResAfterContact = ComputeMaxVerticalResidual();
+                            Residuals[0] = residual;
+                        }
                         ApplyMovableLimitClamp();
-                        ReconstructVelocity(iSubStep == SubSteps);
+                        ReconstructVelocity(lastSub);
                     }
                     JobPointUpdatePass2(StepDelta, FakeWaveFreq);
                 }
@@ -2291,6 +2344,22 @@ namespace SPCR
                 Work[i] = w;
             }
 
+            void CompensateAngle(int i, Vector3 offset)
+            {
+                if (!IsFinite(offset)) return;
+                var w = Work[i];
+                w.AngleCompensation += offset;
+                Work[i] = w;
+            }
+
+            void CompensateLimit(int i, Vector3 offset)
+            {
+                if (!IsFinite(offset)) return;
+                var w = Work[i];
+                w.LimitCompensation += offset;
+                Work[i] = w;
+            }
+
             void CompensateContact(int i, Vector3 offset, Vector3 normal)
             {
                 float mag = offset.magnitude;
@@ -2325,6 +2394,23 @@ namespace SPCR
                 Work[i] = w;
             }
 
+            float ComputeMaxVerticalResidual()
+            {
+                float maxRes = 0f;
+                for (int i = 0; i < PointCount; ++i)
+                {
+                    int parent = Parent(i);
+                    if (parent < 0) continue;
+                    var p = PointsRW[i].Position_Current;
+                    var pp = PointsRW[parent].Position_Current;
+                    if (!IsFinite(p) || !IsFinite(pp)) continue;
+                    float d = (p - pp).magnitude;
+                    if (!float.IsNaN(d) && !float.IsInfinity(d))
+                        maxRes = Mathf.Max(maxRes, d - Mathf.Max(PointsR[i].ParentLength, Work[i].Allocation));
+                }
+                return maxRes;
+            }
+
             void ReconstructVelocity(bool last)
             {
                 var residual = Residuals[0];
@@ -2356,8 +2442,11 @@ namespace SPCR
                         continue;
                     }
                     Vector3 dNet = point.Position_Current - w.Start - w.Compensation;
-                    Vector3 c = w.ContactCompensation;
-                    Vec3f v = Xpbd.RemoveContactDisplacement(new Vec3f(dNet.x, dNet.y, dNet.z), new Vec3f(c.x, c.y, c.z));
+                    Vec3f v = Xpbd.RemoveConstraintDisplacements(
+                        new Vec3f(dNet.x, dNet.y, dNet.z),
+                        new Vec3f(w.ContactCompensation.x, w.ContactCompensation.y, w.ContactCompensation.z),
+                        new Vec3f(w.AngleCompensation.x, w.AngleCompensation.y, w.AngleCompensation.z),
+                        new Vec3f(w.LimitCompensation.x, w.LimitCompensation.y, w.LimitCompensation.z));
                     Vector3 velocity = new Vector3(v.X, v.Y, v.Z);
                     if (p >= 1f) velocity = Vector3.zero;
                     else if (p > 0f) velocity *= Mathf.Pow(1f - 0.8f * p, StepTime * 60f);
@@ -2368,6 +2457,9 @@ namespace SPCR
                         if (w.Normal1Mag > 0f && IsFinite(w.Normal1))
                             velocity -= w.Normal1 * Mathf.Min(0f, Vector3.Dot(velocity, w.Normal1));
                     }
+                    float speed = velocity.magnitude / Mathf.Max(StepTime, 1e-5f);
+                    if (!float.IsNaN(speed) && !float.IsInfinity(speed))
+                        residual.MaxReconstructedSpeed = Mathf.Max(residual.MaxReconstructedSpeed, speed);
                     Vector3 prev = point.Position_Current - velocity;
                     point.Position_Previous = IsFinite(prev) ? prev : point.Position_Current;
                     if (float.IsNaN(point.Friction) || float.IsInfinity(point.Friction)) point.Friction = 0f;
@@ -2409,6 +2501,7 @@ namespace SPCR
 
             void ApplyAngleLimit()
             {
+                var residual = Residuals[0];
                 for (int index = 0; index < PointCount; ++index)
                 {
                     var ptR = PointsR[index];
@@ -2439,9 +2532,12 @@ namespace SPCR
 
                     if (remainingAngle > 0.0f)
                     {
+                        ++residual.AngleHitCount;
+                        residual.MaxAngleBefore = Mathf.Max(residual.MaxAngleBefore, angle);
                         Vector3 axis = Vector3.Cross(parentBoneDir, boneDir);
                         if (axis.sqrMagnitude <= 1e-8f)
                         {
+                            ++residual.AngleFallbackCount;
                             axis = Vector3.Cross(parentBoneDir, Vector3.right);
                             if (axis.sqrMagnitude <= 1e-8f) axis = Vector3.Cross(parentBoneDir, Vector3.forward);
                         }
@@ -2449,12 +2545,17 @@ namespace SPCR
                         {
                             var before = ptRW.Position_Current;
                             ptRW.Position_Current = ptRWp.Position_Current + Quaternion.AngleAxis(-remainingAngle, axis) * boneDir;
-                            Compensate(index, ptRW.Position_Current - before);
+                            Vector3 shift = ptRW.Position_Current - before;
+                            CompensateAngle(index, shift);
+                            float distance = shift.magnitude;
+                            if (!float.IsNaN(distance) && !float.IsInfinity(distance))
+                                residual.MaxAngleShift = Mathf.Max(residual.MaxAngleShift, distance);
                         }
                     }
 
                     PointsRW[index] = ptRW;
                 }
+                Residuals[0] = residual;
             }
 
             void JobColliderUpdate(float StepDelta, Vector3 skirtMin, Vector3 skirtMax, float maxPointRadius)
@@ -3012,7 +3113,11 @@ namespace SPCR
                             residual.Limit = Mathf.Max(residual.Limit, MoveLength - ptR.MovableLimitRadius);
                             Residuals[0] = residual;
                         }
-                        else MoveCompensated(index, candidate);
+                        else
+                        {
+                            CompensateLimit(index, candidate - ptRW.Position_Current);
+                            SetPosition(index, candidate);
+                        }
                     }
                 }
             }

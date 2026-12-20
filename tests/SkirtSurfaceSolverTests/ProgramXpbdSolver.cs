@@ -22,6 +22,7 @@ internal static partial class Program
         Xpbd.Tables();
         Xpbd.Transients();
         Xpbd.ContactJitter();
+        Xpbd.AngleLimitJitter();
         Xpbd.Schema();
         Xpbd.ConfigCopies();
     }
@@ -1089,6 +1090,7 @@ internal static partial class Program
         private struct JitterStats
         {
             public float Reverse, FrameDelta, Vertical, TailDelta, TailSpeed;
+            public int AngleHits;
         }
 
         // Two orthogonal local contact planes in mm. The Y plane acts on points, the X plane
@@ -1104,7 +1106,7 @@ internal static partial class Program
             }
         }
 
-        private static JitterStats SimulateContacts(bool regularize, bool project)
+        private static JitterStats SimulateContacts(bool regularize, bool project, bool withAngle = false)
         {
             const int sub = 4, relaxation = 3;
             const float length = 100, t = .10f;
@@ -1143,6 +1145,17 @@ internal static partial class Program
                         ProjectPoints(pos, contact, lastAxis);
                     }
 
+                    Vec3f angle = Vec3f.Zero;
+                    if (withAngle)
+                    {
+                        // Force the waist segment toward the Y plane's free side before final face contact.
+                        Vec3f beforeLimit = pos[1];
+                        Vec3f rest = -.1f * Right;
+                        pos[1] = 1000 * LimitBone(rest, .001f * beforeLimit, 115, out _);
+                        angle = pos[1] - beforeLimit;
+                        if (angle.Magnitude > .001f) ++stats.AngleHits;
+                    }
+
                     // After relaxation, interpolate a +/-0.25 mm perturbation for 50 frames, then hold.
                     float wall = 12;
                     if (frame >= 100 && frame < 150)
@@ -1161,7 +1174,10 @@ internal static partial class Program
                     for (int i = 1; i <= 2; ++i)
                     {
                         Vec3f net = pos[i] - start[i], c = contact[i];
-                        Vec3f v = project ? X.RemoveContactDisplacement(net, c) : net - c;
+                        Vec3f shift = i == 1 ? angle : Vec3f.Zero;
+                        Vec3f v = !project ? net - c - shift : withAngle
+                            ? X.RemoveConstraintDisplacements(net, c, shift, Vec3f.Zero)
+                            : X.RemoveContactDisplacement(net, c);
                         // For orthogonal normals the two projections commute and are idempotent.
                         if (project ? c.X > 0 : lastAxis[i] == 1) v.X = Math.Max(0, v.X);
                         if (project ? c.Y > 0 : lastAxis[i] == 2) v.Y = Math.Max(0, v.Y);
@@ -1222,6 +1238,444 @@ internal static partial class Program
                 $"old/A/B/A+B reverse m/s={old.Reverse:F3}/{aOnly.Reverse:F3}/{bOnly.Reverse:F3}/{current.Reverse:F3}, " +
                 $"old/new frame mm={old.FrameDelta:F4}/{current.FrameDelta:F4}, vertical mm={old.Vertical:F3}/{current.Vertical:F3}, " +
                 $"last 60 frames max delta={current.TailDelta:F6} mm speed={current.TailSpeed:F6} m/s");
+        }
+
+        // ac20 uses metres and per-substep displacements. The offline assembly has no Unity Job.
+        private static readonly Vec3f Right = new Vec3f(1, 0, 0);
+        private static readonly Vec3f Up = new Vec3f(0, 1, 0);
+        private static readonly Vec3f Forward = new Vec3f(0, 0, 1);
+        private const double Rad = Math.PI / 180;
+
+        private static Vec3f Rotate(Vec3f v, Vec3f unit, double radians)
+        {
+            float cos = (float)Math.Cos(radians);
+            return cos * v + (float)Math.Sin(radians) * Vec3f.Cross(unit, v)
+                + (1 - cos) * Vec3f.Dot(unit, v) * unit;
+        }
+
+        private static Vec3f LimitBone(Vec3f rest, Vec3f bone, float degrees, out int fallback)
+        {
+            fallback = 0;
+            float denom = rest.Magnitude * bone.Magnitude;
+            if (denom == 0) return bone;
+            double angle = Math.Acos(Math.Max(-1, Math.Min(1, Vec3f.Dot(rest, bone) / denom)));
+            if (angle <= degrees * Rad) return bone;
+            Vec3f axis = Vec3f.Cross(rest, bone);
+            if (axis.SqrMagnitude <= 1e-8f)
+            {
+                fallback = 1;
+                axis = Vec3f.Cross(rest, Right);
+                if (axis.SqrMagnitude <= 1e-8f)
+                {
+                    fallback = 2;
+                    axis = Vec3f.Cross(rest, Forward);
+                }
+            }
+            return axis.SqrMagnitude > 1e-8f ? Rotate(bone, axis / axis.Magnitude, degrees * Rad - angle) : bone;
+        }
+
+        // Stationary waist at the origin. Rotate gravity into the skirt frame so the twist axis is +Y.
+        private static void Untwist(Vec3f[] rest, Vec3f[] pos, Vec3f[] start, float strength)
+        {
+            for (int d = 1; d <= 3; ++d)
+            {
+                float sin = 0, cos = 0;
+                for (int i = d; i < pos.Length; i += 4)
+                {
+                    Vec3f r = rest[i] - Up * rest[i].Y, p = pos[i] - Up * pos[i].Y;
+                    if (r.Magnitude < .005f || p.Magnitude < .015f) continue;
+                    float weight = Math.Min(.25f, p.Magnitude) / (r.Magnitude * p.Magnitude);
+                    sin += Vec3f.Cross(r, p).Y * weight;
+                    cos += Vec3f.Dot(r, p) * weight;
+                }
+                if (sin * sin + cos * cos <= 1e-8f) continue;
+                double angle = -Math.Atan2(sin, cos) * strength;
+                if (Math.Abs(angle) <= 1e-5) continue;
+                for (int i = d; i < pos.Length; i += 4)
+                {
+                    pos[i] = Rotate(pos[i], Up, angle);
+                    start[i] = Rotate(start[i], Up, .7 * angle);
+                }
+            }
+        }
+
+        private struct HandstandStats
+        {
+            public float First, Vertical, Delta, Speed;
+            public int Hits, NonFinite;
+            public bool Stable => NonFinite == 0 && Hits > 0 && Vertical < 1 && Delta < .5f && Speed < .1f;
+            public override string ToString() =>
+                $"vRes={Vertical:F4}mm delta={Delta:F5}mm/step speed={Speed:F6}m/s hits={Hits} nonFinite={NonFinite}";
+        }
+
+        private static List<Link> HandstandLinks(Vec3f[] rest, SPCRSkirtConfig cfg, out int nonVertical)
+        {
+            var links = new List<Link>();
+            int n = rest.Length;
+            void Add(int a, int b, float stiffness, bool horizontal = false)
+            {
+                b %= n;
+                links.Add(new Link { A = a, B = b, Rest = (rest[b] - rest[a]).Magnitude,
+                    T = stiffness, C = horizontal ? cfg.HorizontalCompression : stiffness,
+                    Slack = horizontal ? Slack(cfg.HorizontalSlackCurve.Keys[1].Value, a, b) : 0 });
+            }
+            // Match the controller's block order. Only non-vertical blocks reverse on odd passes.
+            if (n > 4)
+                for (int i = 0; i < n; i += 4)
+                    for (int d = 1; d <= 3; ++d) Add(i + d, i + d + 8, cfg.BendingHorizontal);
+            for (int i = 0; i < n; i += 4)
+                for (int d = 0; d < 2; ++d) Add(i + d, i + d + 2, cfg.BendingVertical);
+            if (n > 4)
+            {
+                for (int i = 0; i < n; i += 4)
+                    for (int d = 0; d < 3; ++d)
+                    {
+                        Add(i + d + 1, i + d + 4, cfg.ShearStiffness);
+                        Add(i + d, i + d + 5, cfg.ShearStiffness);
+                    }
+                for (int i = 0; i < n; i += 4)
+                    for (int d = 1; d <= 3; ++d) Add(i + d, i + d + 4, cfg.HorizontalTension, true);
+            }
+            nonVertical = links.Count;
+            for (int i = 0; i < n; i += 4)
+                for (int d = 0; d < 3; ++d) Add(i + d, i + d + 1, cfg.VerticalStiffness);
+            if (n == 32 && links.Count != 136) throw new InvalidOperationException("Unexpected handstand topology");
+            return links;
+        }
+
+        private static void RelaxHandstand(Vec3f[] pos, List<Link> links, int nonVertical, int rounds, float dt)
+        {
+            foreach (var e in links) e.Lambda = 0;
+            for (int r = rounds - 1; r >= 0; --r)
+                for (int k = 0; k < links.Count; ++k)
+                {
+                    Link e = links[(r & 1) != 0 && k < nonVertical ? nonVertical - 1 - k : k];
+                    Vec3f edge = pos[e.B] - pos[e.A];
+                    float distance = edge.Magnitude;
+                    if (!X.SolveDistanceConstraint(distance, e.Rest, e.Rest + e.Slack, e.T, e.C,
+                        e.A % 4 == 0 ? 0 : 1, e.B % 4 == 0 ? 0 : 1, dt, e.Slack > 0,
+                        ref e.Lambda, out float da, out float db)) continue;
+                    Vec3f unit = edge / distance;
+                    pos[e.A] -= unit * da;
+                    pos[e.B] += unit * db;
+                }
+        }
+
+        private static HandstandStats Handstand(bool project, bool ring, bool single = false,
+            int sub = 2, int rounds = 3, bool settle = false)
+        {
+            var cfg = BuiltInSkirtPresets.Create("MMDD_PleatedSkirt");
+            int n = single ? 4 : 32;
+            var pos = new Vec3f[n];
+            var rest = new Vec3f[n];
+            var start = new Vec3f[n];
+            var previous = new Vec3f[n];
+            var velocity = new Vec3f[n];
+            const float length = .07f;
+            for (int i = 0; i < n; ++i)
+            {
+                Vec3f radial = Rotate(Right, Up, (i / 4) * 45 * Rad);
+                Vec3f bone = single ? Up : Rotate(Up, Vec3f.Cross(Up, radial), 5 * Rad);
+                rest[i] = .1f * radial + (i % 4) * length * bone;
+                pos[i] = single ? rest[0] + i * length * Rotate(Up, Forward, -165 * Rad) : rest[i];
+            }
+            var links = HandstandLinks(rest, cfg, out int nonVertical);
+            Vec3f gravity = Rotate(cfg.Gravity.Y * Up, Forward, 5 * Rad);
+            var stats = new HandstandStats();
+            int warmup = settle ? cfg.SettleSteps : 0;
+            for (int step = -warmup; step < 1200; ++step)
+            {
+                bool settling = step < -1;
+                float dt = settling ? .020f : 1f / (60 * sub);
+                float dt60 = dt * 60;
+                Array.Copy(pos, start, n);
+                Array.Copy(pos, previous, n); // Start rotates with the ring. Measure actual position change separately.
+                for (int i = 0; i < n; ++i)
+                {
+                    if (i % 4 == 0) continue;
+                    float t = (i % 4) / 3f;
+                    float resistance = 1 - .01f * ((1 - t) * cfg.ResistanceCurve.Keys[0].Value + t * cfg.ResistanceCurve.Keys[1].Value);
+                    float hardness = .01f * ((1 - t) * cfg.HardnessCurve.Keys[0].Value + t * cfg.HardnessCurve.Keys[1].Value);
+                    Vec3f move = velocity[i];
+                    if (settling && move.Magnitude > .025f) move *= .025f / move.Magnitude;
+                    pos[i] += (move + gravity * (dt * dt)) * (float)Math.Pow(resistance, dt60) * (settling ? cfg.SettleDamping : 1);
+                    if (!settling) pos[i] += (rest[i] - pos[i]) * X.ComputeSaturatedHardness(hardness, 1, 0, dt60);
+                }
+                RelaxHandstand(pos, links, nonVertical, rounds, dt);
+                if (ring)
+                    Untwist(rest, pos, start, 1 - (float)Math.Pow(1 - (settling ? .5f : cfg.RingAntiTwist), dt60));
+                for (int i = 0; i < n; ++i)
+                {
+                    if (i % 4 == 0) continue;
+                    // Parent-first, without moving descendants when the parent hits its limit.
+                    Vec3f before = pos[i], parent = pos[i - 1];
+                    if (step >= -warmup / 2)
+                        pos[i] = parent + LimitBone(rest[i] - rest[i - 1], before - parent, cfg.LimitAngle, out _);
+                    Vec3f angle = pos[i] - before, net = pos[i] - start[i];
+                    if (angle.SqrMagnitude > 1e-12f) ++stats.Hits;
+                    velocity[i] = project ? X.RemoveConstraintDisplacements(net, Vec3f.Zero, angle, Vec3f.Zero) : net - angle;
+                    if (!SkirtSurfaceSolver.IsFinite(pos[i]) || !SkirtSurfaceSolver.IsFinite(velocity[i])) ++stats.NonFinite;
+                    float residual = ((pos[i] - parent).Magnitude - length) * 1000;
+                    if (step == 0) stats.First = Math.Max(stats.First, residual);
+                    if (step == -1) velocity[i] = Vec3f.Zero; // Settle commits previous = current.
+                    if (step < 1080) continue;
+                    stats.Vertical = Math.Max(stats.Vertical, residual);
+                    stats.Delta = Math.Max(stats.Delta, (pos[i] - previous[i]).Magnitude * 1000);
+                    stats.Speed = Math.Max(stats.Speed, velocity[i].Magnitude / dt);
+                }
+            }
+            return stats;
+        }
+
+        private static void CheckAngleProjection()
+        {
+            Vec3f zero = Vec3f.Zero;
+            float peak = 0, oldPeak = 0;
+            for (int mm = 10; mm <= 60; mm += 10)
+            {
+                Vec3f shift = (mm * .001f) * Right;
+                oldPeak = Math.Max(oldPeak, (zero - shift).Magnitude / H);
+                peak = Math.Max(peak, X.RemoveConstraintDisplacements(zero, zero, shift, zero).Magnitude / H);
+            }
+            Check("ac20-a", Near(oldPeak, 7.2) && peak == 0,
+                $"10..60mm static wall peak reverse={oldPeak:F2}->{peak:F2}m/s");
+
+            Vec3f angle = 20 * Right;
+            Vec3f bounce = X.RemoveConstraintDisplacements(angle, zero, angle, zero);
+            Vec3f tangent = X.RemoveConstraintDisplacements(angle + 7 * Up, zero, angle, zero);
+            Vec3f depart = X.RemoveConstraintDisplacements(29 * Right, zero, angle, zero);
+            bool guards = true;
+            foreach (float bad in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+            {
+                var invalid = new Vec3f(bad, 0, 0);
+                guards &= X.RemoveConstraintDisplacements(invalid, angle, angle, angle).Magnitude == 0 &&
+                    (X.RemoveConstraintDisplacements(Up, invalid, invalid, invalid) - Up).Magnitude == 0;
+            }
+            Check("ac20-b", guards && bounce.Magnitude == 0 && (tangent - 7 * Up).Magnitude == 0 &&
+                (depart - 9 * Right).Magnitude == 0,
+                $"bounce={bounce.Magnitude} tangent={tangent.Y} departure={depart.X}mm guards={guards}");
+        }
+
+        private static void CheckAngleFallback()
+        {
+            int cases = 0, right = 0, forward = 0, regular = 0;
+            float peak = 0;
+            bool ok = true;
+            foreach (float length in new[] { .005f, .07f, .35f })
+                foreach (int rotation in new[] { 0, 37, 90, 165 })
+                    foreach (double offset in new[] { -.1, -.001, 0, .001, .1 })
+                    {
+                        Vec3f rest = Rotate(length * Up, Forward, rotation * Rad);
+                        Vec3f bone = Rotate(rest, Forward, (180 + offset) * Rad);
+                        Vec3f limited = LimitBone(rest, bone, 115, out int axis);
+                        if (axis == 1) ++right;
+                        else if (axis == 2) ++forward;
+                        else ++regular;
+                        ++cases;
+                        Vec3f shift = limited - bone;
+                        Vec3f v = X.RemoveConstraintDisplacements(shift, Vec3f.Zero, shift, Vec3f.Zero);
+                        peak = Math.Max(peak, v.Magnitude / H);
+                        ok &= SkirtSurfaceSolver.IsFinite(limited) && SkirtSurfaceSolver.IsFinite(v) &&
+                            Near(limited.Magnitude, length) && shift.Magnitude > length && shift.Magnitude < 1.1f * length;
+                    }
+            Check("ac20-e", ok && right > 0 && forward > 0 && regular > 0 && peak < .0001f,
+                $"180deg cases={cases} axes right/forward/cross={right}/{forward}/{regular} peak={peak:F8}m/s");
+        }
+
+        // Reduced B3 model for distinct, orthogonal contact directions (largest two pushes).
+        private struct ContactHistory
+        {
+            public Vec3f Normal0, Normal1, Contact, Angle, Limit;
+            private float _first, _second;
+
+            public void Push(Vec3f offset)
+            {
+                Contact += offset;
+                float mag = offset.Magnitude;
+                if (mag > _first)
+                {
+                    _second = _first;
+                    Normal1 = Normal0;
+                    _first = mag;
+                    Normal0 = offset / mag;
+                }
+                else if (mag > _second)
+                {
+                    _second = mag;
+                    Normal1 = offset / mag;
+                }
+            }
+
+            public Vec3f Reconstruct(Vec3f net, float pin = 0)
+            {
+                Vec3f v = X.RemoveConstraintDisplacements(net, Contact, Angle, Limit);
+                if (pin >= 1) return Vec3f.Zero;
+                if (pin > 0) v *= (float)Math.Pow(1 - .8f * pin, 60 * H);
+                for (int k = 0; k < 2; ++k)
+                {
+                    v -= Normal0 * Math.Min(0, Vec3f.Dot(v, Normal0));
+                    v -= Normal1 * Math.Min(0, Vec3f.Dot(v, Normal1));
+                }
+                return v;
+            }
+        }
+
+        private static void CheckCombinedContacts()
+        {
+            var history = new ContactHistory();
+            history.Push(8 * Right);
+            history.Push(6 * Forward);
+            var shared = history;
+            shared.Push(40 * Up); // Option 1 evicts the second body contact.
+            history.Angle = 40 * Up;
+            Vec3f inward = -Right - Forward;
+            Vec3f lost = shared.Reconstruct(inward), kept = history.Reconstruct(inward);
+            Check("ac20-f", shared.Normal0.Y == 1 && shared.Normal1.X == 1 && lost.Z == -1 &&
+                history.Normal0.X == 1 && history.Normal1.Z == 1 && kept.Magnitude == 0,
+                $"8/6mm contacts + 40mm angle, inward Z={lost.Z}->{kept.Z}mm/step");
+
+            Vec3f c = 10 * Right;
+            Vec3f merged = X.RemoveContactDisplacement(c, c + 10 * Up);
+            Vec3f opposite = X.RemoveContactDisplacement(c, c - c);
+            Vec3f oblique = X.RemoveContactDisplacement(c, c + 6 * Up - 8 * Right);
+            float error = 0;
+            // The acute angle also detects swapping the projection order.
+            foreach (Vec3f a in new[] { 10 * Up, -c, 6 * Up - 8 * Right, 6 * Up + 8 * Right })
+                error = Math.Max(error, X.RemoveConstraintDisplacements(c, c, a, Vec3f.Zero).Magnitude);
+            Check("ac20-g", Near(merged.X, 5) && Near(merged.Y, -5) && opposite.X == 10 &&
+                oblique.Magnitude > 9 && error == 0,
+                $"merged orthogonal=({merged.X:F1},{merged.Y:F1}) opposite={opposite.Magnitude:F1} oblique={oblique.Magnitude:F3}mm independent max={error}mm");
+        }
+
+        private static void CheckAngleRelease()
+        {
+            // A 10mm pin target is projected to the body at 50mm. Missing the reach interval downgrades it.
+            const float target = .01f, body = .05f;
+            var interval = One(target, 1.15f, 1, target);
+            float downgraded = body > interval.Max ? .95f : 1;
+            float peak = 0;
+            foreach (float weight in new[] { 1, downgraded, .5f })
+            {
+                Vec3f start = target * Right;
+                Vec3f free = start + .002f * Up;
+                Vec3f goal = free + (body * Right - free) * X.ComputePinStepFactor(weight, H);
+                Vec3f direct = goal - free;
+                var history = new ContactHistory();
+                Vec3f final = goal;
+                if (goal.X < body)
+                {
+                    Vec3f push = (body - goal.X) * Right;
+                    history.Push(push);
+                    final += push;
+                }
+                Vec3f v = history.Reconstruct(final - start - direct, weight);
+                peak = Math.Max(peak, Math.Abs(v.X) / H);
+                Check("ac20-i", downgraded == .95f && peak < .00001f &&
+                    (weight == 1 ? v.Magnitude == 0 : Near(v.Y / H, .24 * Math.Sqrt(1 - .8 * weight))),
+                    $"pin={weight:F2} body={(body - target) / H:F1}->{v.X / H:F6}m/s tangent={v.Y / H:F6}m/s");
+            }
+
+            Vec3f held = LimitBone(.1f * Up, Rotate(.13f * Up, Forward, 178 * Rad), 175, out _);
+            float excess = .3f;
+            float releasePeak = 0, anglePeak = 0;
+            for (int i = 0; i < 12; ++i)
+            {
+                float next = X.DecayStretchExcess(excess, 0, H);
+                Vec3f shortening = held / held.Magnitude * (.1f * (next - excess));
+                Vec3f shortened = held + shortening;
+                Vec3f final = LimitBone(.1f * Up, shortened, 115, out _);
+                var history = new ContactHistory { Angle = final - shortened };
+                anglePeak = Math.Max(anglePeak, history.Angle.Magnitude);
+                releasePeak = Math.Max(releasePeak, history.Reconstruct(final - held - shortening).Magnitude / H);
+                held = final;
+                excess = next;
+            }
+            Check("ac20-i", Near(held.Magnitude, .1) && Near(anglePeak, .127, .0001) &&
+                releasePeak < .0001f, $"175->115deg release length={held.Magnitude * 1000:F1}mm " +
+                $"peak angle shift={anglePeak * 1000:F2}mm speed={releasePeak:F8}m/s");
+        }
+
+        private static Vec3f ClampSphere(Vec3f point, Vec3f center, float radius, float bodyRadius, ref ContactHistory history)
+        {
+            Vec3f delta = point - center;
+            if (delta.Magnitude <= radius) return point;
+            Vec3f candidate = center + delta / delta.Magnitude * radius;
+            if (candidate.Magnitude < bodyRadius) return point;
+            history.Limit = candidate - point;
+            return candidate;
+        }
+
+        private static void CheckMovableLimit()
+        {
+            var blocked = new ContactHistory();
+            Vec3f outside = ClampSphere(.05f * Right, Vec3f.Zero, .03f, .05f, ref blocked);
+            var wall = new ContactHistory();
+            Vec3f start = .03f * Right;
+            Vec3f clamped = ClampSphere(.05f * Right, Vec3f.Zero, .03f, 0, ref wall);
+            float speed = wall.Reconstruct(clamped - start).Magnitude / H;
+            var moving = new ContactHistory { Angle = .01f * Up };
+            moving.Push(.008f * Forward);
+            Vec3f center = -.005f * Right;
+            Vec3f final = ClampSphere(.04f * Right, center, .03f, 0, ref moving);
+            Vec3f v = moving.Reconstruct(final - start + moving.Contact + moving.Angle);
+            Vec3f depart = moving.Reconstruct(1.5f * moving.Limit + moving.Contact + moving.Angle);
+            // An oblique limit applied too early would remove part of the contact or angle correction.
+            Vec3f both = moving.Contact + moving.Angle;
+            Vec3f ordered = X.RemoveConstraintDisplacements(both, moving.Contact, moving.Angle, both + .01f * Right);
+            Check("ac20-j", ordered.Magnitude < 1e-7 && outside.X == .05f && blocked.Limit.Magnitude == 0 && Near(wall.Limit.X, -.02) &&
+                speed == 0 && Near(final.X, .025) && Near(moving.Limit.X, -.015) && v.Magnitude < 1e-7 &&
+                (depart - .5f * moving.Limit).Magnitude < 1e-7 && moving.Normal0.Z == 1,
+                $"body={outside.X * 1000:F1}mm wall={speed:F6}m/s moving center={v.Magnitude / H:F6}m/s departure={depart.X * 1000:F2}mm");
+        }
+
+        private static void CheckProjectionAllocation()
+        {
+            Vec3f sum = Vec3f.Zero;
+            for (int i = 0; i < 100; ++i)
+                sum += X.RemoveConstraintDisplacements(i * Right, Up, Right, Forward);
+            float warmup = sum.X;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 1; i <= 1000; ++i)
+                sum += X.RemoveConstraintDisplacements(i * Right + Up + Forward, Up, Right, Forward);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check("ac20-l", bytes == 0 && sum.X - warmup == 999 * 1000 / 2 && sum.Y == 0 && sum.Z == 0,
+                $"1000 projections allocated {bytes} bytes");
+        }
+
+        public static void AngleLimitJitter()
+        {
+            CheckAngleProjection();
+            var old = Handstand(false, false, true);
+            var current = Handstand(true, false, true);
+            Check("ac20-c", old.NonFinite == 0 && current.First > 10 && Near(old.First, current.First) &&
+                old.Vertical > 1 && old.Speed > .1f && current.Stable,
+                $"single 165->115 first={current.First:F3}mm old {old} projected {current}");
+            foreach (bool ring in new[] { false, true })
+            {
+                old = Handstand(false, ring);
+                current = Handstand(true, ring);
+                Check("ac20-d", old.NonFinite == 0 && old.Vertical > 20 && old.Delta > 20 && current.Stable,
+                    $"8ch/32pt/136 links ring={ring} old {old} projected {current}");
+            }
+
+            CheckAngleFallback();
+            CheckCombinedContacts();
+            var seatedOld = SimulateContacts(false, false, true);
+            var seated = SimulateContacts(true, true, true);
+            Check("ac20-h", seated.AngleHits == 2400 && seated.Reverse == 0 && seated.Vertical < seatedOld.Vertical / 4 &&
+                seated.TailDelta < .01f && seated.TailSpeed < .001f,
+                $"seated hits={seated.AngleHits} reverse={seated.Reverse:F4}m/s vertical={seatedOld.Vertical:F3}->{seated.Vertical:F3}mm " +
+                $"tail={seated.TailDelta:F6}mm/frame speed={seated.TailSpeed:F6}m/s");
+
+            CheckAngleRelease();
+            CheckMovableLimit();
+            foreach (int sub in new[] { 1, 2, 4 })
+                foreach (int rounds in new[] { 3, 4, 8 })
+                {
+                    var result = Handstand(true, true, false, sub, rounds, true);
+                    Check("ac20-k", result.Stable, $"Settle + sub={sub} relaxation={rounds} {result}");
+                }
+            CheckProjectionAllocation();
         }
 
         private static bool CurveMatches(CurveDto curve, float root, float hem)
