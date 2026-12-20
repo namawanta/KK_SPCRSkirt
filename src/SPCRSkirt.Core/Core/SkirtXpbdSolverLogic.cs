@@ -142,6 +142,129 @@ namespace SPCRSkirt.Core
             return Math.Max(Math.Max(0, requestedExcess), current - 3.6f * dt);
         }
 
+        /// <summary>Per vertical edge. Only Excess, Request and Recovery survive into the next solve.</summary>
+        public struct StretchState
+        {
+            public float Excess, Request, Recovery;
+            public float Upper, Allocation;
+            private float _ceiling;
+
+            private float Allowed(float requested, float dt, out float shortening)
+            {
+                shortening = 0f;
+                float previous = Math.Max(0f, Math.Max(Request, Recovery));
+                if (!(previous > requested + 1e-5f)) return requested;
+
+                // Unsolved constraint error cannot grant reach or pay for a release translation.
+                float current = Finite(Excess) ? Math.Min(previous, Math.Max(0f, Excess)) : 0f;
+                if (current <= requested) return requested;
+                float next = DecayStretchExcess(current, requested, dt);
+                shortening = current - next;
+                return next;
+            }
+
+            /// <summary>Both target passes read this bound. Neither consumes the previous allowance.</summary>
+            public void Prepare(float length, float budget, float dt)
+            {
+                _ceiling = Allowed(Finite(budget) ? Math.Max(0f, budget) : 0f, dt, out _);
+                Upper = length * (1f + _ceiling);
+                Allocation = length;
+            }
+
+            /// <summary>Commit the combined path allocation once. Return the legal shortening in metres.</summary>
+            public float Recover(float length, float dt)
+            {
+                // Bound the division too: (length * (1 + budget)) / length can round up.
+                float request = length > 1e-6f ? Math.Min(_ceiling, Math.Max(0f, Allocation / length - 1f)) : 0f;
+                float next = Allowed(request, dt, out float shortening);
+                Request = request;
+                Recovery = next > request ? Math.Min(_ceiling, next) : 0f;
+                Allocation = Math.Min(Upper, Math.Max(Allocation, length * (1f + Recovery)));
+                return length * shortening;
+            }
+
+            /// <summary>Preserve at most the previous legal length and ratio across a rest edit.</summary>
+            public void Rebase(float oldLength, float length, float distance)
+            {
+                float previous = Math.Max(Request, Recovery);
+                this = default;
+                if (!(oldLength > 1e-6f && length > 1e-6f && previous > 0f) || !Finite(distance)) return;
+                Excess = Math.Max(0f, distance / length - 1f);
+                Recovery = Math.Min(previous, Math.Max(0f, oldLength * (1f + previous) / length - 1f));
+            }
+        }
+
+        /// <summary>Apply shortening to the free endpoint before blending it toward a pin or path seed.</summary>
+        public static Vec3f ComputeReleaseShift(Vec3f parentShift, Vec3f freeOffset, float allocation,
+            float shortening, float drive)
+        {
+            if (drive >= 1f) return Vec3f.Zero;
+            if (shortening > 0f)
+            {
+                Vec3f offset = freeOffset + parentShift;
+                float distance = offset.Magnitude;
+                if (distance > allocation && Finite(distance))
+                    parentShift -= offset * (Math.Min(distance - allocation, shortening) / distance);
+            }
+            return parentShift * (1f - drive);
+        }
+
+        /// <summary>A fully placed point has no free history. A partial correction can remove only
+        /// motion still present after relaxation, so a stationary point never stores the free fall.</summary>
+        public static Vec3f RemoveGrabDisplacement(Vec3f displacement, Vec3f correction, float drive)
+        {
+            if (drive >= 1f) return Vec3f.Zero;
+            return RemoveContactDisplacement(displacement, correction);
+        }
+
+        /// <summary>A taut rigid path has a unique shape. Only a full pin may also
+        /// seed a fold when every intermediate point has zero transverse gradient.</summary>
+        public struct PathSeed
+        {
+            public readonly bool Straight;
+            public readonly float Drive;
+            private readonly Vec3f _axis;
+
+            public PathSeed(Vec3f span, float allocated, bool full, float stepFactor)
+            {
+                float d = span.Magnitude;
+                Straight = d >= allocated - 1e-6f;
+                Drive = full ? 1f : Straight ? stepFactor : 0f;
+                _axis = d > 1e-6f ? span / d : Vec3f.Zero;
+            }
+
+            public bool IsCollinear(Vec3f offset)
+            {
+                // With coincident endpoints the entire path must have collapsed.
+                return (offset - _axis * Vec3f.Dot(offset, _axis)).SqrMagnitude < 1e-8f;
+            }
+
+            private static Vec3f Direction(Vec3f previous, Vec3f rest, Vec3f fallback)
+            {
+                if (previous.SqrMagnitude > 1e-12f) return previous / previous.Magnitude;
+                if (rest.SqrMagnitude > 1e-12f) return rest / rest.Magnitude;
+                return fallback.SqrMagnitude > 1e-12f ? fallback / fallback.Magnitude : new Vec3f(0, 1, 0);
+            }
+
+            public Vec3f Offset(float length, Vec3f delta, Vec3f previous, Vec3f rest,
+                float remainingMin, float remainingMax)
+            {
+                if (Straight) return _axis.SqrMagnitude > 0f ? _axis * length : new Vec3f(0, length, 0);
+                float d = delta.Magnitude;
+                if (d < 1e-6f) return Direction(previous, rest, Vec3f.Zero) * length;
+                Vec3f axis = delta / d;
+                float min = Math.Max(remainingMin, Math.Abs(d - length));
+                float max = Math.Min(remainingMax, d + length);
+                float r = Math.Max(min, Math.Min(max, (previous - delta).Magnitude));
+                float x = Math.Max(-length, Math.Min(length, (d * d + length * length - r * r) / (2f * d)));
+                float y = (float)Math.Sqrt(Math.Max(0f, length * length - x * x));
+                previous -= axis * Vec3f.Dot(previous, axis);
+                rest -= axis * Vec3f.Dot(rest, axis);
+                Vec3f fallback = Vec3f.Cross(axis, Math.Abs(axis.X) < .9f ? new Vec3f(1, 0, 0) : new Vec3f(0, 0, 1));
+                return axis * x + Direction(previous, rest, fallback) * y;
+            }
+        }
+
         /// <summary>Accumulate once along the pin-to-anchor path, starting with default(ReachPath).</summary>
         public struct ReachPath
         {

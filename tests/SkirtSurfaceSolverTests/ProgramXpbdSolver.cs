@@ -619,10 +619,12 @@ internal static partial class Program
                 for (int s = 0; s < steps; s++)
                 {
                     float start = x, free = x + (x - prev);
-                    float direct = (100 - free) * X.ComputePinStepFactor(p, 1f / (60 * steps));
+                    float drive = X.ComputePinStepFactor(p, 1f / (60 * steps));
+                    float direct = (100 - free) * drive;
                     x = free + direct;
                     for (int r = 0; r < rounds; r++) if (p == 1) x = 100;
-                    prev = x - (x - start - direct) * (float)Math.Pow(1 - .8 * p, 1.0 / steps);
+                    float v = X.RemoveGrabDisplacement((x - start) * Right, direct * Right, drive).X;
+                    prev = x - v * (float)Math.Pow(1 - .8 * p, 1.0 / steps);
                 }
                 ok &= Near(x, 100 * p, .001) && Near(x - prev, 0);
             }
@@ -991,13 +993,15 @@ internal static partial class Program
         private static bool Released(Release mode)
         {
             float[] x = { 0, 130, 260 }, previous = (float[])x.Clone();
-            float[] excess = { 0, .3f, .3f };
+            var edges = new X.StretchState[3];
+            for (int i = 1; i <= 2; ++i)
+                edges[i] = new X.StretchState { Request = .3f, Excess = .3f };
             Graph g = Sheet(false, 2);
             g.Solve(0, true, Pin(2));
             if (mode == Release.Resume)
             {
-                excess[1] = X.DecayStretchExcess(excess[1], 0, 0);
-                if (excess[1] != .3f) return false;
+                edges[1].Prepare(100, 0, 0);
+                if (edges[1].Upper != 130 || edges[1].Request != .3f) return false;
             }
             bool active = mode != Release.Off && mode != Release.Resume;
             bool visible = mode != Release.Hidden;
@@ -1007,19 +1011,20 @@ internal static partial class Program
 
             for (int s = 0; s < 240; s++)
             {
-                float shift = 0;
+                Vec3f shift = Vec3f.Zero;
                 for (int i = 1; i <= 2; i++)
                 {
-                    float next = X.DecayStretchExcess(excess[i], .3f * g[i].ChainWeight, H);
-                    float change = 100 * (next - excess[i]);
-                    if (change < -3.0001f || change > 0) return false;
-                    shift += change;
+                    edges[i].Prepare(100, .3f * g[i].ChainWeight, H);
+                    float shortening = edges[i].Recover(100, H);
+                    if (shortening > 3.0001f || shortening < 0) return false;
                     float start = x[i];
-                    x[i] += (x[i] - previous[i]) + shift;
-                    previous[i] = start + shift;
+                    float free = start + (start - previous[i]);
+                    shift = X.ComputeReleaseShift(shift, (free - x[i - 1]) * Up, edges[i].Allocation, shortening, 0);
+                    x[i] = free + shift.Y;
+                    previous[i] = x[i] - X.RemoveGrabDisplacement((x[i] - start) * Up, (x[i] - free) * Up, 0).Y;
                     if (!Near((x[i] - previous[i]) * .12, 0)) return false;
                     float d = x[i] - x[i - 1];
-                    excess[i] = Math.Max(0, d / 100 - 1);
+                    edges[i].Excess = Math.Max(0, d / 100 - 1);
                     if (s == 0 && !Near(x[i], 127 * i, .001)) return false;
                     if (s >= 9 && Math.Abs(d - 100) * .001 > 1e-4) return false;
                 }
@@ -1558,7 +1563,8 @@ internal static partial class Program
             {
                 Vec3f start = target * Right;
                 Vec3f free = start + .002f * Up;
-                Vec3f goal = free + (body * Right - free) * X.ComputePinStepFactor(weight, H);
+                float drive = X.ComputePinStepFactor(weight, H);
+                Vec3f goal = free + (body * Right - free) * drive;
                 Vec3f direct = goal - free;
                 var history = new ContactHistory();
                 Vec3f final = goal;
@@ -1568,7 +1574,7 @@ internal static partial class Program
                     history.Push(push);
                     final += push;
                 }
-                Vec3f v = history.Reconstruct(final - start - direct, weight);
+                Vec3f v = history.Reconstruct(X.RemoveGrabDisplacement(final - start, direct, drive), weight);
                 peak = Math.Max(peak, Math.Abs(v.X) / H);
                 Check("ac20-i", downgraded == .95f && peak < .00001f &&
                     (weight == 1 ? v.Magnitude == 0 : Near(v.Y / H, .24 * Math.Sqrt(1 - .8 * weight))),
@@ -1586,7 +1592,8 @@ internal static partial class Program
                 Vec3f final = LimitBone(.1f * Up, shortened, 115, out _);
                 var history = new ContactHistory { Angle = final - shortened };
                 anglePeak = Math.Max(anglePeak, history.Angle.Magnitude);
-                releasePeak = Math.Max(releasePeak, history.Reconstruct(final - held - shortening).Magnitude / H);
+                Vec3f net = X.RemoveGrabDisplacement(final - held, shortening, 0);
+                releasePeak = Math.Max(releasePeak, history.Reconstruct(net).Magnitude / H);
                 held = final;
                 excess = next;
             }
@@ -1676,6 +1683,381 @@ internal static partial class Program
                     Check("ac20-k", result.Stable, $"Settle + sub={sub} relaxation={rounds} {result}");
                 }
             CheckProjectionAllocation();
+        }
+
+        // ac21: four 50 mm vertical edges under gravity. Each horizontal edge pulls
+        // toward a fixed neighbour hanging below the waist. All coordinates are in metres.
+        private const float PinDt = 1f / 240, Bone = .05f, PinScale = 1.05f;
+        private sealed class PinChain
+        {
+            private const int Tip = 4;
+            private readonly Vec3f[] x = new Vec3f[Tip + 1], start = new Vec3f[Tip + 1],
+                free = new Vec3f[Tip + 1], velocity = new Vec3f[Tip + 1], correction = new Vec3f[Tip + 1];
+            private readonly X.StretchState[] edges = new X.StretchState[Tip + 1];
+            private readonly float[] horizontal = new float[Tip + 1], vertical = new float[Tip + 1],
+                drive = new float[Tip + 1];
+            private readonly bool legacy;
+            public float MaxUpper, MinClamp = float.MaxValue, Speed, Vertical, Motion;
+            public int Seeds;
+            public Vec3f End => x[Tip];
+
+            public PinChain(bool legacy = false, float initialResidual = 0)
+            {
+                this.legacy = legacy;
+                for (int i = 1; i <= Tip; ++i)
+                {
+                    x[i] = i * (Bone * PinScale) * Up;
+                    edges[i].Excess = edges[i].Request = PinScale - 1;
+                }
+                if (initialResidual > 0)
+                {
+                    x[Tip - 1] -= initialResidual * Up;
+                    edges[Tip - 1].Excess = Math.Max(0, edges[Tip - 1].Excess - initialResidual / Bone);
+                    edges[Tip].Excess += initialResidual / Bone;
+                }
+            }
+
+            // 7e0f478 control: both passes promote the measured error, even for a one-ULP drop.
+            public static void OldPrepare(ref X.StretchState edge, float budget)
+            {
+                if (edge.Request > budget || edge.Recovery > budget)
+                    budget = X.DecayStretchExcess(edge.Excess, budget, PinDt);
+                edge.Upper = Bone * (1 + budget);
+                edge.Allocation = Bone;
+            }
+
+            public static float OldRecover(ref X.StretchState edge)
+            {
+                float request = Math.Max(0, edge.Allocation / Bone - 1);
+                bool release = edge.Request > request || edge.Recovery > request;
+                edge.Request = request;
+                edge.Recovery = release && edge.Excess > request
+                    ? X.DecayStretchExcess(edge.Excess, request, PinDt) : 0;
+                edge.Allocation = Math.Max(edge.Allocation, Bone * (1 + edge.Recovery));
+                return release && edge.Excess > request ? Bone * (edge.Excess - edge.Recovery) : 0;
+            }
+
+            public void Step(float weight, float pull = .45f, float anchorX = 0, float handX = 0)
+            {
+                x[0] = anchorX * Right;
+                X.ReachPath path = default;
+                float budget = (PinScale - 1) * weight;
+                for (int i = 1; i <= Tip; ++i)
+                {
+                    horizontal[i] = vertical[i] = drive[i] = 0;
+                    start[i] = x[i];
+                    free[i] = x[i] + (float)Math.Pow(.975, .25) * (velocity[i] - 9.8f * PinDt * PinDt * Up);
+                    x[i] = free[i];
+                    if (legacy) OldPrepare(ref edges[i], budget);
+                    else edges[i].Prepare(Bone, budget, PinDt);
+                    path.AddEdge(Bone, edges[i].Upper);
+                    MaxUpper = Math.Max(MaxUpper, edges[i].Upper);
+                }
+
+                if (weight > 0)
+                {
+                    Vec3f raw = .63f * Up + handX * Right - x[0];
+                    var reach = X.ComputeReachInterval(path, raw.Magnitude, true);
+                    MinClamp = Math.Min(MinClamp, raw.Magnitude - reach.Distance);
+                    Vec3f target = x[0] + raw / raw.Magnitude * reach.Distance;
+                    float q = drive[Tip] = X.ComputePinStepFactor(weight, PinDt);
+                    x[Tip] = weight == 1 ? target : free[Tip] + q * (target - free[Tip]);
+                    Vec3f span = x[Tip] - x[0];
+                    var interval = X.ComputeReachInterval(path, span.Magnitude, true);
+                    float total = 0;
+                    for (int i = 1; i <= Tip; ++i)
+                    {
+                        edges[i].Allocation = interval.Allocate(Bone, edges[i].Upper);
+                        total += edges[i].Allocation;
+                    }
+                    var seed = new X.PathSeed(span, total, weight == 1, q);
+                    if ((!legacy || weight == 1) && seed.Straight && seed.Drive > 0)
+                    {
+                        Seeds++;
+                        Vec3f cursor = x[0];
+                        for (int i = 1; i < Tip; ++i)
+                        {
+                            cursor += seed.Offset(edges[i].Allocation, x[Tip] - cursor, start[i] - start[i - 1],
+                                -Bone * Up, 0, 0);
+                            drive[i] = seed.Drive;
+                            x[i] = weight == 1 ? cursor : free[i] + seed.Drive * (cursor - free[i]);
+                        }
+                    }
+                }
+
+                Vec3f shift = Vec3f.Zero;
+                for (int i = 1; i <= Tip; ++i)
+                {
+                    float shortening = legacy ? OldRecover(ref edges[i]) : edges[i].Recover(Bone, PinDt);
+                    if (legacy)
+                    {
+                        Vec3f offset = x[i] + shift - x[i - 1];
+                        float d = offset.Magnitude;
+                        if (i == Tip && weight == 1) shift = Vec3f.Zero;
+                        else if (d > edges[i].Allocation)
+                            shift -= offset * (Math.Min(d - edges[i].Allocation, shortening) / d);
+                    }
+                    else shift = X.ComputeReleaseShift(shift, free[i] - x[i - 1], edges[i].Allocation, shortening, drive[i]);
+                    x[i] += shift;
+                    correction[i] = x[i] - free[i];
+                }
+
+                for (int round = 0; round < 3; ++round)
+                {
+                    for (int i = 1; i <= Tip; ++i)
+                    {
+                        Vec3f dir = x[i] - (.08f * Right - i * Bone * Up);
+                        float mass = i == Tip ? 1 - weight : 1;
+                        if (X.SolveDistanceConstraint(dir.Magnitude, .08f, .08f + .015f * i / Tip, pull, pull,
+                            0, mass, PinDt, true, ref horizontal[i], out _, out float b))
+                            x[i] += dir / dir.Magnitude * b;
+                    }
+                    for (int i = 1; i <= Tip; ++i)
+                    {
+                        Vec3f dir = x[i] - x[i - 1];
+                        if (X.SolveDistanceConstraint(dir.Magnitude, Bone, edges[i].Allocation, 1, 1,
+                            i == 1 ? 0 : 1, i == Tip ? 1 - weight : 1, PinDt, edges[i].Allocation > Bone,
+                            ref vertical[i], out float a, out float b))
+                        {
+                            x[i - 1] -= dir / dir.Magnitude * a;
+                            x[i] += dir / dir.Magnitude * b;
+                        }
+                    }
+                }
+                Speed = Vertical = Motion = 0;
+                for (int i = 1; i <= Tip; ++i)
+                {
+                    Vec3f delta = x[i] - start[i];
+                    Vec3f v = legacy ? delta - correction[i] : X.RemoveGrabDisplacement(delta, correction[i], drive[i]);
+                    if (i == Tip && weight > 0)
+                        v = weight == 1 ? Vec3f.Zero : v * (float)Math.Pow(1 - .8f * weight, 60 * PinDt);
+                    velocity[i] = v;
+                    Speed = Math.Max(Speed, v.Magnitude / PinDt);
+                    Motion = Math.Max(Motion, delta.Magnitude);
+                    float d = (x[i] - x[i - 1]).Magnitude;
+                    edges[i].Excess = Math.Max(0, d / Bone - 1);
+                    Vertical = Math.Max(Vertical, d - edges[i].Allocation);
+                }
+            }
+        }
+
+        private static void CheckReachDecay(float from, float to, string transition)
+        {
+            var edge = new X.StretchState { Request = from, Excess = .74f };
+            var old = edge;
+            if (to > 0) PinChain.OldPrepare(ref old, to);
+            old.Allocation = Bone * (1 + to);
+            PinChain.OldRecover(ref old);
+
+            float last = Bone * (1 + from), maxDrop = 0;
+            bool ok = (to == 0 || old.Upper > last) && old.Allocation > last;
+            for (int step = 0; step < 40; ++step)
+            {
+                // Persist a 37 mm error even through the final step of recovery.
+                edge.Prepare(Bone, to, PinDt);
+                if (to > 0) edge.Allocation = edge.Upper;
+                float shortening = edge.Recover(Bone, PinDt);
+                float drop = last - edge.Upper;
+                ok &= drop >= 0 && drop <= Bone * 3.6f * PinDt + 1e-7f &&
+                    Near(shortening, drop, 1e-7) && edge.Allocation <= edge.Upper &&
+                    Near(edge.Allocation, edge.Upper, 1e-7) && edge.Upper >= Bone * (1 + to);
+                maxDrop = Math.Max(maxDrop, drop);
+                last = edge.Upper;
+            }
+            Check("ac21-b", ok && last == Bone * (1 + to), $"{transition} old={old.Allocation * 1000:F3}mm " +
+                $"final={last * 1000:F5}mm max drop={maxDrop * 1000:F5}mm/step");
+        }
+
+        private static void CheckPinChains()
+        {
+            float nearResidual = 0, nearSpeed = 0, nearRelease = 0;
+            foreach (float weight in new[] { .50f, .95f, .999f, 1f })
+            {
+                // At .5 the old solver needs a pre-existing error to ratchet on the weight drop.
+                float initialResidual = weight == .5f ? .003f : 0f;
+                var old = new PinChain(true, initialResidual);
+                var chain = new PinChain(false, initialResidual);
+                float peak = 0, oldPeak = 0, held = 0, residual = 0;
+                for (int s = 0; s < 120 * 4; ++s)
+                {
+                    old.Step(weight);
+                    chain.Step(weight);
+                    peak = Math.Max(peak, chain.Speed);
+                    oldPeak = Math.Max(oldPeak, old.Speed);
+                    if (s >= 100 * 4)
+                    {
+                        held = Math.Max(held, chain.Speed);
+                        residual = Math.Max(residual, chain.Vertical);
+                    }
+                }
+                if (weight < 1)
+                {
+                    Check("ac21-a", chain.MaxUpper <= Bone * PinScale && chain.MinClamp >= .42f - 1e-6f &&
+                        held < .05f && old.MaxUpper > Bone * PinScale && (weight == .5f || old.MinClamp < .001f),
+                        $"p={weight:F3} 120F max upper={old.MaxUpper * 1000:F4}->{chain.MaxUpper * 1000:F4}mm " +
+                        $"min clamp={old.MinClamp:F5}->{chain.MinClamp:F5}m residual={residual * 1000:F4}mm held={held:F6}m/s");
+                }
+                if (weight == .999f)
+                {
+                    nearResidual = residual;
+                    nearSpeed = held;
+                    chain.Step(0);
+                    nearRelease = chain.Speed;
+                }
+                if (weight == 1)
+                {
+                    old.Step(0);
+                    chain.Step(0);
+                    Check("ac21-c", chain.Seeds == 480 && oldPeak > 20 && peak < .5f && old.Speed > 10 &&
+                        chain.Speed < 1.5f && chain.Motion < .008f && Math.Abs(nearResidual - residual) < .0001f &&
+                        Math.Abs(nearSpeed - held) < .05f && Math.Abs(nearRelease - chain.Speed) < .05f,
+                        $"straight 120F peak={oldPeak:F3}->{peak:F6}m/s residual={residual * 1000:F4}mm " +
+                        $"release={old.Speed:F3}->{chain.Speed:F4}m/s (p=.999 {nearRelease:F4}) delta={chain.Motion * 1000:F4}mm");
+                }
+            }
+        }
+
+        private static void CheckGrabEdges()
+        {
+            var edge = new X.StretchState { Request = .0500001f, Excess = .74f };
+            edge.Prepare(Bone, .05f, PinDt);
+            edge.Allocation = edge.Upper;
+            bool ok = edge.Recover(Bone, PinDt) == 0 && edge.Request <= .05f && edge.Recovery == 0;
+            // A live budget can stay high while a closer target requests no stretch.
+            edge.Prepare(Bone, .30f, PinDt);
+            ok &= Near(edge.Recover(Bone, PinDt), .00075f) && Near(edge.Allocation, .05175f);
+            edge.Rebase(Bone, .06f, .087f);
+            edge.Prepare(.06f, 0, PinDt);
+            ok &= edge.Upper == .06f && edge.Recover(.06f, PinDt) == 0;
+
+            Graph g = Sheet(false, 3);
+            g.Solve(0, true, Pin(1, .5f), Pin(3, 1, 1));
+            edge = default;
+            edge.Prepare(Bone, .30f * g[1].ChainWeight, PinDt);
+            edge.Allocation = edge.Upper;
+            edge.Recover(Bone, PinDt);
+            edge.Excess = .74f;
+            g.Solve(0, true, Pin(1, .5f));
+            edge.Prepare(Bone, .30f * g[1].ChainWeight, PinDt);
+            ok &= Near(edge.Upper, .06425) && g[1].PinWeight == .5f && g[3].PinWeight == 0;
+
+            // An incompatible child pin is downgraded after the provisional full placement.
+            var interval = One(Bone, PinScale, 1, .20f);
+            float p = .20f > interval.Max ? .95f : 1;
+            float q = X.ComputePinStepFactor(p, PinDt);
+            Vec3f free = Bone * Up, target = interval.Max * Up;
+            Vec3f goal = free + q * (target - free);
+            Vec3f inherited = -.00075f * Up;
+            Vec3f shift = X.ComputeReleaseShift(inherited, free, Bone, .00075f, q);
+            Vec3f expected = free + inherited + q * (target - (free + inherited));
+            ok &= p == .95f && (goal + shift - expected).Magnitude < 1e-7f &&
+                (goal + inherited - expected).Magnitude > .0003f &&
+                X.RemoveGrabDisplacement(Vec3f.Zero, goal + shift - free, q).Magnitude == 0;
+            Check("ac21-d", ok, $"ULP, rest edit, shared edge={edge.Upper * 1000:F3}mm, missed p={p} " +
+                $"release shift={shift.Y * 1000:F5}mm");
+
+            // A series of impossible child targets while the ancestor stays pinned.
+            // Only the effective pin is softened. The path still uses the winning input weights.
+            var child = new X.StretchState();
+            X.Pin[] pair = { Pin(1), Pin(2, .5f, 1) };
+            ok = true;
+            for (int s = 0; s < 480; ++s)
+            {
+                float weight = s < 120 ? .5f : s < 240 ? .999f : 1;
+                pair[1].Weight = weight;
+                g.Solve(0, true, pair);
+                float budget = (PinScale - 1) * g[2].ChainWeight;
+                child.Prepare(Bone, budget, PinDt);
+                X.ReachPath path = default;
+                path.AddEdge(Bone, child.Upper);
+                var provisional = X.ComputeReachInterval(path, .2f, true);
+                float effective = .2f > provisional.Max + 1e-5f ? Math.Min(weight, .95f) : weight;
+                float blended = Bone + X.ComputePinStepFactor(effective, PinDt) * (provisional.Distance - Bone);
+                child.Allocation = X.ComputeReachInterval(path, blended, true).Allocate(Bone, child.Upper);
+                child.Recover(Bone, PinDt);
+                ok &= g[1].PinWeight == 1 && effective <= .95f && child.Upper == Bone * (1 + budget) &&
+                    child.Allocation <= child.Upper && child.Request <= budget && child.Recovery <= budget;
+                child.Excess = .74f;
+            }
+            Check("ac21-d", ok, "full parent, unreachable child .5 -> .999 -> 1, 480 steps, 37 mm excess");
+
+            // Two 50 mm edges, 60 mm endpoint distance, all free points on the axis.
+            // A 40 mm transverse seed breaks the degeneracy for the next substep.
+            var fold = new X.PathSeed(.06f * Up, 2 * Bone, true, 1);
+            Vec3f seed = fold.Offset(Bone, .06f * Up, free, free, Bone, Bone);
+            Vec3f drift = .01f * Up;
+            Vec3f folded = X.RemoveGrabDisplacement(seed - free, seed - (free + drift), fold.Drive);
+            Vec3f twist = Rotate(free, Forward, .7 * Rad) - free;
+            Vec3f rotated = Rotate(goal - free, Forward, Rad) + twist;
+            Vec3f stopped = X.RemoveGrabDisplacement(Vec3f.Zero, rotated, q);
+            Vec3f tangent = X.RemoveGrabDisplacement(.001f * Right + .0001f * Up, .001f * Up, 0);
+            Check("ac21-d", !fold.Straight && fold.IsCollinear(free + drift) && !fold.IsCollinear(seed) &&
+                new X.PathSeed(.06f * Up, 2 * Bone, false, q).Drive == 0 &&
+                Near(seed.Magnitude, Bone) && Near((seed - .06f * Up).Magnitude, Bone) &&
+                folded.Magnitude == 0 && stopped.Magnitude == 0 && Near(tangent.X, .001) && tangent.Y == 0,
+                $"collinear speed={drift.Magnitude / PinDt:F2}->{folded.Magnitude / PinDt:F6}m/s, twist, release tangent");
+        }
+
+        private static void CheckMovingGrab()
+        {
+            foreach (float p in new[] { .2f, .5f, .95f, .999f, 1f })
+            {
+                var chain = new PinChain();
+                var old = new PinChain(true);
+                for (int s = 0; s < 480; ++s)
+                {
+                    chain.Step(p, .35f);
+                    old.Step(p, .35f);
+                }
+                float held = chain.Speed;
+                float before = chain.End.X, peak = 0;
+                for (int s = 1; s <= 120; ++s)
+                {
+                    chain.Step(p, .35f, .08f * s / 120, .20f * s / 120);
+                    peak = Math.Max(peak, chain.Speed);
+                }
+                float travel = chain.End.X - before;
+                for (int s = 0; s < 480; ++s) chain.Step(p, .35f, .08f, .20f);
+                float after = chain.Speed;
+                chain.Step(p == 1 ? .999f : 0, .35f, .08f, .20f);
+                Check("ac21-d", old.Speed > held && held < .1f && travel > .05f && travel < .15f && peak < 2 &&
+                    after < .1f && chain.Speed < 1 && chain.Motion < .008f,
+                    $"p={p:F3} rest={old.Speed:F4}->{held:F5}m/s after={after:F5}m/s travel={travel * 1000:F2}mm " +
+                    $"moving peak={peak:F4}m/s drop={chain.Speed:F4}m/s");
+            }
+        }
+
+        private static float RunGrabHelpers(int count)
+        {
+            float sum = 0;
+            for (int i = 0; i < count; ++i)
+            {
+                var edge = new X.StretchState { Request = .30f, Excess = .74f };
+                edge.Rebase(.049f, Bone, .08f);
+                edge.Prepare(Bone, .05f, PinDt);
+                float shortening = edge.Recover(Bone, PinDt);
+                Vec3f shift = X.ComputeReleaseShift(Vec3f.Zero, .08f * Up, edge.Allocation, shortening, .5f);
+                var fold = new X.PathSeed(.06f * Up, 2 * Bone, true, 1);
+                if (fold.IsCollinear(Bone * Up))
+                    sum += fold.Offset(Bone, .06f * Up, Bone * Up, Bone * Up, Bone, Bone).Y;
+                sum += X.RemoveGrabDisplacement(shift + i * Right, shift, .5f).X + edge.Upper;
+            }
+            return sum;
+        }
+
+        public static void GrabPinHistory()
+        {
+            CheckPinChains();
+            CheckReachDecay(PinScale - 1, (PinScale - 1) * .999f, "1->.999");
+            CheckReachDecay(1.30f - 1, PinScale - 1, "1.30->1.05");
+            CheckReachDecay(1.30f - 1, 0, "ON->OFF");
+            CheckGrabEdges();
+            CheckMovingGrab();
+            RunGrabHelpers(1000);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            float sum = RunGrabHelpers(1000);
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+            Check("ac21-e", bytes == 0 && sum > 499500, $"1000 Core grab passes allocated {bytes} bytes");
         }
 
         private static bool CurveMatches(CurveDto curve, float root, float hem)

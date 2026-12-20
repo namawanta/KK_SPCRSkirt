@@ -208,11 +208,14 @@ namespace SPCR
 
         struct PointWork
         {
-            public Vector3 Start, Free, Compensation, ContactCompensation, ReleaseShift;
+            public Vector3 Start, Free, GrabCompensation, ContactCompensation, ReleaseShift;
             public Vector3 AngleCompensation, LimitCompensation;
             public Vector3 Normal0, Normal1;
             public float Normal0Mag, Normal1Mag;
-            public float Excess, Request, Allocation, Upper, Recovery;
+            public Xpbd.StretchState Stretch;
+            // The applied substep factor q, including intermediate path placements.
+            public float Drive;
+            public bool HasGrabCorrection => Drive > 0f || ReleaseShift.sqrMagnitude > 0f;
             public float RemainingMin, RemainingMax;
             public int Slot, Locked;
         }
@@ -1422,6 +1425,14 @@ namespace SPCR
             for (int i = 0; i < _owned.PointCount; ++i)
             {
                 var pt = _owned.PointsR[i];
+                // Same-target raw samples are world positions, independent of rest length.
+                if (pt.ParentLength != parentLengths[i] && pt.Weight > 0f && pt.Parent >= 0)
+                {
+                    var w = _owned.Work[i];
+                    float distance = (_owned.PointsRW[i].Position_Current - _owned.PointsRW[pt.Parent].Position_Current).magnitude;
+                    w.Stretch.Rebase(pt.ParentLength, parentLengths[i], distance);
+                    _owned.Work[i] = w;
+                }
                 pt.ParentLength = parentLengths[i];
                 _owned.PointsR[i] = pt;
             }
@@ -2001,8 +2012,14 @@ namespace SPCR
                                 var w = Work[i];
                                 // Start is the pending Position_Previous for this substep.
                                 // Rotate both histories here, then commit previous once in step 12.
-                                w.Start = waistCenter + rotPrev * (w.Start - waistCenter);
-                                w.Compensation = rotCur * w.Compensation;
+                                Vector3 rotatedStart = waistCenter + rotPrev * (w.Start - waistCenter);
+                                if (w.HasGrabCorrection)
+                                {
+                                    // Include the history rotation in the projected correction. A held
+                                    // point that ends back at Start must not retain the 0.7 rotation.
+                                    w.GrabCompensation = rotCur * w.GrabCompensation + (rotatedStart - w.Start);
+                                }
+                                else w.Start = rotatedStart;
                                 w.ContactCompensation = rotCur * w.ContactCompensation;
                                 w.Normal0 = rotCur * w.Normal0;
                                 w.Normal1 = rotCur * w.Normal1;
@@ -2030,11 +2047,7 @@ namespace SPCR
                 for (int i = 0; i < ConstraintCount; ++i) ConstraintLambdas[i] = 0;
                 for (int i = 0; i < PointCount; ++i)
                 {
-                    var last = Work[i];
-                    Work[i] = new PointWork
-                    {
-                        Slot = -1, Excess = last.Excess, Request = last.Request, Recovery = last.Recovery
-                    };
+                    Work[i] = new PointWork { Slot = -1, Stretch = Work[i].Stretch };
                 }
                 _winnerCount = 0;
                 for (int s = 0; s < MaxGrabPins; ++s)
@@ -2093,7 +2106,7 @@ namespace SPCR
                     if (a < 0 || b < 0) return true;
                     int child = a > b ? a : b;
                     var w = Work[child];
-                    path.AddEdge(PointsR[child].ParentLength, w.Locked != 0 ? w.Allocation : w.Upper);
+                    path.AddEdge(PointsR[child].ParentLength, w.Locked != 0 ? w.Stretch.Allocation : w.Stretch.Upper);
                     if (child == a) a = Parent(a);
                     else b = Parent(b);
                 }
@@ -2104,20 +2117,8 @@ namespace SPCR
 
             void ResolvePins(bool contacts)
             {
-                if (_winnerCount == 0) return;
-                for (int i = 0; i < PointCount; ++i)
-                {
-                    var w = Work[i];
-                    w.Locked = 0;
-                    w.Allocation = PointsR[i].ParentLength;
-                    float budget = (ReachScale - 1f) * States[i].ChainWeight;
-                    // A live pin can also lose reach (e.g. a smaller global scale).
-                    // Decay the actual stretch before clamping T, not just the solver bound.
-                    if (w.Request > budget || w.Recovery > budget)
-                        budget = Xpbd.DecayStretchExcess(w.Excess, budget, StepTime);
-                    w.Upper = w.Allocation * (1f + budget);
-                    Work[i] = w;
-                }
+                // Pass 1 prepared a single upper bound per edge. Only the contact pass allocates
+                // or locks paths, and any revised goal replaces the provisional blend from Free.
                 for (int rank = 0; rank < _winnerCount; ++rank)
                 {
                     int slot = Order[rank];
@@ -2128,7 +2129,7 @@ namespace SPCR
                     while (Parent(root) >= 0)
                     {
                         var w = Work[root];
-                        path.AddEdge(PointsR[root].ParentLength, w.Locked != 0 ? w.Allocation : w.Upper);
+                        path.AddEdge(PointsR[root].ParentLength, w.Locked != 0 ? w.Stretch.Allocation : w.Stretch.Upper);
                         root = Parent(root);
                         int prior = Work[root].Slot;
                         if (prior >= 0 && Pins[prior].Weight >= 1f) break;
@@ -2170,18 +2171,18 @@ namespace SPCR
                         States[i] = state;
                         pin.Clamped = (pin.Target - pin.Raw).sqrMagnitude > 1e-12f ? 1 : 0;
                     }
-                    var free = Work[i].Free;
                     var goal = PointsRW[i].Position_Current;
                     if (!contacts || pin.Weight != previousWeight || (pin.Target - provisional).sqrMagnitude > 0f)
                     {
-                        float q = SettleSteps > 0 ? Xpbd.ComputeSettlePinStepFactor(pin.Weight, SettleSteps)
+                        var work = Work[i];
+                        work.Drive = SettleSteps > 0 ? Xpbd.ComputeSettlePinStepFactor(pin.Weight, SettleSteps)
                             : Xpbd.ComputePinStepFactor(pin.Weight, StepTime);
-                        goal = pin.Weight >= 1f ? pin.Target : Vector3.Lerp(free, pin.Target, q);
+                        goal = pin.Weight >= 1f ? pin.Target : Vector3.Lerp(work.Free, pin.Target, work.Drive);
+                        Work[i] = work;
                         SetPosition(i, goal);
                     }
                     Pins[slot] = pin;
                     if (!contacts) continue;
-                    Compensate(i, goal - free);
                     AllocatePath(i, root, goal, path, pin.Weight >= 1f);
                 }
             }
@@ -2190,97 +2191,53 @@ namespace SPCR
             {
                 Vector3 span = goal - PointsRW[root].Position_Current;
                 var interval = Xpbd.ComputeReachInterval(path, span.magnitude, Rigid);
-                Vector3 unit = span.sqrMagnitude > 1e-12f ? span / span.magnitude : Vector3.zero;
                 int count = 0;
                 float remaining = 0f, longest = 0f;
-                bool seed = full && Rigid;
+                bool seed = Rigid;
                 for (int i = point; i != root; i = Parent(i))
                 {
                     var w = Work[i];
                     if (w.Locked != 0) { root = i; break; }
                     float length = PointsR[i].ParentLength;
-                    w.Allocation = Mathf.Max(w.Allocation, interval.Allocate(length, w.Upper));
+                    w.Stretch.Allocation = Mathf.Max(w.Stretch.Allocation, interval.Allocate(length, w.Stretch.Upper));
                     if (full) w.Locked = 1;
                     w.RemainingMin = Mathf.Max(0f, 2f * longest - remaining);
                     w.RemainingMax = remaining;
-                    longest = Mathf.Max(longest, w.Allocation);
-                    remaining += w.Allocation;
+                    longest = Mathf.Max(longest, w.Stretch.Allocation);
+                    remaining += w.Stretch.Allocation;
                     Queue[count++] = i;
-                    if (i != point && w.Slot >= 0) seed = false;
+                    if (i != point && (w.Slot >= 0 || (!full && w.Drive > 0f))) seed = false;
                     Work[i] = w;
                 }
                 if (!seed || count < 2) return;
 
-                // Only seed intermediate bones when stretched straight (unique layout) or when
-                // all intermediate bones are nearly collinear with the root->goal line (zero
-                // transverse XPBD folding gradient). Otherwise let gravity, inertia, and XPBD solve.
                 Vector3 cursor = PointsRW[root].Position_Current;
-                Vector3 toGoal = goal - cursor;
-                float toGoalLen = toGoal.magnitude;
-                bool straight = toGoalLen >= remaining - 1e-6f;
-                if (!straight)
+                var placement = new Xpbd.PathSeed(ToCore(goal - cursor), remaining, full, Work[point].Drive);
+                if (placement.Drive <= 0f) return;
+                if (!placement.Straight)
                 {
-                    const float collinearEpsSq = 1e-8f; // (1e-4 m)^2
-                    bool collinear = true;
-                    if (toGoalLen > 1e-6f)
-                    {
-                        Vector3 lineDir = toGoal / toGoalLen;
-                        for (int j = count - 1; j > 0; --j)
-                        {
-                            Vector3 p = PointsRW[Queue[j]].Position_Current - cursor;
-                            Vector3 perp = p - lineDir * Vector3.Dot(p, lineDir);
-                            if (perp.sqrMagnitude >= collinearEpsSq)
-                            {
-                                collinear = false;
-                                break;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        for (int j = count - 1; j > 0; --j)
-                        {
-                            if ((PointsRW[Queue[j]].Position_Current - cursor).sqrMagnitude >= collinearEpsSq)
-                            {
-                                collinear = false;
-                                break;
-                            }
-                        }
-                    }
-                    if (!collinear) return;
+                    for (int j = count - 1; j > 0; --j)
+                        if (!placement.IsCollinear(ToCore(PointsRW[Queue[j]].Position_Current - cursor))) return;
                 }
-                else
-                {
-                    unit = SafeUnit(toGoal, unit, Vector3.zero);
-                }
+                // The endpoint was already blended in ResolvePins. Start every intermediate
+                // from Free, even if a higher priority full path supersedes a partial seed.
                 for (int j = count - 1; j > 0; --j)
                 {
                     int i = Queue[j];
+                    int parent = Parent(i);
                     var w = Work[i];
-                    float length = w.Allocation;
-                    Vector3 previous = Work[i].Start - Work[Parent(i)].Start;
-                    Vector3 rest = PointsRW[i].Position_CurrentTransform - PointsRW[Parent(i)].Position_CurrentTransform;
-                    var delta = goal - cursor;
-                    float d = delta.magnitude;
-                    if (straight) cursor += unit * length;
-                    else if (d < 1e-6f) cursor += SafeUnit(previous, rest, Vector3.zero) * length;
-                    else
-                    {
-                        var axis = delta / d;
-                        float min = Mathf.Max(w.RemainingMin, Mathf.Abs(d - length));
-                        float max = Mathf.Min(w.RemainingMax, d + length);
-                        float r = Mathf.Clamp((previous - delta).magnitude, min, max);
-                        float x = Mathf.Clamp((d * d + length * length - r * r) / (2f * d), -length, length);
-                        float y = Mathf.Sqrt(Mathf.Max(0f, length * length - x * x));
-                        previous -= axis * Vector3.Dot(previous, axis);
-                        rest -= axis * Vector3.Dot(rest, axis);
-                        Vector3 fallback = Vector3.Cross(axis, Mathf.Abs(axis.x) < .9f ? Vector3.right : Vector3.forward);
-                        cursor += axis * x + SafeUnit(previous, rest, fallback) * y;
-                    }
-                    MoveCompensated(i, cursor);
+                    var offset = placement.Offset(w.Stretch.Allocation, ToCore(goal - cursor),
+                        ToCore(w.Start - Work[parent].Start),
+                        ToCore(PointsRW[i].Position_CurrentTransform - PointsRW[parent].Position_CurrentTransform),
+                        w.RemainingMin, w.RemainingMax);
+                    cursor += new Vector3(offset.X, offset.Y, offset.Z);
+                    w.Drive = placement.Drive;
+                    Work[i] = w;
+                    SetPosition(i, full ? cursor : Vector3.Lerp(w.Free, cursor, w.Drive));
                 }
             }
 
+            static Vec3f ToCore(Vector3 v) => new Vec3f(v.x, v.y, v.z);
 
             void ApplyRecovery()
             {
@@ -2289,28 +2246,19 @@ namespace SPCR
                     int parent = Parent(i);
                     if (parent < 0) continue;
                     var w = Work[i];
-                    float length = PointsR[i].ParentLength;
-                    float request = length > 1e-6f ? Mathf.Max(0, w.Allocation / length - 1f) : 0f;
-                    bool release = w.Request > request || w.Recovery > request;
-                    w.Request = request;
-                    w.Recovery = release && w.Excess > request
-                        ? Xpbd.DecayStretchExcess(w.Excess, request, StepTime) : 0f;
-                    w.Allocation = Mathf.Max(w.Allocation, length * (1f + w.Recovery));
-                    if (States[i].PinWeight < 1f)
+                    float shortening = w.Stretch.Recover(PointsR[i].ParentLength, StepTime);
+                    Vector3 inherited = Work[parent].ReleaseShift;
+                    if (w.Drive < 1f && (shortening > 0f || inherited.sqrMagnitude > 0f))
                     {
-                        Vector3 shift = Work[parent].ReleaseShift;
-                        if (release && w.Excess > request && length > 1e-6f)
-                        {
-                            var offset = PointsRW[i].Position_Current + shift - PointsRW[parent].Position_Current;
-                            float distance = offset.magnitude;
-                            if (distance > w.Allocation)
-                                shift -= offset * (Mathf.Min(distance - w.Allocation,
-                                    length * (w.Excess - w.Recovery)) / distance);
-                        }
-                        w.ReleaseShift = shift;
-                        w.Compensation += shift;
-                        SetPosition(i, PointsRW[i].Position_Current + shift);
+                        // Lerp(free + shift, target, q) = goal + (1 - q) * shift.
+                        var shift = Xpbd.ComputeReleaseShift(ToCore(inherited),
+                            ToCore(w.Free - PointsRW[parent].Position_Current), w.Stretch.Allocation, shortening, w.Drive);
+                        w.ReleaseShift = new Vector3(shift.X, shift.Y, shift.Z);
+                        SetPosition(i, PointsRW[i].Position_Current + w.ReleaseShift);
                     }
+                    // Measure the committed placement once, including any inherited release.
+                    if (w.HasGrabCorrection)
+                        w.GrabCompensation = PointsRW[i].Position_Current - w.Free;
                     Work[i] = w;
                 }
             }
@@ -2329,19 +2277,6 @@ namespace SPCR
                 var point = PointsRW[i];
                 point.Position_Current = position;
                 PointsRW[i] = point;
-            }
-
-            void MoveCompensated(int i, Vector3 position)
-            {
-                Compensate(i, position - PointsRW[i].Position_Current);
-                SetPosition(i, position);
-            }
-
-            void Compensate(int i, Vector3 offset)
-            {
-                var w = Work[i];
-                w.Compensation += offset;
-                Work[i] = w;
             }
 
             void CompensateAngle(int i, Vector3 offset)
@@ -2406,7 +2341,7 @@ namespace SPCR
                     if (!IsFinite(p) || !IsFinite(pp)) continue;
                     float d = (p - pp).magnitude;
                     if (!float.IsNaN(d) && !float.IsInfinity(d))
-                        maxRes = Mathf.Max(maxRes, d - Mathf.Max(PointsR[i].ParentLength, Work[i].Allocation));
+                        maxRes = Mathf.Max(maxRes, d - Mathf.Max(PointsR[i].ParentLength, Work[i].Stretch.Allocation));
                 }
                 return maxRes;
             }
@@ -2430,23 +2365,19 @@ namespace SPCR
                         point.Position_Previous = point.Position_Current;
                         point.Friction = 0f;
                         PointsRW[i] = point;
-                        w.Excess = 0f;
+                        w.Stretch = default;
                         Work[i] = w;
                         if (w.Slot >= 0)
                         {
-                            var badPin = Pins[w.Slot];
-                            badPin.Valid = 0;
-                            badPin.Target = point.Position_Current;
-                            Pins[w.Slot] = badPin;
+                            Pins[w.Slot] = default;
                         }
                         continue;
                     }
-                    Vector3 dNet = point.Position_Current - w.Start - w.Compensation;
-                    Vec3f v = Xpbd.RemoveConstraintDisplacements(
-                        new Vec3f(dNet.x, dNet.y, dNet.z),
-                        new Vec3f(w.ContactCompensation.x, w.ContactCompensation.y, w.ContactCompensation.z),
-                        new Vec3f(w.AngleCompensation.x, w.AngleCompensation.y, w.AngleCompensation.z),
-                        new Vec3f(w.LimitCompensation.x, w.LimitCompensation.y, w.LimitCompensation.z));
+                    Vec3f dNet = ToCore(point.Position_Current - w.Start);
+                    if (w.HasGrabCorrection)
+                        dNet = Xpbd.RemoveGrabDisplacement(dNet, ToCore(w.GrabCompensation), w.Drive);
+                    Vec3f v = Xpbd.RemoveConstraintDisplacements(dNet, ToCore(w.ContactCompensation),
+                        ToCore(w.AngleCompensation), ToCore(w.LimitCompensation));
                     Vector3 velocity = new Vector3(v.X, v.Y, v.Z);
                     if (p >= 1f) velocity = Vector3.zero;
                     else if (p > 0f) velocity *= Mathf.Pow(1f - 0.8f * p, StepTime * 60f);
@@ -2468,8 +2399,8 @@ namespace SPCR
                     float d = (point.Position_Current - PointsRW[parent].Position_Current).magnitude;
                     bool finiteDistance = !float.IsNaN(d) && !float.IsInfinity(d);
                     if (finiteDistance)
-                        residual.Vertical = Mathf.Max(residual.Vertical, d - Mathf.Max(length, w.Allocation));
-                    w.Excess = length > 1e-6f && finiteDistance ? Mathf.Max(0f, d / length - 1f) : 0f;
+                        residual.Vertical = Mathf.Max(residual.Vertical, d - Mathf.Max(length, w.Stretch.Allocation));
+                    w.Stretch.Excess = length > 1e-6f && finiteDistance ? Mathf.Max(0f, d / length - 1f) : 0f;
                     Work[i] = w;
                     if (w.Slot < 0) continue;
                     var pin = Pins[w.Slot];
@@ -2749,6 +2680,7 @@ namespace SPCR
                         var work = Work[index];
                         if (ptR.Weight <= 0) work.Start = ptRW.Position_Current;
                         work.Free = ptRW.Position_Current;
+                        work.Stretch.Prepare(ptR.ParentLength, (ReachScale - 1f) * States[index].ChainWeight, StepTime);
                         Work[index] = work;
                     }
                     PointsRW[index] = ptRW;
@@ -2993,7 +2925,7 @@ namespace SPCR
                             break;
                         case SPCRJointDynamicsController.ConstraintType.Structural_Vertical:
                             tension = compression = ptRA.VerticalStiffness;
-                            hi = Mathf.Max(lo, Work[b].Allocation);
+                            hi = Mathf.Max(lo, Work[b].Stretch.Allocation);
                             break;
                         case SPCRJointDynamicsController.ConstraintType.Shear:
                             tension = compression = ptRA.ShearStiffness;
@@ -3004,7 +2936,7 @@ namespace SPCR
                             if (mid >= 0 && PointsR[mid].Parent == a)
                                 lo = hi = Xpbd.ReachInterval.CorrectBending(lo,
                                     PointsR[mid].ParentLength + ptRB.ParentLength,
-                                    Work[mid].Allocation + Work[b].Allocation);
+                                    Work[mid].Stretch.Allocation + Work[b].Stretch.Allocation);
                             break;
                         default:
                             tension = compression = ptRA.BendingHorizontal;
