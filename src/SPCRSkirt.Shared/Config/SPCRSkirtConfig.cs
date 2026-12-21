@@ -1247,44 +1247,49 @@ namespace SPCRSkirt.Config
             }
         }
 
-        /// <summary>
-        /// XML から設定を読む。スキーマが古い（<see cref="CurrentSchemaVersion"/> 未満）場合は
-        /// 既定オブジェクトではなく <c>null</c> を返す。クリーンスタート規約により旧 XML は破棄し、
-        /// <c>PresetManager.Initialize()</c> の「旧スキーマの組み込みプリセットを再生成する」条件を
-        /// 壊さない。
-        /// </summary>
         public static SPCRSkirtConfig FromXml(string xml)
         {
-            if (string.IsNullOrEmpty(xml)) return null;
-            try
-            {
-                var document = new XmlDocument { XmlResolver = null };
-                document.LoadXml(xml);
-                var root = document.DocumentElement;
-                if (root == null || root.Name != "SPCRSkirtConfig") return null;
-
-                var versions = root.SelectNodes("SchemaVersion");
-                if (versions.Count != 1 || !IsSupportedSchema(versions[0])) return null;
-                foreach (XmlNode version in root.SelectNodes(".//Groups/*/CustomPhysics/SchemaVersion"))
-                {
-                    if (!IsSupportedSchema(version)) return null;
-                }
-
-                using (var reader = new XmlNodeReader(document))
-                {
-                    var cfg = Serializer.Deserialize(reader) as SPCRSkirtConfig;
-                    if (cfg == null || cfg.SchemaVersion < CurrentSchemaVersion) return null;
-                    cfg.EnsureNonNullFields();
-                    return cfg;
-                }
-            }
-            catch (XmlException) { return null; }
-            catch (InvalidOperationException) { return null; }
+            TryParseXml(xml, out var config, out _, out _, out _);
+            return config;
         }
 
-        private static bool IsSupportedSchema(XmlNode version)
+        public static bool TryParseXml(string xml, out SPCRSkirtConfig config, out XmlReadStatus status,
+            out int detectedVersion, out string failDetail)
         {
-            return int.TryParse(version.InnerText, out int value) && value >= CurrentSchemaVersion;
+            config = null;
+            status = SkirtPersistenceGuard.Classify(xml, out var document, out detectedVersion, out failDetail);
+            if (status != XmlReadStatus.Ok) return false;
+            try
+            {
+                using (var reader = new XmlNodeReader(document))
+                {
+                    var cfg = (SPCRSkirtConfig)Serializer.Deserialize(reader);
+                    if (cfg == null || !cfg.IsSupportedSchema())
+                    {
+                        status = XmlReadStatus.Malformed;
+                        failDetail = "Deserialized schema";
+                        return false;
+                    }
+                    cfg.EnsureNonNullFields();
+                    config = cfg;
+                    return true;
+                }
+            }
+            catch (Exception ex)
+            {
+                status = XmlReadStatus.Malformed;
+                failDetail = ex.GetBaseException().Message;
+                return false;
+            }
+        }
+
+        private bool IsSupportedSchema()
+        {
+            if (SchemaVersion != CurrentSchemaVersion) return false;
+            if (Groups != null)
+                foreach (var group in Groups)
+                    if (group?.CustomPhysics != null && !group.CustomPhysics.IsSupportedSchema()) return false;
+            return true;
         }
 
         public void EnsureNonNullFields()

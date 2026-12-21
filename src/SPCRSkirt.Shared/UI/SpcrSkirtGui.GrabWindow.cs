@@ -167,11 +167,11 @@ namespace SPCRSkirt.UI
 
                     if (rebuildNeeded)
                     {
-                        target.ApplyConfigAndRebuild(cfg);
+                        target.RebuildManualEdit(cfg);
                     }
                     else if (changed)
                     {
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit();
                     }
 
                     DrawSubWindowFooter();
@@ -417,7 +417,7 @@ namespace SPCRSkirt.UI
                     {
                         slot.TargetGroupId = selectedId ?? string.Empty;
                         target.ResetGrabSlotLock(slotIndex);
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit();
                         string grpDisplay = string.IsNullOrEmpty(slot.TargetGroupId) ? Loc.T("common.auto", "Auto") : slot.TargetGroupId;
                         _statusMessage = Loc.F("status.grabTargetGroup", "Grab Slot {0} target group: {1}.", slotIndex, grpDisplay);
                     }
@@ -496,7 +496,7 @@ namespace SPCRSkirt.UI
                     }
                     if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
                     target.ResetGrabSlotLock(slotIndex);
-                    target.ApplyParametersInPlace();
+                    target.CommitManualEdit();
                     _statusMessage = Loc.F("status.grabTargetType", "Grab Slot {0} target: {1}.", slotIndex, GrabTargetLabel(newType));
                 },
                 width: 0f,
@@ -554,7 +554,7 @@ namespace SPCRSkirt.UI
                         }
                         if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
                         target.ResetGrabSlotLock(slotIndex);
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit();
                     },
                     width: 0f,
                     buttonStyle: _theme.DropdownButtonStyle);
@@ -595,7 +595,7 @@ namespace SPCRSkirt.UI
                     {
                         slot.TargetSubPath = string.Empty;
                         target.ResetGrabSlotLock(slotIndex);
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit();
                     }
                     GUILayout.EndHorizontal();
                 }
@@ -628,7 +628,7 @@ namespace SPCRSkirt.UI
                 slot.TargetSubPath = string.Empty;
                 if (IsGrabObjectPickWaiting(slotIndex)) CancelGrabTargetPick();
                 target.ResetGrabSlotLock(slotIndex);
-                target.ApplyParametersInPlace();
+                target.CommitManualEdit();
             }
         }
 

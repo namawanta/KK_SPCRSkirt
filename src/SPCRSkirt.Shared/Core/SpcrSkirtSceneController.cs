@@ -1,5 +1,4 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using ExtensibleSaveFormat;
 using SPCRSkirt.Config;
@@ -12,110 +11,93 @@ namespace SPCRSkirt.Core
 {
     public class SpcrSkirtSceneController : SceneCustomFunctionController
     {
-        private const string SceneDataKey = "SceneCharConfigs";
+        private static readonly SkirtPersistenceGuard.Scene State = new SkirtPersistenceGuard.Scene();
+
+        internal static void Authorize(SpcrSkirtCharaController controller, ManualAction action)
+        {
+            if (!Studio.Studio.IsInstance()) return;
+            foreach (var pair in Studio.Studio.Instance.dicObjectCtrl)
+            {
+                if (pair.Value is OCIChar owner && owner.charInfo != null &&
+                    owner.charInfo.GetComponent<SpcrSkirtCharaController>() == controller)
+                {
+                    State.Authorize(owner, action);
+                    return;
+                }
+            }
+        }
 
         protected override void OnSceneSave()
         {
-            var dict = new Dictionary<int, string>();
-            foreach (var kv in Studio.Studio.Instance.dicObjectCtrl)
+            var live = new Dictionary<int, object>();
+            var candidates = new Dictionary<int, string>();
+            foreach (var pair in Studio.Studio.Instance.dicObjectCtrl)
             {
-                if (kv.Value is OCIChar ociChar && ociChar.charInfo != null)
+                if (!(pair.Value is OCIChar owner)) continue;
+                live.Add(pair.Key, owner);
+                if (owner.charInfo == null) continue;
+                var ctrl = owner.charInfo.GetComponent<SpcrSkirtCharaController>();
+                if (ctrl != null && (ctrl.Config.Enabled || ctrl.HasModifiedData))
+                    candidates.Add(pair.Key, ctrl.Config.ToXml());
+            }
+
+            State.Save(live, candidates, (version, fields) =>
+            {
+                if (!State.HasInput && fields.Count == 0)
                 {
-                    var ctrl = ociChar.charInfo.GetComponent<SpcrSkirtCharaController>();
-                    if (ctrl != null && (ctrl.Config.Enabled || ctrl.HasModifiedData))
-                    {
-                        dict[kv.Key] = ctrl.Config.ToXml();
-                        SpcrSkirtPlugin.Log?.LogInfo($"[SceneSave] obj={kv.Key} {ctrl.GetGrabConfigSummary()}");
-                    }
+                    SetExtendedData(null);
+                    return;
                 }
-            }
-
-            if (dict.Count == 0)
-            {
-                SetExtendedData(null);
-                return;
-            }
-
-            var data = new PluginData { version = 1 };
-            data.data[SceneDataKey] = dict;
-            SetExtendedData(data);
-            SpcrSkirtPlugin.Log?.LogInfo($"[SceneSave] Saved SPCRSkirt configs for {dict.Count} character(s).");
+                var data = new PluginData { version = version };
+                foreach (var pair in fields) data.data.Add(pair.Key, pair.Value);
+                SetExtendedData(data);
+            });
         }
 
         protected override void OnSceneLoad(SceneOperationKind operation, ReadOnlyDictionary<int, ObjectCtrlInfo> loadedItems)
         {
+            bool import = operation == SceneOperationKind.Import;
+            if (!import) State.Clear();
             SpcrSkirtTimeline.OnSceneChanged();
-
             if (operation == SceneOperationKind.Clear) return;
 
             var data = GetExtendedData();
-            if (data == null || !data.data.TryGetValue(SceneDataKey, out object raw) || raw == null) return;
+            if (data == null) return;
+            var mapping = new Dictionary<int, int>();
+            if (loadedItems != null)
+                foreach (var pair in loadedItems)
+                    if (pair.Value?.objectInfo != null && pair.Value.objectInfo.dicKey >= 0)
+                        mapping[pair.Key] = pair.Value.objectInfo.dicKey;
 
-            // ExtensibleSaveFormat (MessagePack) deserializes generic dictionaries as Dictionary<object, object>.
-            var dict = raw as IDictionary;
-            if (dict == null)
-            {
-                SpcrSkirtPlugin.Log?.LogWarning($"[SceneLoad] Unexpected SceneCharConfigs type: {raw.GetType().FullName}");
-                return;
-            }
-
-            int restored = 0;
-            foreach (DictionaryEntry entry in dict)
-            {
-                if (entry.Key == null || !(entry.Value is string xml) || string.IsNullOrEmpty(xml)) continue;
-
-                int objId;
-                try
+            int protectedBefore = State.ProtectedCount;
+            int archivedBefore = State.ArchivedInputs;
+            State.Read(import, data.version, data.data, mapping, old => loadedItems[old] as OCIChar,
+                (owner, cfg) =>
                 {
-                    objId = Convert.ToInt32(entry.Key);
-                }
-                catch
-                {
-                    continue;
-                }
-
-                if (!loadedItems.TryGetValue(objId, out ObjectCtrlInfo oci)) continue;
-                if (oci is OCIChar ociChar && ociChar.charInfo != null)
-                {
-                    var ctrl = ociChar.charInfo.GetComponent<SpcrSkirtCharaController>();
-                    if (ctrl != null)
+                    var character = (OCIChar)owner;
+                    if (character.charInfo == null) return false;
+                    var ctrl = character.charInfo.GetComponent<SpcrSkirtCharaController>();
+                    if (ctrl == null) return false;
+                    try
                     {
-                        try
+                        cfg.RemapExternalGrabTargetKeys((type, oldKey) =>
                         {
-                            var cfg = SPCRSkirtConfig.FromXml(xml);
-                            if (cfg != null)
-                            {
-                                // D5/Task2.2: ApplySceneConfig 前に外部 Grab ターゲットの dicKey を
-                                // Load/Import 後の新 SceneId へリマップする。型不一致・自己参照・欠損は -1/"" クリア。
-                                cfg.RemapExternalGrabTargetKeys((grabType, oldKey) =>
-                                {
-                                    if (!loadedItems.TryGetValue(oldKey, out ObjectCtrlInfo remapOci) || remapOci == null)
-                                        return -1;
-                                    // 削除/複製途中などで objectInfo が未構築の OCI を掴むと NRE になるためガードする。
-                                    if (remapOci.objectInfo == null)
-                                        return -1;
-                                    if (!IsValidExternalGrabTarget(grabType, remapOci, ociChar.charInfo))
-                                        return -1;
-                                    return remapOci.objectInfo.dicKey;
-                                });
-
-                                ctrl.ApplySceneConfig(cfg);
-                                SpcrSkirtPlugin.Log?.LogInfo($"[SceneLoad] obj={objId} {ctrl.GetGrabConfigSummary()}");
-                                restored++;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            SpcrSkirtPlugin.Log?.LogWarning($"Failed to restore scene SPCRSkirtConfig: {ex.Message}");
-                        }
+                            if (!loadedItems.TryGetValue(oldKey, out var target) || target?.objectInfo == null ||
+                                !IsValidExternalGrabTarget(type, target, character.charInfo)) return -1;
+                            return target.objectInfo.dicKey;
+                        });
+                        ctrl.ApplySceneConfig(cfg);
+                        return true;
                     }
-                }
-            }
-
-            if (restored > 0)
-            {
-                SpcrSkirtPlugin.Log?.LogInfo($"[SceneLoad] Restored SPCRSkirt configs for {restored} character(s).");
-            }
+                    catch (Exception ex)
+                    {
+                        SpcrSkirtPlugin.Log?.LogWarning($"[SceneLoad] Preserving original: {ex.Message}");
+                        return false;
+                    }
+                });
+            if (State.ProtectedCount != protectedBefore || State.ArchivedInputs != archivedBefore)
+                SpcrSkirtPlugin.Log?.LogWarning($"[Scene {operation}] Preserved {State.ProtectedCount - protectedBefore} " +
+                    $"protected config(s), archived {State.ArchivedInputs - archivedBefore} input(s).");
         }
 
         protected override void OnObjectsCopied(ReadOnlyDictionary<int, ObjectCtrlInfo> copiedItems)
@@ -125,9 +107,11 @@ namespace SPCRSkirt.Core
             var dic = Studio.Studio.Instance.dicObjectCtrl;
             foreach (var kv in copiedItems)
             {
-                if (!(kv.Value is OCIChar dstOci) || dstOci.charInfo == null) continue;
+                if (!(kv.Value is OCIChar dstOci)) continue;
                 if (!dic.TryGetValue(kv.Key, out ObjectCtrlInfo srcOciObj)) continue;
-                if (!(srcOciObj is OCIChar srcOci) || srcOci.charInfo == null) continue;
+                if (!(srcOciObj is OCIChar srcOci)) continue;
+                if (State.Copy(srcOci, dstOci)) continue;
+                if (srcOci.charInfo == null || dstOci.charInfo == null) continue;
 
                 var srcCtrl = srcOci.charInfo.GetComponent<SpcrSkirtCharaController>();
                 var dstCtrl = dstOci.charInfo.GetComponent<SpcrSkirtCharaController>();
@@ -188,6 +172,7 @@ namespace SPCRSkirt.Core
         /// </summary>
         protected override void OnObjectDeleted(ObjectCtrlInfo objectCtrlInfo)
         {
+            if (objectCtrlInfo != null) State.Delete(objectCtrlInfo);
             if (objectCtrlInfo == null || objectCtrlInfo.objectInfo == null) return;
 
             int deletedKey = objectCtrlInfo.objectInfo.dicKey;

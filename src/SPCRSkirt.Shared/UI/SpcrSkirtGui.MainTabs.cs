@@ -150,7 +150,7 @@ namespace SPCRSkirt.UI
             if (changed)
             {
                 if (isScratch) CommitScratchPhysicsForGroup(cfg, groupId);
-                target.ApplyParametersInPlace();
+                target.CommitManualEdit();
             }
         }
 
@@ -288,7 +288,7 @@ namespace SPCRSkirt.UI
             if (changed)
             {
                 if (isScratch) CommitScratchPhysicsForGroup(cfg, groupId);
-                target.ApplyParametersInPlace();
+                target.CommitManualEdit();
             }
         }
 
@@ -371,11 +371,11 @@ namespace SPCRSkirt.UI
 
             if (rebuildNeeded)
             {
-                target.ApplyConfigAndRebuild(cfg);
+                target.RebuildManualEdit(cfg);
             }
             else if (changed)
             {
-                target.ApplyParametersInPlace();
+                target.CommitManualEdit();
             }
         }
 
@@ -492,11 +492,13 @@ namespace SPCRSkirt.UI
                 {
                     _presetBaselineCache.Clear();
                     RestoreSelectedPresetByName(prevSelected);
-                    _statusMessage = Loc.F("status.presetSaved", "Saved preset '{0}' from group [{1}].", _newPresetName, _selectedGroupId);
+                    _statusMessage = PresetManager.Replaced
+                        ? Loc.F("status.presetReplaced", "Updated preset '{0}' from group [{1}].", PresetManager.LastResult, _selectedGroupId)
+                        : Loc.F("status.presetSaved", "Saved preset '{0}' from group [{1}].", PresetManager.LastResult, _selectedGroupId);
                 }
                 else
                 {
-                    _statusMessage = Loc.T("status.presetSaveFailed", "Failed to save preset (check name).");
+                    _statusMessage = Loc.T("status.presetSaveFailed", "Preset not saved.") + " " + PresetManager.LastResult;
                 }
             }
             GUILayout.EndHorizontal();
@@ -570,12 +572,13 @@ namespace SPCRSkirt.UI
             if (GUILayout.Button(Loc.T("settings.preset.restoreBtn", "Restore Built-in"), _theme.DangerButtonStyle, GUILayout.Width(128f)))
             {
                 string prevSelected = GetSelectedPresetName(presets);
-                PresetManager.ResetDefaultPresets();
+                bool restored = PresetManager.ResetDefaultPresets();
                 _presetBaselineCache.Clear();
                 _numericBuffers.Clear();
                 _confirmingPresetDelete = false;
                 RestoreSelectedPresetByName(prevSelected);
-                _statusMessage = Loc.T("status.presetsRestored", "Restored built-in default preset files.");
+                _statusMessage = restored ? Loc.T("status.presetsRestored", "Restored built-in default preset files.")
+                    : Loc.F("status.presetsSkipped", "Skipped during restore: {0}", PresetManager.LastResult);
             }
             GUILayout.EndHorizontal();
 
@@ -646,7 +649,7 @@ namespace SPCRSkirt.UI
             {
                 string name = presets[i];
                 bool builtIn = PresetManager.IsBuiltInPreset(name);
-                string label = builtIn ? Loc.F("settings.preset.protectedSuffix", "{0} (protected)", name) : name;
+                string label = builtIn ? Loc.F("settings.preset.protectedSuffix", "{0} (protected)", PresetManager.Label(name)) : PresetManager.Label(name);
                 bool sel = string.Equals(name, _deletePresetCandidate, StringComparison.Ordinal);
                 list.Add(new DropdownOption(name, label, sel));
             }
@@ -797,7 +800,8 @@ namespace SPCRSkirt.UI
                         grp.WeightCleanupStrength = 0f;
                         _weightCleanupApplyPending = false;
                         _weightCleanupPendingTarget = null;
-                        target.ApplyParametersInPlace();
+                        _weightCleanupConfig = null;
+                        target.CommitManualEdit();
                     }
                 }
                 if (GUILayout.Button("ON", !cleanupOff ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(44f)))
@@ -807,7 +811,8 @@ namespace SPCRSkirt.UI
                         grp.WeightCleanupStrength = 0.85f;
                         _weightCleanupApplyPending = false;
                         _weightCleanupPendingTarget = null;
-                        target.ApplyParametersInPlace();
+                        _weightCleanupConfig = null;
+                        target.CommitManualEdit();
                     }
                 }
                 GUILayout.FlexibleSpace();
@@ -819,6 +824,9 @@ namespace SPCRSkirt.UI
                     if (DrawFloatSlider(Loc.T("settings.groups.weightCleanupStrength", "  Cleanup Strength"), ref s, 0.05f, 1.00f, 0.85f, "grpWeightClean_" + grp.GroupId))
                     {
                         grp.WeightCleanupStrength = s;
+                        target.CommitManualEdit(deferPhysics: true);
+                        _weightCleanupGeneration = target.Outfit.Generation;
+                        _weightCleanupConfig = target.Config;
                         _weightCleanupApplyPending = true;
                         _weightCleanupPendingTime = Time.realtimeSinceStartup;
                         _weightCleanupPendingTarget = target;

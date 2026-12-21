@@ -24,7 +24,7 @@ namespace SPCRSkirt.Core
     public class SpcrSkirtCharaController : CharaCustomFunctionController
     {
         public static readonly List<SpcrSkirtCharaController> AllControllers = new List<SpcrSkirtCharaController>();
-        private const string ExtDataKeyConfigXml = "ConfigXml";
+        internal readonly SkirtPersistenceGuard.Outfit Outfit = new SkirtPersistenceGuard.Outfit();
 
         private SPCRSkirtConfig _config = new SPCRSkirtConfig();
 
@@ -284,6 +284,40 @@ namespace SPCRSkirt.Core
         // P1-1: 素体ボーンルート参照キャッシュ。objBodyBone 未生成・素体差し替えを O(1)・ゼロ GC で検知する。
         private GameObject _cachedGrabBodyBoneRoot;
 
+        // Only actual UI actions enter here. Automatic/Timeline calls use the public methods below.
+        internal void CommitManualEdit(ManualAction action = ManualAction.Edit, bool deferPhysics = false)
+        {
+            SaveManualEdit(action);
+            if (!deferPhysics) ApplyParametersInPlace(false);
+        }
+
+        internal void RebuildManualEdit(SPCRSkirtConfig config, ManualAction action = ManualAction.Edit,
+            bool rescanSlotsWhenDisabled = true)
+        {
+            if (config == null) return;
+            Config = config.Clone();
+            SaveManualEdit(action);
+            if (!Config.Enabled && !rescanSlotsWhenDisabled)
+            {
+                if (_instances.Count > 0) ReleaseAllSafe(true);
+                return;
+            }
+            RebuildNow();
+        }
+
+        private void SaveManualEdit(ManualAction action)
+        {
+            _sceneConfigSettleFrames = 0;
+            _hasModifiedData = true;
+            ClothesPersistence edit = null;
+            if (StudioAPI.InsideStudio)
+                SpcrSkirtSceneController.Authorize(this, action);
+            else if (ChaControl != null)
+                edit = new ClothesPersistence(ChaControl.nowCoordinate?.clothes, CurrentSlotClothes(),
+                    Outfit.Generation, action, ExtendedDataId);
+            SaveConfigToClothesExtData(null, edit);
+        }
+
         public void ApplySceneConfig(SPCRSkirtConfig sceneConfig)
         {
             if (sceneConfig == null) return;
@@ -425,6 +459,7 @@ namespace SPCRSkirt.Core
 
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
+            Outfit.Change();
             bool settling = IsSceneConfigSettling();
             if (!settling)
             {
@@ -2856,7 +2891,7 @@ namespace SPCRSkirt.Core
                 _colliderPool.Dispose();
                 _colliderPool = null;
             }
-            if (!maintainState && !IsSceneConfigSettling())
+            if (SkirtPersistenceGuard.Outfit.ReloadDisplay(maintainState, IsSceneConfigSettling()))
             {
                 LoadConfigFromClothesExtData();
             }
@@ -2866,7 +2901,7 @@ namespace SPCRSkirt.Core
         protected override void OnCoordinateBeingLoaded(ChaFileCoordinate coordinate, bool maintainState)
         {
             OnOutfitWillChange(false);
-            if (!maintainState && !IsSceneConfigSettling())
+            if (SkirtPersistenceGuard.Outfit.ReloadDisplay(maintainState, IsSceneConfigSettling()))
             {
                 LoadConfigFromClothesExtData();
             }
@@ -2880,11 +2915,12 @@ namespace SPCRSkirt.Core
 
         protected override void OnCoordinateBeingSaved(ChaFileCoordinate coordinate)
         {
-            SaveConfigToClothesExtData(coordinate);
+            if (coordinate != null) SaveConfigToClothesExtData(coordinate);
         }
 
         protected override void OnDestroy()
         {
+            Outfit.Change();
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
             _initialBonePoseCache.Clear();
@@ -2897,67 +2933,52 @@ namespace SPCRSkirt.Core
         {
             if (ChaControl == null || ChaControl.nowCoordinate == null) return;
 
-            var data = GetClothesExtData();
-            if (data != null && data.data.TryGetValue(ExtDataKeyConfigXml, out object raw) && raw is string xml && !string.IsNullOrEmpty(xml))
+            try
             {
-                try
+                var data = GetClothesExtData();
+                if (data != null)
                 {
-                    var loaded = SPCRSkirtConfig.FromXml(xml);
-                    if (loaded != null)
+                    if (data.data != null && data.data.TryGetValue(SkirtPersistenceGuard.ConfigKey, out var raw) &&
+                        raw is string xml && SPCRSkirtConfig.TryParseXml(xml, out var loaded, out _, out _, out _))
                     {
-                        // D5/E6: カード／コーデ単体読込では Studio シーンの外部 dicKey を孤立参照として無効化する。
-                        // シーンロード／複製（ApplySceneConfig 経由のリマップ）では呼ばない。
                         loaded.SanitizeOrphanExternalGrabTargets();
                         Config = loaded;
                         _hasModifiedData = true;
                         return;
                     }
+                    ReportSave("Load", SkirtPersistenceGuard.Inspect(data.data, out _));
                 }
-                catch (Exception ex)
-                {
-                    SpcrSkirtPlugin.Log?.LogWarning($"Failed to parse saved SPCRSkirtConfig XML: {ex.Message}");
-                }
+            }
+            catch (Exception ex)
+            {
+                ReportSave("Load", ex.Message);
             }
 
             Config = new SPCRSkirtConfig();
             _hasModifiedData = false;
         }
 
-        private void SaveConfigToClothesExtData(ChaFileCoordinate targetCoord = null)
+        private ChaFileClothes CurrentSlotClothes()
         {
-            if (targetCoord == null && (ChaControl == null || ChaControl.nowCoordinate == null))
-                return;
+            if (ChaFileControl == null || ChaFileControl.status == null) return null;
+            return SkirtPersistenceGuard.Slot(ChaFileControl.coordinate, ChaFileControl.status.coordinateType)?.clothes;
+        }
 
-            PluginData data = null;
-            if (_hasModifiedData || Config.Enabled)
-            {
-                data = new PluginData { version = 1 };
-                data.data[ExtDataKeyConfigXml] = Config.ToXml();
-            }
+        private static void ReportSave(string label, string problem)
+        {
+            if (problem != null)
+                SpcrSkirtPlugin.Log?.LogWarning($"[SPCRSkirt {label}] {problem}");
+        }
 
-            if (targetCoord != null)
-            {
-                if (targetCoord.clothes != null)
-                {
-                    ExtensibleSaveFormat.Extensions.SetExtendedDataById(targetCoord.clothes, ExtendedDataId, data);
-                }
-            }
-            else
-            {
-                SetClothesExtData(data);
-                if (ChaFileControl != null && ChaFileControl.coordinate != null && ChaFileControl.status != null)
-                {
-                    int coordIdx = ChaFileControl.status.coordinateType;
-                    if (coordIdx >= 0 && coordIdx < ChaFileControl.coordinate.Length)
-                    {
-                        var slotCoord = ChaFileControl.coordinate[coordIdx];
-                        if (slotCoord != null && slotCoord.clothes != null && !ReferenceEquals(slotCoord.clothes, ChaControl.nowCoordinate.clothes))
-                        {
-                            ExtensibleSaveFormat.Extensions.SetExtendedDataById(slotCoord.clothes, ExtendedDataId, data);
-                        }
-                    }
-                }
-            }
+        private void SaveConfigToClothesExtData(ChaFileCoordinate targetCoord = null, ClothesPersistence edit = null)
+        {
+            bool single = targetCoord != null;
+            if (!single && (ChaControl == null || ChaControl.nowCoordinate == null)) return;
+            var current = single ? targetCoord.clothes : ChaControl.nowCoordinate.clothes;
+            var slot = single ? null : CurrentSlotClothes();
+            ClothesPersistence.Save(current, slot, single, ExtendedDataId,
+                _hasModifiedData || Config.Enabled ? Config.ToXml() : null,
+                Outfit.Generation, edit, ReportSave);
         }
     }
 }

@@ -1,0 +1,349 @@
+<?xml version="1.0" encoding="utf-8"?>
+<SPCRSkirtConfig xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <SchemaVersion>13</SchemaVersion>
+  <Enabled>true</Enabled>
+  <PresetName>SoftCloth</PresetName>
+  <IncludeTopClothes>true</IncludeTopClothes>
+  <IncludeBotClothes>true</IncludeBotClothes>
+  <IncludeAccessorySkirts>true</IncludeAccessorySkirts>
+  <EnableModHeuristic>true</EnableModHeuristic>
+  <AutoTrimUnweightedTail>true</AutoTrimUnweightedTail>
+  <AutoTrackParentBoneEdits>true</AutoTrackParentBoneEdits>
+  <ModMinRadialChains>4</ModMinRadialChains>
+  <ExcludedBoneKeywords />
+  <SubSteps>2</SubSteps>
+  <Relaxation>2</Relaxation>
+  <StabilizationFrameRate>60</StabilizationFrameRate>
+  <MaxLoopCount>2</MaxLoopCount>
+  <MaxDeltaTime>0.05</MaxDeltaTime>
+  <UseExactCaptureStep>true</UseExactCaptureStep>
+  <BlendRatio>0</BlendRatio>
+  <RootSlideLimit>2</RootSlideLimit>
+  <RootRotateLimit>360</RootRotateLimit>
+  <ConstraintShrinkLimit>-1</ConstraintShrinkLimit>
+  <PointRadius>0.008</PointRadius>
+  <ResetDelaySeconds>0</ResetDelaySeconds>
+  <AutoSettleOnInit>true</AutoSettleOnInit>
+  <AutoSettleOnPoseSnap>true</AutoSettleOnPoseSnap>
+  <SettleSteps>24</SettleSteps>
+  <SettleFlareAngleDeg>30</SettleFlareAngleDeg>
+  <SettleDamping>0.82</SettleDamping>
+  <PoseSnapRootDistance>0.25</PoseSnapRootDistance>
+  <PoseSnapRootAngleDeg>50</PoseSnapRootAngleDeg>
+  <PoseSnapColliderAngleDeg>55</PoseSnapColliderAngleDeg>
+  <Gravity X="0" Y="-9.8" Z="0" />
+  <WindForce X="0" Y="0" Z="0" />
+  <EnableWindForcePowerToAnimationBlendRatio>false</EnableWindForcePowerToAnimationBlendRatio>
+  <WindForcePowerToAnimationBlendRatioCurve>
+    <Key Time="0" Value="0" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="0" InTangent="0" OutTangent="0" />
+  </WindForcePowerToAnimationBlendRatioCurve>
+  <MassScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </MassScaleCurve>
+  <GravityScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </GravityScaleCurve>
+  <WindForceScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </WindForceScaleCurve>
+  <ResistanceCurve>
+    <Key Time="0" Value="1" InTangent="2" OutTangent="2" />
+    <Key Time="1" Value="3" InTangent="2" OutTangent="2" />
+  </ResistanceCurve>
+  <HardnessCurve>
+    <Key Time="0" Value="1.5" InTangent="-1.35" OutTangent="-1.35" />
+    <Key Time="1" Value="0.15" InTangent="-1.35" OutTangent="-1.35" />
+  </HardnessCurve>
+  <FrictionCurve>
+    <Key Time="0" Value="0.7" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="0.7" InTangent="0" OutTangent="0" />
+  </FrictionCurve>
+  <SliderJointLengthCurve>
+    <Key Time="0" Value="0" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="0" InTangent="0" OutTangent="0" />
+  </SliderJointLengthCurve>
+  <LoopMode>Auto</LoopMode>
+  <IsComputeStructuralVertical>true</IsComputeStructuralVertical>
+  <IsComputeStructuralHorizontal>true</IsComputeStructuralHorizontal>
+  <IsComputeShear>false</IsComputeShear>
+  <RingAntiTwist>0.35</RingAntiTwist>
+  <IsComputeBendingVertical>true</IsComputeBendingVertical>
+  <IsComputeBendingHorizontal>true</IsComputeBendingHorizontal>
+  <AllShrink>0.15</AllShrink>
+  <AllStretch>0.5</AllStretch>
+  <AllShrinkScaleCurve>
+    <Key Time="0" Value="0.8" InTangent="-0.100000024" OutTangent="-0.100000024" />
+    <Key Time="1" Value="0.7" InTangent="-0.100000024" OutTangent="-0.100000024" />
+  </AllShrinkScaleCurve>
+  <AllStretchScaleCurve>
+    <Key Time="0" Value="0.8" InTangent="-0.100000024" OutTangent="-0.100000024" />
+    <Key Time="1" Value="0.7" InTangent="-0.100000024" OutTangent="-0.100000024" />
+  </AllStretchScaleCurve>
+  <StructuralShrinkVertical>1</StructuralShrinkVertical>
+  <StructuralStretchVertical>1</StructuralStretchVertical>
+  <StructuralShrinkHorizontal>1</StructuralShrinkHorizontal>
+  <StructuralStretchHorizontal>1</StructuralStretchHorizontal>
+  <ShearShrink>1</ShearShrink>
+  <ShearStretch>1</ShearStretch>
+  <BendingShrinkVertical>1</BendingShrinkVertical>
+  <BendingStretchVertical>1</BendingStretchVertical>
+  <BendingShrinkHorizontal>1</BendingShrinkHorizontal>
+  <BendingStretchHorizontal>1</BendingStretchHorizontal>
+  <IsAllStructuralShrinkVertical>false</IsAllStructuralShrinkVertical>
+  <IsAllStructuralStretchVertical>false</IsAllStructuralStretchVertical>
+  <IsAllStructuralShrinkHorizontal>true</IsAllStructuralShrinkHorizontal>
+  <IsAllStructuralStretchHorizontal>true</IsAllStructuralStretchHorizontal>
+  <IsAllShearShrink>true</IsAllShearShrink>
+  <IsAllShearStretch>true</IsAllShearStretch>
+  <IsAllBendingShrinkVertical>true</IsAllBendingShrinkVertical>
+  <IsAllBendingStretchVertical>true</IsAllBendingStretchVertical>
+  <IsAllBendingShrinkHorizontal>true</IsAllBendingShrinkHorizontal>
+  <IsAllBendingStretchHorizontal>true</IsAllBendingStretchHorizontal>
+  <StructuralShrinkVerticalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </StructuralShrinkVerticalScaleCurve>
+  <StructuralStretchVerticalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </StructuralStretchVerticalScaleCurve>
+  <StructuralShrinkHorizontalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </StructuralShrinkHorizontalScaleCurve>
+  <StructuralStretchHorizontalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </StructuralStretchHorizontalScaleCurve>
+  <ShearShrinkScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </ShearShrinkScaleCurve>
+  <ShearStretchScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </ShearStretchScaleCurve>
+  <BendingShrinkVerticalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </BendingShrinkVerticalScaleCurve>
+  <BendingStretchVerticalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </BendingStretchVerticalScaleCurve>
+  <BendingShrinkHorizontalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </BendingShrinkHorizontalScaleCurve>
+  <BendingStretchHorizontalScaleCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </BendingStretchHorizontalScaleCurve>
+  <IsCollideStructuralVertical>true</IsCollideStructuralVertical>
+  <IsCollideStructuralHorizontal>true</IsCollideStructuralHorizontal>
+  <IsCollideShear>true</IsCollideShear>
+  <IsEnableSurfaceCollision>true</IsEnableSurfaceCollision>
+  <CollisionReturnStart>0.5</CollisionReturnStart>
+  <CollisionReturnSpeed>0.5</CollisionReturnSpeed>
+  <UseLimitAngles>true</UseLimitAngles>
+  <LimitAngle>115</LimitAngle>
+  <LimitFromRoot>true</LimitFromRoot>
+  <LimitPowerCurve>
+    <Key Time="0" Value="1" InTangent="0" OutTangent="0" />
+    <Key Time="1" Value="1" InTangent="0" OutTangent="0" />
+  </LimitPowerCurve>
+  <IsFakeWave>false</IsFakeWave>
+  <FakeWaveSpeed>10</FakeWaveSpeed>
+  <FakeWavePower>0.02</FakeWavePower>
+  <FakeWavePowerCurve>
+    <Key Time="0" Value="0" InTangent="1" OutTangent="1" />
+    <Key Time="1" Value="1" InTangent="1" OutTangent="1" />
+  </FakeWavePowerCurve>
+  <FakeWaveFreqCurve>
+    <Key Time="0" Value="0" InTangent="2" OutTangent="2" />
+    <Key Time="1" Value="2" InTangent="2" OutTangent="2" />
+  </FakeWaveFreqCurve>
+  <Colliders>
+    <GlobalRadiusScale>1</GlobalRadiusScale>
+    <GlobalRadiusOffset>0</GlobalRadiusOffset>
+    <GlobalLengthScale>1</GlobalLengthScale>
+    <ColliderFriction>0.1</ColliderFriction>
+    <SurfaceColliderForce>Off</SurfaceColliderForce>
+    <Head>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Head>
+    <Neck>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Neck>
+    <Chest>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Chest>
+    <Bust>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Bust>
+    <UpperWaist>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </UpperWaist>
+    <Waist>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Waist>
+    <Pelvis>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Pelvis>
+    <Butt>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Butt>
+    <Shoulder>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Shoulder>
+    <UpperArm>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </UpperArm>
+    <Forearm>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Forearm>
+    <Hand>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Hand>
+    <Thigh>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Thigh>
+    <Calf>
+      <RadiusScale>1</RadiusScale>
+      <RadiusOffset>0</RadiusOffset>
+      <LengthScale>1</LengthScale>
+      <PositionOffset X="0" Y="0" Z="0" />
+    </Calf>
+    <DisabledParts>None</DisabledParts>
+  </Colliders>
+  <EnableSurfaceDeform>false</EnableSurfaceDeform>
+  <SurfaceDeformMargin>0.003</SurfaceDeformMargin>
+  <SurfaceDeformMaxOffset>0.035</SurfaceDeformMaxOffset>
+  <SurfaceDeformSmoothPasses>3</SurfaceDeformSmoothPasses>
+  <SurfaceDeformSmoothStrength>0.5</SurfaceDeformSmoothStrength>
+  <SurfaceDeformReturnSpeed>12</SurfaceDeformReturnSpeed>
+  <SurfaceDeformUpdateTangents>false</SurfaceDeformUpdateTangents>
+  <GrabSlots>
+    <GrabSlot>
+      <Enabled>false</Enabled>
+      <TargetType>SelfLeftHand</TargetType>
+      <TargetObjectKey>-1</TargetObjectKey>
+      <TargetSubPath />
+      <TargetGroupId />
+      <ChainIndex>-1</ChainIndex>
+      <PickChainIndex>-1</PickChainIndex>
+      <PickDepthRatio>0.85</PickDepthRatio>
+      <DepthRatio>0.85</DepthRatio>
+      <Weight>1</Weight>
+      <LocalOffset X="0" Y="0" Z="0" />
+      <PinchSharpness>0.7</PinchSharpness>
+      <Anchors />
+    </GrabSlot>
+    <GrabSlot>
+      <Enabled>false</Enabled>
+      <TargetType>SelfRightHand</TargetType>
+      <TargetObjectKey>-1</TargetObjectKey>
+      <TargetSubPath />
+      <TargetGroupId />
+      <ChainIndex>-1</ChainIndex>
+      <PickChainIndex>-1</PickChainIndex>
+      <PickDepthRatio>0.85</PickDepthRatio>
+      <DepthRatio>0.85</DepthRatio>
+      <Weight>1</Weight>
+      <LocalOffset X="0" Y="0" Z="0" />
+      <PinchSharpness>0.7</PinchSharpness>
+      <Anchors />
+    </GrabSlot>
+    <GrabSlot>
+      <Enabled>false</Enabled>
+      <TargetType>None</TargetType>
+      <TargetObjectKey>-1</TargetObjectKey>
+      <TargetSubPath />
+      <TargetGroupId />
+      <ChainIndex>-1</ChainIndex>
+      <PickChainIndex>-1</PickChainIndex>
+      <PickDepthRatio>0.85</PickDepthRatio>
+      <DepthRatio>0.85</DepthRatio>
+      <Weight>1</Weight>
+      <LocalOffset X="0" Y="0" Z="0" />
+      <PinchSharpness>0.7</PinchSharpness>
+      <Anchors />
+    </GrabSlot>
+    <GrabSlot>
+      <Enabled>false</Enabled>
+      <TargetType>None</TargetType>
+      <TargetObjectKey>-1</TargetObjectKey>
+      <TargetSubPath />
+      <TargetGroupId />
+      <ChainIndex>-1</ChainIndex>
+      <PickChainIndex>-1</PickChainIndex>
+      <PickDepthRatio>0.85</PickDepthRatio>
+      <DepthRatio>0.85</DepthRatio>
+      <Weight>1</Weight>
+      <LocalOffset X="0" Y="0" Z="0" />
+      <PinchSharpness>0.7</PinchSharpness>
+      <Anchors />
+    </GrabSlot>
+  </GrabSlots>
+  <GrabReleaseHardnessScale>0.15</GrabReleaseHardnessScale>
+  <GrabExcludePushRadius>0.06</GrabExcludePushRadius>
+  <GrabMaxVertexOffset>0.06</GrabMaxVertexOffset>
+  <Groups>
+    <Group>
+      <GroupId>skirt</GroupId>
+      <DisplayName>Skirt</DisplayName>
+      <PresetName />
+      <AllowGrab>true</AllowGrab>
+      <EnableSurfaceDeform>true</EnableSurfaceDeform>
+      <ColliderMask>LowerBodyPreset</ColliderMask>
+      <UseHandArmOuterPusher>true</UseHandArmOuterPusher>
+      <MovableLimitRadius>-1</MovableLimitRadius>
+      <ExecutionOrder>0</ExecutionOrder>
+      <WeightCleanupStrength>0</WeightCleanupStrength>
+    </Group>
+  </Groups>
+  <SlotAssignments />
+</SPCRSkirtConfig>

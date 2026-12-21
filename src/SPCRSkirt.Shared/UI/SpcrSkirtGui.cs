@@ -116,12 +116,15 @@ namespace SPCRSkirt.UI
         private const float WeightCleanupDebounceSec = 0.15f;
         private bool _weightCleanupApplyPending;
         private float _weightCleanupPendingTime;
+        private int _weightCleanupGeneration;
+        private SPCRSkirtConfig _weightCleanupConfig;
         private SpcrSkirtCharaController _weightCleanupPendingTarget;
 
         private SpcrSkirtCharaController _lastTarget;
         private OCIChar _timelineOci;
         private SpcrSkirtCharaController _timelineOciOwner;
         private readonly Dictionary<string, string> _numericBuffers = new Dictionary<string, string>();
+        private int _presetRevision;
         private readonly Dictionary<string, SPCRSkirtConfig> _presetBaselineCache = new Dictionary<string, SPCRSkirtConfig>(StringComparer.Ordinal);
         private readonly SPCRSkirtConfig _defaultConfigBaseline = new SPCRSkirtConfig();
 
@@ -209,9 +212,11 @@ namespace SPCRSkirt.UI
             var pending = _weightCleanupPendingTarget;
             _weightCleanupApplyPending = false;
             _weightCleanupPendingTarget = null;
-            if (pending != null)
+            var original = _weightCleanupConfig;
+            _weightCleanupConfig = null;
+            if (pending != null && pending.Outfit.CanFlush(_weightCleanupGeneration, original, pending.Config))
             {
-                pending.ApplyParametersInPlace();
+                pending.ApplyParametersInPlace(false);
             }
         }
 
@@ -942,7 +947,7 @@ namespace SPCRSkirt.UI
 
             // 署名（Type/Key/SubPath）が変わるためロック／解決グループ／キャッシュを即リセットし再解決させる。
             target.ResetGrabSlotLock(_grabPickSlot);
-            target.ApplyParametersInPlace();
+            target.CommitManualEdit();
 
             string subSuffix = string.IsNullOrEmpty(newSubPath) ? string.Empty : " [" + newSubPath + "]";
             _grabPickStatus = Loc.F("grab.pick.captured", "Captured {0} #{1}{2}.", GrabTargetLabel(newType), newKey, subSuffix);
@@ -1065,6 +1070,12 @@ namespace SPCRSkirt.UI
         protected override void DrawContents()
         {
             var target = ResolveAndSyncTarget();
+            if (_presetRevision != PresetManager.Revision)
+            {
+                _presetRevision = PresetManager.Revision;
+                _presetBaselineCache.Clear();
+                InvalidateScratchPhysics();
+            }
 
             if (target == null)
             {
@@ -1190,7 +1201,7 @@ namespace SPCRSkirt.UI
                 if (nextEnabled != target.Config.Enabled)
                 {
                     target.Config.Enabled = nextEnabled;
-                    target.ApplyParametersInPlace();
+                    target.CommitManualEdit(nextEnabled ? ManualAction.Enable : ManualAction.Edit);
                 }
                 GUILayout.Space(6f);
             }
@@ -1300,10 +1311,10 @@ namespace SPCRSkirt.UI
                         return;
                     }
                     string xml = File.ReadAllText(selectedPath);
-                    var loaded = SPCRSkirtConfig.FromXml(xml);
-                    if (loaded == null)
+                    if (!SPCRSkirtConfig.TryParseXml(xml, out var loaded, out var status, out var version, out var detail))
                     {
-                        _statusMessage = Loc.T("status.importInvalidSchema", "Failed to import XML (invalid or unsupported schema < v14).");
+                        _statusMessage = Loc.T("status.importInvalidSchema", "Only v14 is supported. Settings unchanged.")
+                            + " " + status + " (v" + version + ") " + detail;
                         return;
                     }
 
@@ -1311,7 +1322,7 @@ namespace SPCRSkirt.UI
                     // 外部 3 種の Key/SubPath を -1/"" へサニタイズしてから適用する（Type/Weight 等は維持）。
                     int unlinkedExternal = loaded.SanitizeOrphanExternalGrabTargets();
 
-                    target.ApplyConfigAndRebuild(loaded);
+                    target.RebuildManualEdit(loaded, ManualAction.ImportXml);
                     _selectedGroupId = PhysicsGroupIds.Default;
                     _selectedSlotKey = string.Empty;
                     SyncTextBuffers(target);

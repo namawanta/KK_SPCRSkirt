@@ -1128,12 +1128,7 @@ namespace SPCRSkirt.Core
                 return baseConfig;
             }
 
-            SPCRSkirtConfig source = group.CustomPhysics;
-            if (source == null && !string.IsNullOrEmpty(group.PresetName))
-            {
-                source = PresetManager.LoadPreset(group.PresetName);
-            }
-            if (source == null) source = baseConfig;
+            SPCRSkirtConfig source = PresetManager.Resolve(group, baseConfig);
 
             var merged = source == baseConfig
                 ? baseConfig.ClonePhysicsSnapshot()

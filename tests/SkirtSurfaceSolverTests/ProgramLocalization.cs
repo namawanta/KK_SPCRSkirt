@@ -335,7 +335,8 @@ internal static partial class Program
         Check("loc-xpbd-updated-labels",
             enDict["adv.constraints.title"] == "Constraints {0}" && jaDict["adv.constraints.title"] == "拘束 {0}" &&
             enDict["adv.constraints.shear"] == "Compute Shear" && jaDict["adv.constraints.shear"] == "斜め拘束計算" &&
-            enDict["status.importInvalidSchema"].Contains("< v14") && jaDict["status.importInvalidSchema"].Contains("< v14"),
+            enDict["status.importInvalidSchema"].Contains("v13") && jaDict["status.importInvalidSchema"].Contains("v13") &&
+            enDict["status.importInvalidSchema"].Contains("v15") && jaDict["status.importInvalidSchema"].Contains("v15"),
             "Updated constraint and schema labels");
 
         // 2. Non-empty values & placeholder parity

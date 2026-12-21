@@ -121,7 +121,7 @@ namespace SPCRSkirt.UI
                 {
                     _selectedPresetIndex = (_selectedPresetIndex - 1 + presets.Count) % presets.Count;
                 }
-                GUILayout.Label(presets[_selectedPresetIndex], _theme.PresetReadoutStyle, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                GUILayout.Label(PresetManager.Label(presets[_selectedPresetIndex]), _theme.PresetReadoutStyle, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
                 if (GUILayout.Button(">", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
                 {
                     _selectedPresetIndex = (_selectedPresetIndex + 1) % presets.Count;
@@ -129,14 +129,18 @@ namespace SPCRSkirt.UI
                 if (GUILayout.Button(Loc.T("left.load", "Load"), _theme.PrimaryButtonStyle, GUILayout.Width(52f), GUILayout.Height(22f)))
                 {
                     string presetName = presets[_selectedPresetIndex];
-                    var loaded = PresetManager.LoadPreset(presetName);
-                    if (loaded != null)
+                    var loaded = PresetManager.Reload(presetName);
+                    if (loaded == null)
+                    {
+                        _statusMessage = Loc.F("status.presetLoadFailed", "Settings unchanged. {0}", PresetManager.Label(presetName));
+                    }
+                    else
                     {
                         var grp = cfg.GetOrCreateGroup(_selectedGroupId);
                         grp.PresetName = presetName;
                         grp.CustomPhysics = null;
                         InvalidateScratchPhysics();
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit(ManualAction.LoadPreset);
                         SyncTextBuffers(target);
                         _statusMessage = Loc.F("status.presetLoaded", "Loaded preset '{0}' into group [{1}].", presetName, _selectedGroupId);
                     }
@@ -147,6 +151,12 @@ namespace SPCRSkirt.UI
                 GUILayout.Label(Loc.T("left.noPresets", "(No presets)"), _theme.SmallMutedStyle);
             }
             GUILayout.EndHorizontal();
+            var active = cfg.FindGroup(_selectedGroupId);
+            string source = active?.CustomPhysics != null ? Loc.T("left.physicsCustom", "Custom physics")
+                : string.IsNullOrEmpty(active?.PresetName) ? Loc.T("left.physicsBase", "Character physics")
+                : PresetManager.Reason(active.PresetName) == null ? active.PresetName
+                : Loc.T("left.physicsBase", "Character physics") + " / " + PresetManager.Label(active.PresetName);
+            GUILayout.Label(Loc.F("left.physicsSource", "Using {0}", source), _theme.SmallMutedStyle);
 
             GUILayout.Space(4f);
             _theme.DrawDivider();
@@ -510,7 +520,7 @@ namespace SPCRSkirt.UI
 
             _numericBuffers.Clear();
             InvalidateScratchPhysics();
-            target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
+            target.RebuildManualEdit(cfg, rescanSlotsWhenDisabled: false);
             _statusMessage = string.IsNullOrEmpty(nextId)
                 ? Loc.F("status.slotUnassigned", "Unassigned '{0}' (OFF).", slot.DisplayName)
                 : Loc.F("status.slotAssigned", "Assigned '{0}' to group [{1}].", slot.DisplayName, nextId);
@@ -533,7 +543,7 @@ namespace SPCRSkirt.UI
                 assignment.GroupId = currentGroupId ?? string.Empty;
             }
             assignment.MaxDepth = newDepth;
-            target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
+            target.RebuildManualEdit(cfg, rescanSlotsWhenDisabled: false);
         }
 
         private List<DropdownOption> BuildGroupSelectorOptions(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
