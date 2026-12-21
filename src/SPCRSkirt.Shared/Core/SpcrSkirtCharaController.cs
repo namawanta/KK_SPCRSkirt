@@ -54,6 +54,13 @@ namespace SPCRSkirt.Core
         private readonly List<SkirtSpcrInstance> _instances = new List<SkirtSpcrInstance>();
         private readonly List<SkirtSlotInfo> _detectedSkirtSlots = new List<SkirtSlotInfo>();
         private readonly Dictionary<Transform, BoneLocalPose> _initialBonePoseCache = new Dictionary<Transform, BoneLocalPose>();
+        private readonly SkirtSharedDbLeaseRegistry<DynamicBone> _dbLeaseRegistry =
+            new SkirtSharedDbLeaseRegistry<DynamicBone>(
+                db => db != null,
+                db => db.enabled,
+                (db, en) => db.enabled = en);
+        private SkirtIncludeFlags _builtIncludeFlags = SkirtIncludeFlags.AllIncluded;
+        private bool _hasBuiltIncludeFlags;
         private readonly List<Transform> _watchedSkirtParents = new List<Transform>();
         private Vector3[] _watchedSkirtParentScales = CompatArray<Vector3>.Empty;
         private Vector3[] _watchedSkirtParentLocalPos = CompatArray<Vector3>.Empty;
@@ -444,6 +451,8 @@ namespace SPCRSkirt.Core
                 _instances[i].Teardown(restoreDynamicBones);
             }
             _instances.Clear();
+            if (!restoreDynamicBones) _dbLeaseRegistry.ClearWithoutRestore();
+            _hasBuiltIncludeFlags = false;
             ClearBoneWatchers();
             // P2-1: OFF トグル・衣装変更でインスタンスを全解放した直後の _grabActive / _grabLocked /
             // _grabResolvedGroupId 残留をクリアする。_grabRearmRequired は ResetGrabLocks() が触れないため
@@ -580,9 +589,10 @@ namespace SPCRSkirt.Core
 
             // Pass the DynamicBones that SPCR itself has parked so they are not misread as "originally disabled".
             HashSet<DynamicBone> managedDbs = null;
-            if (_instances.Count > 0)
+            if (_instances.Count > 0 || _dbLeaseRegistry.ActiveLeaseCount > 0)
             {
                 managedDbs = new HashSet<DynamicBone>();
+                _dbLeaseRegistry.CollectManaged(managedDbs);
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     var inst = _instances[i];
@@ -750,6 +760,62 @@ namespace SPCRSkirt.Core
             }
         }
 
+        private static SkirtIncludeFlags CaptureIncludeFlags(SPCRSkirtConfig cfg)
+        {
+            return cfg != null
+                ? new SkirtIncludeFlags(cfg.IncludeTopClothes, cfg.IncludeBotClothes, cfg.IncludeAccessorySkirts)
+                : SkirtIncludeFlags.AllIncluded;
+        }
+
+        /// <summary>
+        /// B5: Include が除外方向へ変化した場合、MoreAccessories の最大 2 秒待機へ入る前に
+        /// 該当実体および共有成分を安全解放し、再検出成功まで再利用させない。
+        /// </summary>
+        private void ReleaseExcludedInstancesBeforeAccessoryWait(SkirtIncludeFlags currentFlags)
+        {
+            if (!_hasBuiltIncludeFlags || _instances.Count == 0) return;
+            if (!currentFlags.HasExclusionChangeFrom(_builtIncludeFlags)) return;
+
+            bool releasedAny = false;
+            for (int i = _instances.Count - 1; i >= 0; i--)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                if (!SkirtDetectionMergeLogic.ShouldReleaseInstanceOnIncludeExclusion(
+                    _builtIncludeFlags,
+                    currentFlags,
+                    inst.IsStandardSkirt,
+                    inst.SlotKey,
+                    inst.SlotKeys))
+                {
+                    continue;
+                }
+
+                inst.DisposeDeformers();
+                inst.Teardown(restoreDynamicBones: true);
+                _instances.RemoveAt(i);
+                releasedAny = true;
+            }
+
+            if (!releasedAny) return;
+
+            ResetGrabLocks();
+            if (_instances.Count > 0) InitializeBoneWatchers();
+            else ClearBoneWatchers();
+
+            for (int i = _detectedSkirtSlots.Count - 1; i >= 0; i--)
+            {
+                var s = _detectedSkirtSlots[i];
+                if (s == null || !SkirtDetectionMergeLogic.IsSlotActiveInUi(s.Owner, s.SlotKey, currentFlags, s.ExcludedByInclude))
+                {
+                    _detectedSkirtSlots.RemoveAt(i);
+                }
+            }
+            _slotRefreshState.MarkSlotsDirty();
+            _builtIncludeFlags = currentFlags;
+            _hasBuiltIncludeFlags = _instances.Count > 0;
+        }
+
         private void RebuildNowCore()
         {
             // P2-2: デバウンス窓で残留した遅延フレーム値を次回 ScheduleRebuild に持ち越さないよう、対でリセットする。
@@ -791,6 +857,10 @@ namespace SPCRSkirt.Core
             }
 
             _rebuildDeferredUntilVisible = false;
+
+            // B5: Include の除外方向変化は、MoreAccessories の最大 2 秒リトライ待機に入る前に即座に安全解放する。
+            var currentIncludeFlags = CaptureIncludeFlags(Config);
+            ReleaseExcludedInstancesBeforeAccessoryWait(currentIncludeFlags);
 
             // MoreAccessories builds accessory slots asynchronously. Retry for up to 2 seconds before tearing anything down.
             if (HasUnreadyAccessorySlots())
@@ -841,28 +911,50 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            // キャラあたり 1 個の共有コライダープールを使用する。
-            // 既に初期化済みならポーズ変更中のスロット切替でライブ姿勢再フィットして歪むのを防ぐため再利用する。
-            // 初回生成直後（および再利用時）に必ず TickGeometry を 1 回実行し、
-            // Build() -> SettlePhysics() -> RebuildDeformers() に未初期化 (0,0,0) コライダーが渡らないようにする。
-            if (_colliderPool == null || !_colliderPool.IsInitialized)
+            // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
+            using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
             {
-                _colliderPool?.Dispose();
-                _colliderPool = new CharacterColliderPool();
-                _colliderPool.Initialize(ChaControl, Config);
-            }
-            _colliderPool.TickGeometry(ChaControl, Config);
-
-            for (int i = 0; i < groups.Count; i++)
-            {
-                var inst = new SkirtSpcrInstance();
-                _instances.Add(inst);
-                if (!inst.Build(ChaControl, groups[i], Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true))
+                for (int i = 0; i < groups.Count; i++)
                 {
-                    inst.Teardown(true);
-                    _instances.Remove(inst);
+                    if (groups[i] != null && groups[i].DetachedHandle != null)
+                    {
+                        transferScope.Track(groups[i].DetachedHandle);
+                    }
+                }
+
+                // キャラあたり 1 個の共有コライダープールを使用する。
+                // 既に初期化済みならポーズ変更中のスロット切替でライブ姿勢再フィットして歪むのを防ぐため再利用する。
+                // 初回生成直後（および再利用時）に必ず TickGeometry を 1 回実行し、
+                // Build() -> SettlePhysics() -> RebuildDeformers() に未初期化 (0,0,0) コライダーが渡らないようにする。
+                if (_colliderPool == null || !_colliderPool.IsInitialized)
+                {
+                    _colliderPool?.Dispose();
+                    _colliderPool = new CharacterColliderPool();
+                    _colliderPool.Initialize(ChaControl, Config);
+                }
+                _colliderPool.TickGeometry(ChaControl, Config);
+
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    var g = groups[i];
+                    var inst = new SkirtSpcrInstance();
+                    _instances.Add(inst);
+                    if (g != null && g.DetachedHandle != null)
+                    {
+                        inst.AdoptDetachedHandle(g.DetachedHandle);
+                        transferScope.MarkTransferred(g.DetachedHandle);
+                    }
+                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry))
+                    {
+                        inst.Teardown(true);
+                        _instances.Remove(inst);
+                    }
                 }
             }
+
+            _builtIncludeFlags = currentIncludeFlags;
+            _hasBuiltIncludeFlags = _instances.Count > 0;
+
             ApplyAllWeightCleanup();
             for (int priority = 3; priority >= 1; priority--)
                 for (int i = 0; i < _instances.Count; i++)

@@ -117,6 +117,10 @@ internal static partial class Program
         Xpbd.GrabPinHistory();
         Console.WriteLine("== (ad1) Persistence guards ==");
         TestPersistence();
+        Console.WriteLine("== (ad2) Detection ownership, OFF protection, R03 cloned filters, R04 exception safety, B5 pre-wait release ==");
+        TestDetectionMergeAd2();
+        Console.WriteLine("== (ad3) Connected-component merge, deterministic total ordering, DB filter selection ==");
+        TestDetectionMergeAd3();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

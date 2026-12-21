@@ -12,6 +12,11 @@ namespace SPCRSkirt.Core
         public string ItemName = string.Empty;
         public GameObject SlotRoot;
 
+        // ---- B1/B2 所有者・Include 保護情報 ----
+        public SkirtSlotOwner Owner = SkirtSlotOwner.Unknown;
+        public bool ExcludedByInclude;
+        public bool IsHiddenProtectionOnly;
+
         // ---- 2 系統分離モデル（系統 B のみ有意） ----
         public SkirtSlotKind Kind = SkirtSlotKind.SharedBodySkirt;
         public SkirtAttachRegion AttachRegion = SkirtAttachRegion.Unknown;
@@ -24,6 +29,7 @@ namespace SPCRSkirt.Core
         public string DiagnosticReason = string.Empty;
         public readonly List<DynamicBone> SourceDynamicBones = new List<DynamicBone>();
         public readonly List<Transform> ChainRoots = new List<Transform>();
+        public readonly List<SkinnedMeshRenderer> PermittedRenderers = new List<SkinnedMeshRenderer>();
 
         public bool IsIndependent { get { return Kind != SkirtSlotKind.SharedBodySkirt; } }
 
@@ -42,21 +48,29 @@ namespace SPCRSkirt.Core
 
     public sealed class DetachedSlotHandle : IDisposable
     {
-        private sealed class RendererBindingSnapshot
-        {
-            public SkinnedMeshRenderer Renderer;
-            public Transform[] OriginalBones;
-            public Transform[] DetachedBones;
-        }
-
         public string SlotKey { get; private set; }
         public List<Transform> ChainRoots { get; } = new List<Transform>();
         public List<SkinnedMeshRenderer> Renderers { get; } = new List<SkinnedMeshRenderer>();
 
-        private readonly List<GameObject> _createdRoots = new List<GameObject>();
-        private readonly List<RendererBindingSnapshot> _snapshots = new List<RendererBindingSnapshot>();
-        private bool _disposed;
+        private readonly Dictionary<Transform, Transform> _origToClone = new Dictionary<Transform, Transform>();
+        private readonly Dictionary<Transform, Transform> _cloneToOrig = new Dictionary<Transform, Transform>();
+        private readonly SkirtDetachedTransaction<GameObject, SkinnedMeshRenderer, Transform> _transaction =
+            new SkirtDetachedTransaction<GameObject, SkinnedMeshRenderer, Transform>();
         private bool _temporarilyRestored;
+
+        internal Dictionary<Transform, Transform> OrigToClone => _origToClone;
+
+        public bool TryGetClonedBone(Transform original, out Transform cloned)
+        {
+            cloned = null;
+            return original != null && _origToClone.TryGetValue(original, out cloned) && cloned != null;
+        }
+
+        public bool TryGetOriginalBone(Transform cloned, out Transform original)
+        {
+            original = null;
+            return cloned != null && _cloneToOrig.TryGetValue(cloned, out original) && original != null;
+        }
 
         public static DetachedSlotHandle CreateCombined(
             string combinedKey,
@@ -91,11 +105,22 @@ namespace SPCRSkirt.Core
             if (slot == null) return null;
             if (slot.SkirtRenderers.Count == 0 || slot.ReferencedSkirtBones.Count == 0) return null;
 
-            // Collect bindposes from the slot's renderers so cloning while posed/moving recovers the rest pose.
-            var bindPoses = new Dictionary<Transform, Matrix4x4>();
+            // Collect deduplicated requested SMRs in deterministic hierarchy order.
+            var requestedRenderers = new List<SkinnedMeshRenderer>(slot.SkirtRenderers.Count);
+            var seenSmrs = new HashSet<SkinnedMeshRenderer>();
             for (int r = 0; r < slot.SkirtRenderers.Count; r++)
             {
                 var smr = slot.SkirtRenderers[r];
+                if (smr != null && seenSmrs.Add(smr)) requestedRenderers.Add(smr);
+            }
+            if (requestedRenderers.Count == 0) return null;
+            SkirtDetectionMergeLogic.SortByOrderKey(requestedRenderers, SkirtDetector.BuildComponentOrderKey);
+
+            // Collect bindposes from the slot's renderers so cloning while posed/moving recovers the rest pose.
+            var bindPoses = new Dictionary<Transform, Matrix4x4>();
+            for (int r = 0; r < requestedRenderers.Count; r++)
+            {
+                var smr = requestedRenderers[r];
                 if (smr == null || smr.sharedMesh == null) continue;
                 var bones = smr.bones;
                 var poses = smr.sharedMesh.bindposes;
@@ -174,116 +199,123 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // Sort chain roots deterministically by parent/sibling hierarchy order.
-            chainRoots.Sort((a, b) =>
-            {
-                if (a.parent == b.parent) return a.GetSiblingIndex().CompareTo(b.GetSiblingIndex());
-                int pa = a.parent != null ? a.parent.GetSiblingIndex() : -1;
-                int pb = b.parent != null ? b.parent.GetSiblingIndex() : -1;
-                int cmp = pa.CompareTo(pb);
-                return cmp != 0 ? cmp : string.CompareOrdinal(a.name, b.name);
-            });
+            // Sort chain roots deterministically by full hierarchy sibling index path.
+            SkirtDetectionMergeLogic.SortByOrderKey(chainRoots, SkirtDetector.BuildTransformOrderKey);
 
             string sanitizedKey = (slot.SlotKey ?? "slot").Replace(':', '_');
-            var origToClone = new Dictionary<Transform, Transform>();
             var handle = new DetachedSlotHandle { SlotKey = slot.SlotKey };
+            bool committed = false;
 
-            for (int i = 0; i < chainRoots.Count; i++)
+            try
             {
-                var origRoot = chainRoots[i];
-                if (origRoot == null) continue;
-
-                string cloneRootName = $"spcr_sk_{sanitizedKey}_{origRoot.name}";
-                var rootGo = new GameObject(cloneRootName);
-                var cloneRootTr = rootGo.transform;
-                cloneRootTr.SetParent(origRoot.parent, false);
-                CopyChainRootLocalTransform(origRoot, cloneRootTr, bindPoses);
-
-                handle._createdRoots.Add(rootGo);
-                handle.ChainRoots.Add(cloneRootTr);
-                origToClone[origRoot] = cloneRootTr;
-
-                CloneHierarchyRecursive(origRoot, cloneRootTr, sanitizedKey, needed, bindPoses, origToClone);
-            }
-
-            for (int r = 0; r < slot.SkirtRenderers.Count; r++)
-            {
-                var smr = slot.SkirtRenderers[r];
-                if (smr == null) continue;
-                var origBones = smr.bones;
-                if (origBones == null) continue;
-
-                var originalCopy = (Transform[])origBones.Clone();
-                var detachedBones = (Transform[])origBones.Clone();
-                bool reboundAny = false;
-                for (int i = 0; i < detachedBones.Length; i++)
+                for (int i = 0; i < chainRoots.Count; i++)
                 {
-                    var b = detachedBones[i];
-                    if (b != null && origToClone.TryGetValue(b, out var cloned))
-                    {
-                        detachedBones[i] = cloned;
-                        reboundAny = true;
-                    }
+                    var origRoot = chainRoots[i];
+                    if (origRoot == null) continue;
+
+                    string cloneRootName = $"spcr_sk_{sanitizedKey}_{origRoot.name}";
+                    var rootGo = new GameObject(cloneRootName);
+                    // R04: 初期化・SetParent より前に解放一覧へ登録する。
+                    handle._transaction.RegisterRootBeforeInit(rootGo);
+
+                    var cloneRootTr = rootGo.transform;
+                    cloneRootTr.SetParent(origRoot.parent, false);
+                    CopyChainRootLocalTransform(origRoot, cloneRootTr, bindPoses);
+
+                    handle.ChainRoots.Add(cloneRootTr);
+                    handle._origToClone[origRoot] = cloneRootTr;
+                    handle._cloneToOrig[cloneRootTr] = origRoot;
+
+                    CloneHierarchyRecursive(origRoot, cloneRootTr, sanitizedKey, needed, bindPoses, handle._origToClone, handle._cloneToOrig);
                 }
 
-                if (!reboundAny) continue;
-
-                smr.bones = detachedBones;
-                handle.Renderers.Add(smr);
-                handle._snapshots.Add(new RendererBindingSnapshot
+                for (int r = 0; r < requestedRenderers.Count; r++)
                 {
-                    Renderer = smr,
-                    OriginalBones = originalCopy,
-                    DetachedBones = detachedBones
-                });
-            }
+                    var smr = requestedRenderers[r];
+                    if (smr == null) return null;
+                    var origBones = smr.bones;
+                    if (origBones == null || origBones.Length == 0) return null;
 
-            if (handle._snapshots.Count == 0)
+                    var originalCopy = (Transform[])origBones.Clone();
+                    var detachedBones = (Transform[])origBones.Clone();
+                    bool reboundAny = false;
+                    for (int i = 0; i < detachedBones.Length; i++)
+                    {
+                        var b = detachedBones[i];
+                        if (b != null && handle._origToClone.TryGetValue(b, out var cloned))
+                        {
+                            detachedBones[i] = cloned;
+                            reboundAny = true;
+                        }
+                    }
+
+                    // B2 / R04: 要求 SMR の 1 枚でも張替え不能なら安全に分離できないため全体ロールバック。
+                    if (!reboundAny) return null;
+
+                    // R04: smr.bones 代入より前に復元記録を確保し、代入後の読戻し一致も検証する。
+                    bool boundOk = handle._transaction.BindSmrWithPreSnapshot(
+                        smr,
+                        originalCopy,
+                        detachedBones,
+                        (targetSmr, bonesArr) => targetSmr.bones = bonesArr,
+                        targetSmr => targetSmr.bones);
+                    if (!boundOk) return null;
+
+                    handle.Renderers.Add(smr);
+                }
+
+                if (handle.Renderers.Count != requestedRenderers.Count || handle.Renderers.Count == 0)
+                {
+                    return null;
+                }
+
+                committed = true;
+                return handle;
+            }
+            finally
             {
-                handle.Dispose();
-                return null;
+                if (!committed)
+                {
+                    handle.Dispose();
+                }
             }
-
-            return handle;
         }
 
         public void SetTemporarilyRestored(bool restored)
         {
-            if (_disposed || _temporarilyRestored == restored) return;
+            if (_transaction.IsDisposed || _temporarilyRestored == restored) return;
             _temporarilyRestored = restored;
-            for (int i = 0; i < _snapshots.Count; i++)
+            var snaps = _transaction.Snapshots;
+            for (int i = 0; i < snaps.Count; i++)
             {
-                var snap = _snapshots[i];
-                if (snap.Renderer == null) continue;
+                var snap = snaps[i];
+                if (snap == null || snap.Renderer == null) continue;
                 snap.Renderer.bones = restored ? snap.OriginalBones : snap.DetachedBones;
             }
         }
 
         public void Dispose()
         {
-            if (_disposed) return;
-            _disposed = true;
+            if (_transaction.IsDisposed) return;
 
-            for (int i = 0; i < _snapshots.Count; i++)
+            _transaction.DisposeResilient(
+                smr => smr != null,
+                (smr, origBones) => smr.bones = origBones,
+                rootGo => rootGo != null,
+                rootGo => UnityEngine.Object.Destroy(rootGo));
+
+            var failures = _transaction.DisposeFailures;
+            for (int i = 0; i < failures.Count; i++)
             {
-                var snap = _snapshots[i];
-                if (snap.Renderer != null && snap.OriginalBones != null)
-                {
-                    snap.Renderer.bones = snap.OriginalBones;
-                }
+                var f = failures[i];
+                SpcrSkirtPlugin.Log?.LogWarning(
+                    $"[DetachedSlotHandle] Dispose failure on '{SlotKey}' {f.TargetKind}[{f.Index}]: {f.Error?.Message}");
             }
-            _snapshots.Clear();
+
             Renderers.Clear();
             ChainRoots.Clear();
-
-            for (int i = 0; i < _createdRoots.Count; i++)
-            {
-                if (_createdRoots[i] != null)
-                {
-                    UnityEngine.Object.Destroy(_createdRoots[i]);
-                }
-            }
-            _createdRoots.Clear();
+            _origToClone.Clear();
+            _cloneToOrig.Clear();
         }
 
         private static void AddNeededSkirtDescendantsUpToDepth(
@@ -307,7 +339,8 @@ namespace SPCRSkirt.Core
             string sanitizedKey,
             HashSet<Transform> needed,
             Dictionary<Transform, Matrix4x4> bindPoses,
-            Dictionary<Transform, Transform> origToClone)
+            Dictionary<Transform, Transform> origToClone,
+            Dictionary<Transform, Transform> cloneToOrig)
         {
             for (int i = 0; i < origParent.childCount; i++)
             {
@@ -321,7 +354,8 @@ namespace SPCRSkirt.Core
                 CopyChildLocalTransform(origChild, cloneTr, bindPoses);
 
                 origToClone[origChild] = cloneTr;
-                CloneHierarchyRecursive(origChild, cloneTr, sanitizedKey, needed, bindPoses, origToClone);
+                cloneToOrig[cloneTr] = origChild;
+                CloneHierarchyRecursive(origChild, cloneTr, sanitizedKey, needed, bindPoses, origToClone, cloneToOrig);
             }
         }
 
@@ -462,24 +496,42 @@ namespace SPCRSkirt.Core
     {
         public static List<SkirtSlotInfo> ScanSkirtSlots(ChaControl chaControl)
         {
-            var results = new List<SkirtSlotInfo>();
-            if (chaControl == null) return results;
+            var permitted = new List<SkirtSlotInfo>();
+            var observedProtected = new List<SkirtSlotInfo>();
+            var boundaryMap = SkirtDetector.BuildSlotBoundaryMap(chaControl);
+            ScanSkirtSlots(chaControl, null, boundaryMap, permitted, observedProtected);
+            return permitted;
+        }
+
+        public static void ScanSkirtSlots(
+            ChaControl chaControl,
+            SPCRSkirtConfig config,
+            SkirtSlotBoundaryMap<Transform> boundaryMap,
+            List<SkirtSlotInfo> permittedOutput,
+            List<SkirtSlotInfo> observedProtectedOutput)
+        {
+            if (chaControl == null) return;
+            var includeFlags = config != null
+                ? new SkirtIncludeFlags(config.IncludeTopClothes, config.IncludeBotClothes, config.IncludeAccessorySkirts)
+                : SkirtIncludeFlags.AllIncluded;
 
             if (chaControl.objClothes != null)
             {
                 for (int i = 0; i < chaControl.objClothes.Length; i++)
                 {
                     var go = chaControl.objClothes[i];
-                    if (go == null || !go.activeInHierarchy) continue;
+                    if (go == null) continue;
+                    var owner = new SkirtSlotOwner(SkirtSlotOwnerKind.Cloth, i);
+                    string slotKey = $"Cloth:{i}";
                     string kindName = Enum.IsDefined(typeof(ChaFileDefine.ClothesKind), i)
                         ? ((ChaFileDefine.ClothesKind)i).ToString()
                         : $"Cloth{i}";
-                    var info = InspectSlot($"Cloth:{i}", kindName, go);
-                    if (info != null)
-                    {
-                        info.ItemName = ResolveClothItemName(chaControl, i);
-                        results.Add(info);
-                    }
+                    ScanSingleSharedSlot(
+                        chaControl, config, includeFlags, boundaryMap,
+                        go, owner, slotKey, kindName,
+                        isCloth: true,
+                        permittedOutput: permittedOutput,
+                        observedProtectedOutput: observedProtectedOutput);
                 }
             }
 
@@ -488,17 +540,113 @@ namespace SPCRSkirt.Core
                 for (int i = 0; i < chaControl.objAccessory.Length; i++)
                 {
                     var go = chaControl.objAccessory[i];
-                    if (go == null || !go.activeInHierarchy) continue;
-                    var info = InspectSlot($"Acc:{i}", $"Acc #{i:00}", go);
-                    if (info != null)
+                    if (go == null) continue;
+                    var owner = new SkirtSlotOwner(SkirtSlotOwnerKind.Accessory, i);
+                    string slotKey = $"Acc:{i}";
+                    ScanSingleSharedSlot(
+                        chaControl, config, includeFlags, boundaryMap,
+                        go, owner, slotKey, $"Acc #{i:00}",
+                        isCloth: false,
+                        permittedOutput: permittedOutput,
+                        observedProtectedOutput: observedProtectedOutput);
+                }
+            }
+
+            // B1 / B2: 所有者不明・重複境界に属する SMR が体側 sk_* を参照している場合も保護観測へ加える。
+            if (observedProtectedOutput != null && boundaryMap != null)
+            {
+                var allSmrs = chaControl.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+                if (allSmrs != null && allSmrs.Length > 0)
+                {
+                    SkirtSlotInfo unknownProtected = null;
+                    for (int r = 0; r < allSmrs.Length; r++)
                     {
-                        info.ItemName = ResolveAccessoryItemName(chaControl, i);
-                        results.Add(info);
+                        var smr = allSmrs[r];
+                        if (smr == null) continue;
+                        var resolved = boundaryMap.ResolveNearestOwner(smr.transform, t => t != null ? t.parent : null);
+                        if (resolved.IsValid) continue;
+
+                        CollectReferencedSkirtBonesFromSmr(smr, requireDepthOneOrMore: false, ref unknownProtected, "Unknown:Protected", "Unknown", null, SkirtSlotOwner.Unknown, excludedByInclude: true, isHiddenProtectionOnly: true);
+                    }
+                    if (unknownProtected != null && unknownProtected.ReferencedSkirtBones.Count > 0)
+                    {
+                        observedProtectedOutput.Add(unknownProtected);
+                    }
+                }
+            }
+        }
+
+        private static void ScanSingleSharedSlot(
+            ChaControl chaControl,
+            SPCRSkirtConfig config,
+            SkirtIncludeFlags includeFlags,
+            SkirtSlotBoundaryMap<Transform> boundaryMap,
+            GameObject go,
+            SkirtSlotOwner owner,
+            string slotKey,
+            string label,
+            bool isCloth,
+            List<SkirtSlotInfo> permittedOutput,
+            List<SkirtSlotInfo> observedProtectedOutput)
+        {
+            bool isIncluded = includeFlags.IsOwnerIncluded(owner);
+            bool isExplicitlyUnassigned = false;
+            if (config != null)
+            {
+                var assign = config.FindSlotAssignment(slotKey);
+                if (assign != null && string.IsNullOrEmpty(assign.GroupId))
+                    isExplicitlyUnassigned = true;
+            }
+            bool isOffSlot = !isIncluded || isExplicitlyUnassigned;
+
+            SkirtSlotInfo activeInfo = null;
+            if (go.activeInHierarchy)
+            {
+                activeInfo = InspectSlot(slotKey, label, go, owner, boundaryMap, includeInactiveRenderers: false, requireDepthOneOrMore: true);
+                if (activeInfo != null)
+                {
+                    activeInfo.Owner = owner;
+                    activeInfo.OwnerSlotIndex = owner.Index;
+                    activeInfo.ExcludedByInclude = !isIncluded;
+                    activeInfo.ItemName = isCloth
+                        ? ResolveClothItemName(chaControl, owner.Index)
+                        : ResolveAccessoryItemName(chaControl, owner.Index);
+                    activeInfo.PermittedRenderers.AddRange(activeInfo.SkirtRenderers);
+
+                    if (isIncluded)
+                    {
+                        if (permittedOutput != null) permittedOutput.Add(activeInfo);
+                    }
+                    else
+                    {
+                        if (observedProtectedOutput != null) observedProtectedOutput.Add(activeInfo);
                     }
                 }
             }
 
-            return results;
+            // B2: OFF スロット（Include OFF または明示未所属）は、非表示や depth=0 参照でも保護観測を行う。
+            // 描画・UI 対象（permittedOutput）には混ぜない。
+            if (isOffSlot && observedProtectedOutput != null)
+            {
+                var hiddenInfo = InspectSlot(slotKey, label, go, owner, boundaryMap, includeInactiveRenderers: true, requireDepthOneOrMore: false);
+                if (hiddenInfo != null && hiddenInfo.ReferencedSkirtBones.Count > 0)
+                {
+                    if (activeInfo != null && !isIncluded)
+                    {
+                        // 既に observedProtectedOutput へ入っている visible Include-OFF 情報へ追加の保護骨を統合。
+                        foreach (var b in hiddenInfo.ReferencedSkirtBones)
+                            activeInfo.ReferencedSkirtBones.Add(b);
+                    }
+                    else
+                    {
+                        hiddenInfo.Owner = owner;
+                        hiddenInfo.OwnerSlotIndex = owner.Index;
+                        hiddenInfo.ExcludedByInclude = !isIncluded;
+                        hiddenInfo.IsHiddenProtectionOnly = true;
+                        observedProtectedOutput.Add(hiddenInfo);
+                    }
+                }
+            }
         }
 
         public static string ResolveClothItemName(ChaControl chaControl, int slotIdx)
@@ -567,9 +715,16 @@ namespace SPCRSkirt.Core
             return string.Empty;
         }
 
-        private static SkirtSlotInfo InspectSlot(string slotKey, string label, GameObject slotRoot)
+        private static SkirtSlotInfo InspectSlot(
+            string slotKey,
+            string label,
+            GameObject slotRoot,
+            SkirtSlotOwner expectedOwner,
+            SkirtSlotBoundaryMap<Transform> boundaryMap,
+            bool includeInactiveRenderers,
+            bool requireDepthOneOrMore)
         {
-            var renderers = slotRoot.GetComponentsInChildren<SkinnedMeshRenderer>(false);
+            var renderers = slotRoot.GetComponentsInChildren<SkinnedMeshRenderer>(includeInactiveRenderers);
             if (renderers == null || renderers.Length == 0) return null;
 
             SkirtSlotInfo info = null;
@@ -583,6 +738,13 @@ namespace SPCRSkirt.Core
             {
                 var smr = renderers[r];
                 if (smr == null || smr.sharedMesh == null) continue;
+                if (!includeInactiveRenderers && !smr.enabled) continue;
+                // B1: 入れ子スロット（ON 衣装配下の OFF アクセサリ等）の SMR は最近接境界で除外する。
+                if (boundaryMap != null && expectedOwner.IsValid)
+                {
+                    var smrOwner = boundaryMap.ResolveNearestOwner(smr.transform, t => t != null ? t.parent : null);
+                    if (smrOwner != expectedOwner) continue;
+                }
                 var bones = smr.bones;
                 if (bones == null || bones.Length == 0) continue;
 
@@ -631,6 +793,7 @@ namespace SPCRSkirt.Core
                             else if (weakUsed[b])
                             {
                                 weakSkirtBones.Add(bones[b]);
+                                if (!requireDepthOneOrMore) candidateBones.Add(bones[b]);
                             }
                         }
                     }
@@ -656,17 +819,20 @@ namespace SPCRSkirt.Core
 
                 if (candidateBones.Count == 0) continue;
 
-                bool hasDepthOneOrMore = false;
-                for (int i = 0; i < candidateBones.Count; i++)
+                if (requireDepthOneOrMore)
                 {
-                    int d = GetBodySkirtBoneDepth(candidateBones[i]);
-                    if (d >= 1)
+                    bool hasDepthOneOrMore = false;
+                    for (int i = 0; i < candidateBones.Count; i++)
                     {
-                        hasDepthOneOrMore = true;
-                        break;
+                        int d = GetBodySkirtBoneDepth(candidateBones[i]);
+                        if (d >= 1)
+                        {
+                            hasDepthOneOrMore = true;
+                            break;
+                        }
                     }
+                    if (!hasDepthOneOrMore) continue;
                 }
-                if (!hasDepthOneOrMore) continue;
 
                 if (info == null) info = new SkirtSlotInfo { SlotKey = slotKey, SlotRoot = slotRoot };
                 for (int i = 0; i < candidateBones.Count; i++)
@@ -683,6 +849,7 @@ namespace SPCRSkirt.Core
             }
 
             if (info == null) return null;
+            SkirtDetectionMergeLogic.SortByOrderKey(info.SkirtRenderers, SkirtDetector.BuildComponentOrderKey);
             info.DisplayName = string.IsNullOrEmpty(firstRendererName)
                 ? label
                 : $"{label} ({firstRendererName})";
@@ -706,6 +873,54 @@ namespace SPCRSkirt.Core
                 info.WeightProfileSummary = anyUnreadable ? "readable=False" : string.Empty;
             }
             return info;
+        }
+
+        private static void CollectReferencedSkirtBonesFromSmr(
+            SkinnedMeshRenderer smr,
+            bool requireDepthOneOrMore,
+            ref SkirtSlotInfo info,
+            string slotKey,
+            string label,
+            GameObject slotRoot,
+            SkirtSlotOwner owner,
+            bool excludedByInclude,
+            bool isHiddenProtectionOnly)
+        {
+            if (smr == null || smr.sharedMesh == null) return;
+            var bones = smr.bones;
+            if (bones == null || bones.Length == 0) return;
+
+            var candidateBones = new List<Transform>();
+            for (int b = 0; b < bones.Length; b++)
+            {
+                if (bones[b] != null && IsBodySkirtBoneName(bones[b].name))
+                    candidateBones.Add(bones[b]);
+            }
+            if (candidateBones.Count == 0) return;
+            if (requireDepthOneOrMore)
+            {
+                bool hasDepthOne = false;
+                for (int i = 0; i < candidateBones.Count; i++)
+                {
+                    if (GetBodySkirtBoneDepth(candidateBones[i]) >= 1) { hasDepthOne = true; break; }
+                }
+                if (!hasDepthOne) return;
+            }
+
+            if (info == null)
+            {
+                info = new SkirtSlotInfo
+                {
+                    SlotKey = slotKey,
+                    DisplayName = label,
+                    SlotRoot = slotRoot,
+                    Owner = owner,
+                    ExcludedByInclude = excludedByInclude,
+                    IsHiddenProtectionOnly = isHiddenProtectionOnly
+                };
+            }
+            for (int i = 0; i < candidateBones.Count; i++) info.ReferencedSkirtBones.Add(candidateBones[i]);
+            info.SkirtRenderers.Add(smr);
         }
 
         internal static int ComputeDeepestReferencedSkirtDepth(SkirtSlotInfo slot)

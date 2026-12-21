@@ -19,10 +19,12 @@
   <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="ProgramPersistence.cs" />
+    <Compile Include="ProgramDetectionMerge.cs" />
     <Compile Include="PersistenceTestAdapters.cs" />
     <Compile Include="SceneTestAdapters.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtSceneController.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Config\SkirtPersistenceGuard.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtDetectionMergeLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\ClothesPersistence.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\PresetManager.cs" />
     <None Update="Fixtures\v13\*.xml" CopyToOutputDirectory="PreserveNewest" />

@@ -12,13 +12,31 @@ namespace SPCRSkirt.Core
     /// </summary>
     public sealed class SkirtSlotCatalog
     {
+        /// <summary>駆動許可済み（Include ON）の系統 A スロット。</summary>
         public readonly List<SkirtSlotInfo> SharedBodySlots = new List<SkirtSlotInfo>();
+
+        /// <summary>駆動許可済み（Include ON）の系統 B スロット。</summary>
         public readonly List<SkirtSlotInfo> IndependentSlots = new List<SkirtSlotInfo>();
 
+        /// <summary>
+        /// 観測専用（Include OFF・非表示 OFF・不明所有者等）の系統 A 保護スロット（B1 / B2）。
+        /// UI や描画対象には出さず、SkirtGroupLogic の分離判定と保護集合生成のみに使用する。
+        /// </summary>
+        internal readonly List<SkirtSlotInfo> ObservedProtectedSharedSlots = new List<SkirtSlotInfo>();
+
+        /// <summary>駆動許可済み（Include ON かつ有効所有者）の候補 DB。</summary>
         internal readonly List<DynamicBone> CandidateDbs = new List<DynamicBone>();
         internal readonly HashSet<DynamicBone> StandardDbs = new HashSet<DynamicBone>();
 
-        /// <summary>系統 A → 系統 B の順の統合ビュー。</summary>
+        /// <summary>保護集合・フィルタ参照用の全非髪 DB と最近接境界所有者マップ（B1 / B2 / R03）。</summary>
+        internal readonly List<DynamicBone> AllObservedDbs = new List<DynamicBone>();
+        internal readonly List<DynamicBone> AllStandardDbs = new List<DynamicBone>();
+        internal readonly Dictionary<DynamicBone, SkirtSlotOwner> DbOwners = new Dictionary<DynamicBone, SkirtSlotOwner>();
+        internal readonly HashSet<Transform> ObservedProtectedIndependentBones = new HashSet<Transform>();
+        internal SkirtSlotBoundaryMap<Transform> BoundaryMap;
+        internal SkirtIncludeFlags IncludeFlags = SkirtIncludeFlags.AllIncluded;
+
+        /// <summary>系統 A → 系統 B の順の駆動許可済み統合ビュー（UI 表示用）。</summary>
         public List<SkirtSlotInfo> GetAllSlots()
         {
             var all = new List<SkirtSlotInfo>(SharedBodySlots.Count + IndependentSlots.Count);
@@ -34,8 +52,130 @@ namespace SPCRSkirt.Core
         {
             public GameObject Root;
             public SkirtSlotKind Kind;
+            public SkirtSlotOwner Owner;
             public int Index;
             public string Label;
+        }
+
+        /// <summary>階層 sibling index 列による決定論的全順序キーを構築する（B4）。</summary>
+        internal static SkirtHierarchyOrderKey BuildTransformOrderKey(Transform tr)
+        {
+            if (tr == null) return new SkirtHierarchyOrderKey(null, 0, string.Empty);
+            var rev = new List<int>(8);
+            var cur = tr;
+            int guard = 0;
+            while (cur != null && guard++ < 256)
+            {
+                rev.Add(cur.GetSiblingIndex());
+                cur = cur.parent;
+            }
+            rev.Reverse();
+            return new SkirtHierarchyOrderKey(rev.ToArray(), 0, tr.name ?? string.Empty);
+        }
+
+        /// <summary>GameObject の階層順序キーを構築する（B4）。</summary>
+        internal static SkirtHierarchyOrderKey BuildGameObjectOrderKey(GameObject go)
+        {
+            return go != null ? BuildTransformOrderKey(go.transform) : new SkirtHierarchyOrderKey(null, 0, string.Empty);
+        }
+
+        /// <summary>Component（DB / SMR / Collider）の階層＋同一 GO 内部品順による決定論的全順序キーを構築する（B4）。</summary>
+        internal static SkirtHierarchyOrderKey BuildComponentOrderKey<T>(T comp) where T : Component
+        {
+            if (comp == null) return new SkirtHierarchyOrderKey(null, 0, string.Empty);
+            var tr = comp.transform;
+            var baseKey = BuildTransformOrderKey(tr);
+            int compOrder = 0;
+            var all = comp.gameObject != null ? comp.gameObject.GetComponents<T>() : null;
+            if (all != null)
+            {
+                for (int i = 0; i < all.Length; i++)
+                {
+                    if (ReferenceEquals(all[i], comp))
+                    {
+                        compOrder = i;
+                        break;
+                    }
+                }
+            }
+            return new SkirtHierarchyOrderKey(baseKey.SiblingPath, compOrder, tr != null ? (tr.name ?? string.Empty) : string.Empty);
+        }
+
+        /// <summary>B1: ChaControl の objClothes / objAccessory / ChaAccessoryComponent から最近接スロット境界マップを構築する。</summary>
+        internal static SkirtSlotBoundaryMap<Transform> BuildSlotBoundaryMap(ChaControl chaControl)
+        {
+            var map = new SkirtSlotBoundaryMap<Transform>();
+            if (chaControl == null) return map;
+
+            if (chaControl.objClothes != null)
+            {
+                for (int i = 0; i < chaControl.objClothes.Length; i++)
+                {
+                    var go = chaControl.objClothes[i];
+                    if (go != null)
+                        map.Register(go.transform, new SkirtSlotOwner(SkirtSlotOwnerKind.Cloth, i));
+                }
+            }
+
+            if (chaControl.objAccessory != null)
+            {
+                for (int i = 0; i < chaControl.objAccessory.Length; i++)
+                {
+                    var go = chaControl.objAccessory[i];
+                    if (go != null)
+                        map.Register(go.transform, new SkirtSlotOwner(SkirtSlotOwnerKind.Accessory, i));
+                }
+            }
+
+            // MoreAccessories 等の逆引き境界: objAccessory に未登録の ChaAccessoryComponent も境界登録する。
+            var accComps = chaControl.GetComponentsInChildren<ChaAccessoryComponent>(true);
+            if (accComps != null)
+            {
+                for (int i = 0; i < accComps.Length; i++)
+                {
+                    var ac = accComps[i];
+                    if (ac == null) continue;
+                    var go = ac.gameObject;
+                    int idx = chaControl.objAccessory != null ? Array.IndexOf(chaControl.objAccessory, go) : -1;
+                    if (idx < 0) idx = ParseAccessorySlotIndex(go.name);
+                    var owner = idx >= 0
+                        ? new SkirtSlotOwner(SkirtSlotOwnerKind.Accessory, idx)
+                        : SkirtSlotOwner.Ambiguous;
+                    map.Register(go.transform, owner);
+                }
+            }
+
+            return map;
+        }
+
+        private static void CollectDbDrivenTransforms(DynamicBone db, HashSet<Transform> output)
+        {
+            if (db == null || db.m_Root == null || output == null) return;
+            HashSet<Transform> exclusions = null;
+            if (db.m_Exclusions != null && db.m_Exclusions.Count > 0)
+            {
+                exclusions = new HashSet<Transform>();
+                for (int i = 0; i < db.m_Exclusions.Count; i++)
+                {
+                    if (db.m_Exclusions[i] != null) exclusions.Add(db.m_Exclusions[i]);
+                }
+            }
+            CollectSubtreeSkippingExclusions(db.m_Root, exclusions, output, 0);
+        }
+
+        private static void CollectSubtreeSkippingExclusions(
+            Transform node,
+            HashSet<Transform> exclusions,
+            HashSet<Transform> output,
+            int depth)
+        {
+            if (node == null || depth > 256) return;
+            if (exclusions != null && exclusions.Contains(node)) return;
+            if (!output.Add(node)) return;
+            for (int i = 0; i < node.childCount; i++)
+            {
+                CollectSubtreeSkippingExclusions(node.GetChild(i), exclusions, output, depth + 1);
+            }
         }
 
         /// <summary>
@@ -47,62 +187,65 @@ namespace SPCRSkirt.Core
             var catalog = new SkirtSlotCatalog();
             if (chaControl == null || config == null) return catalog;
 
+            var includeFlags = new SkirtIncludeFlags(
+                config.IncludeTopClothes,
+                config.IncludeBotClothes,
+                config.IncludeAccessorySkirts);
+            catalog.IncludeFlags = includeFlags;
+
             Transform waistBone = ResolveWaistRootBone(chaControl);
             Transform headBone = ResolveHeadBone(chaControl);
             var hairRoots = CollectHairTransforms(chaControl);
+            var boundaryMap = BuildSlotBoundaryMap(chaControl);
+            catalog.BoundaryMap = boundaryMap;
 
-            // ---- 候補 DynamicBone 収集 ------------------------------------------------------
-            var seenDbs = new HashSet<DynamicBone>();
-            if (chaControl.objClothes != null)
+            // ---- 候補 DynamicBone 収集（B1: 最近接スロット境界で所有者を厳密一意化） ----
+            var allDbs = chaControl.GetComponentsInChildren<DynamicBone>(true);
+            var observedDbs = new List<DynamicBone>();
+            if (allDbs != null)
             {
-                for (int slot = 0; slot < chaControl.objClothes.Length; slot++)
+                var seenDbs = new HashSet<DynamicBone>();
+                for (int i = 0; i < allDbs.Length; i++)
                 {
-                    var go = chaControl.objClothes[slot];
-                    if (go == null) continue;
-                    if (slot == 0 && !config.IncludeTopClothes) continue;
-                    if (slot == 1 && !config.IncludeBotClothes) continue;
+                    var db = allDbs[i];
+                    if (db == null || !seenDbs.Add(db)) continue;
+                    if (IsUnderAnyRoot(db.transform, hairRoots)) continue;
+                    observedDbs.Add(db);
+                }
+            }
+            SkirtDetectionMergeLogic.SortByOrderKey(observedDbs, BuildComponentOrderKey);
 
-                    var dbs = go.GetComponentsInChildren<DynamicBone>(true);
-                    if (dbs == null) continue;
-                    for (int i = 0; i < dbs.Length; i++)
-                    {
-                        if (dbs[i] != null && seenDbs.Add(dbs[i])) catalog.CandidateDbs.Add(dbs[i]);
-                    }
+            for (int i = 0; i < observedDbs.Count; i++)
+            {
+                var db = observedDbs[i];
+                var owner = boundaryMap.ResolveNearestOwner(db.transform, t => t != null ? t.parent : null);
+                catalog.AllObservedDbs.Add(db);
+                catalog.DbOwners[db] = owner;
+
+                bool isStandard = db.m_Root != null && HasSkirtBoneName(db.m_Root);
+                if (isStandard) catalog.AllStandardDbs.Add(db);
+
+                if (includeFlags.IsOwnerIncluded(owner))
+                {
+                    catalog.CandidateDbs.Add(db);
+                    if (isStandard) catalog.StandardDbs.Add(db);
+                }
+                else if (!isStandard && db.m_Root != null)
+                {
+                    CollectDbDrivenTransforms(db, catalog.ObservedProtectedIndependentBones);
                 }
             }
 
-            if (config.IncludeAccessorySkirts)
-            {
-                var allDbs = chaControl.GetComponentsInChildren<DynamicBone>(true);
-                if (allDbs != null)
-                {
-                    for (int i = 0; i < allDbs.Length; i++)
-                    {
-                        var db = allDbs[i];
-                        if (db == null || seenDbs.Contains(db)) continue;
-                        if (IsUnderAnyRoot(db.transform, hairRoots)) continue;
-                        if (!config.IncludeTopClothes && IsUnderClothSlot(chaControl, db.transform, 0)) continue;
-                        if (!config.IncludeBotClothes && IsUnderClothSlot(chaControl, db.transform, 1)) continue;
-                        if (seenDbs.Add(db)) catalog.CandidateDbs.Add(db);
-                    }
-                }
-            }
+            // ---- 系統 A（駆動許可済みと保護観測専用を完全分離・B1 / B2） ----
+            SkirtSlotScanner.ScanSkirtSlots(
+                chaControl,
+                config,
+                boundaryMap,
+                catalog.SharedBodySlots,
+                catalog.ObservedProtectedSharedSlots);
+            catalog.SharedBodySlots.Sort((a, b) => string.CompareOrdinal(a.SlotKey, b.SlotKey));
 
-            for (int i = 0; i < catalog.CandidateDbs.Count; i++)
-            {
-                var db = catalog.CandidateDbs[i];
-                if (db != null && db.m_Root != null && HasSkirtBoneName(db.m_Root))
-                    catalog.StandardDbs.Add(db);
-            }
-
-            // ---- 系統 A ----------------------------------------------------------------------
-            var shared = SkirtSlotScanner.ScanSkirtSlots(chaControl);
-            for (int i = 0; i < shared.Count; i++)
-            {
-                if (shared[i] != null) catalog.SharedBodySlots.Add(shared[i]);
-            }
-
-            // ---- 系統 B ----------------------------------------------------------------------
+            // ---- 系統 B（駆動許可済み候補 DB のみ・最近接所有者で構築） ----
             var attachMap = BuildAttachNodeMap(chaControl);
             var buckets = new Dictionary<GameObject, List<DynamicBone>>();
             var ownerOrder = new List<GameObject>();
@@ -117,7 +260,11 @@ namespace SPCRSkirt.Core
                 if (!db.gameObject.activeInHierarchy) continue;
                 if (IsUnderAnyRoot(db.transform, hairRoots)) continue;
 
-                var owner = ResolveOwnerInfo(chaControl, db);
+                SkirtSlotOwner slotOwner;
+                if (!catalog.DbOwners.TryGetValue(db, out slotOwner) || !includeFlags.IsOwnerIncluded(slotOwner))
+                    continue;
+
+                var owner = ResolveOwnerInfoFromBoundary(chaControl, db, slotOwner);
                 if (owner == null) continue;
 
                 List<DynamicBone> list;
@@ -139,6 +286,7 @@ namespace SPCRSkirt.Core
                 var ownerRoot = ownerOrder[o];
                 var owner = ownerInfos[ownerRoot];
                 var dbs = buckets[ownerRoot];
+                SkirtDetectionMergeLogic.SortByOrderKey(dbs, BuildComponentOrderKey);
 
                 var singleChainDbs = new List<DynamicBone>();
                 for (int i = 0; i < dbs.Count; i++)
@@ -149,7 +297,7 @@ namespace SPCRSkirt.Core
                     {
                         // 4a: 単一ルート多チェーン
                         var slot = CreateIndependentSlot(owner, new List<DynamicBone> { db }, validChildren, db.m_Root, db.m_Root,
-                            chaControl, waistBone, headBone, attachMap, config, managedDbs, minRadial, usedKeys);
+                            chaControl, waistBone, headBone, attachMap, boundaryMap, config, managedDbs, minRadial, usedKeys);
                         if (slot != null) catalog.IndependentSlots.Add(slot);
                     }
                     else if (!IsExcludedByKeyword(db.m_Root.name, config.ExcludedBoneKeywords))
@@ -184,13 +332,14 @@ namespace SPCRSkirt.Core
                 {
                     var groupParent = groupOrder[g];
                     var members = groups[groupParent];
+                    SkirtDetectionMergeLogic.SortByOrderKey(members, BuildComponentOrderKey);
                     // 1 本鎖も手動登録できるようカタログへ含める。
                     // 1 本鎖は既定 OFF（DefaultExclude = true / reason = "SingleChain"）とし、
                     // ユーザーがグループへ明示登録したときのみ動作させる。
                     var roots = new List<Transform>(members.Count);
                     for (int i = 0; i < members.Count; i++) roots.Add(members[i].m_Root);
                     var slot = CreateIndependentSlot(owner, members, roots, groupParent, groupParent,
-                        chaControl, waistBone, headBone, attachMap, config, managedDbs, minRadial, usedKeys);
+                        chaControl, waistBone, headBone, attachMap, boundaryMap, config, managedDbs, minRadial, usedKeys);
                     if (slot != null)
                     {
                         if (members.Count == 1)
@@ -203,6 +352,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            catalog.IndependentSlots.Sort((a, b) => string.CompareOrdinal(a.SlotKey, b.SlotKey));
             return catalog;
         }
 
@@ -244,12 +394,15 @@ namespace SPCRSkirt.Core
             Transform waistBone,
             Transform headBone,
             Dictionary<Transform, SkirtAttachRegion> attachMap,
+            SkirtSlotBoundaryMap<Transform> boundaryMap,
             SPCRSkirtConfig config,
             HashSet<DynamicBone> managedDbs,
             int minRadial,
             HashSet<string> usedKeys)
         {
             if (chainRoots == null || chainRoots.Count == 0) return null;
+
+            SkirtDetectionMergeLogic.SortByOrderKey(chainRoots, BuildTransformOrderKey);
 
             string relPath = BuildRelativePath(owner.Root.transform, keyTarget);
             string kindTag = owner.Kind == SkirtSlotKind.IndependentCloth ? "Cloth" : "Acc";
@@ -266,6 +419,7 @@ namespace SPCRSkirt.Core
             {
                 SlotKey = key,
                 SlotRoot = owner.Root,
+                Owner = owner.Owner,
                 Kind = owner.Kind,
                 OwnerSlotIndex = owner.Index,
                 ItemName = owner.Kind == SkirtSlotKind.IndependentCloth
@@ -275,6 +429,27 @@ namespace SPCRSkirt.Core
             slot.ChainCount = chainRoots.Count;
             slot.ChainRoots.AddRange(chainRoots);
             slot.SourceDynamicBones.AddRange(dbs);
+
+            // B1: 系統 B スロットの許可 SMR は最近接スロット境界が owner.Owner と一致するものに限定する。
+            if (owner.Root != null)
+            {
+                var smrs = owner.Root.GetComponentsInChildren<SkinnedMeshRenderer>(false);
+                if (smrs != null)
+                {
+                    for (int i = 0; i < smrs.Length; i++)
+                    {
+                        var smr = smrs[i];
+                        if (smr == null || !smr.enabled) continue;
+                        if (boundaryMap != null && owner.Owner.IsValid)
+                        {
+                            var smrOwner = boundaryMap.ResolveNearestOwner(smr.transform, t => t != null ? t.parent : null);
+                            if (smrOwner != owner.Owner) continue;
+                        }
+                        if (!slot.PermittedRenderers.Contains(smr)) slot.PermittedRenderers.Add(smr);
+                    }
+                    SkirtDetectionMergeLogic.SortByOrderKey(slot.PermittedRenderers, BuildComponentOrderKey);
+                }
+            }
 
             string tail = keyTarget != null ? keyTarget.name : "root";
             slot.DisplayName = owner.Label + " / " + tail + " (" + chainRoots.Count + "ch)";
@@ -436,54 +611,53 @@ namespace SPCRSkirt.Core
             else map[t] = region;
         }
 
-        private static bool IsUnderClothSlot(ChaControl chaControl, Transform tr, int slot)
+        private static OwnerInfo ResolveOwnerInfoFromBoundary(ChaControl chaControl, DynamicBone db, SkirtSlotOwner owner)
         {
-            if (chaControl.objClothes == null || chaControl.objClothes.Length <= slot) return false;
-            var c = chaControl.objClothes[slot];
-            return c != null && tr.IsChildOf(c.transform);
-        }
+            if (chaControl == null || db == null || !owner.IsValid) return null;
 
-        private static OwnerInfo ResolveOwnerInfo(ChaControl chaControl, DynamicBone db)
-        {
-            var tr = db.transform;
-            if (chaControl.objClothes != null)
+            if (owner.Kind == SkirtSlotOwnerKind.Cloth)
             {
-                for (int i = 0; i < chaControl.objClothes.Length; i++)
+                if (chaControl.objClothes == null || owner.Index < 0 || owner.Index >= chaControl.objClothes.Length)
+                    return null;
+                var c = chaControl.objClothes[owner.Index];
+                if (c == null) return null;
+                string kindName = Enum.IsDefined(typeof(ChaFileDefine.ClothesKind), owner.Index)
+                    ? ((ChaFileDefine.ClothesKind)owner.Index).ToString()
+                    : ("Cloth" + owner.Index);
+                return new OwnerInfo
                 {
-                    var c = chaControl.objClothes[i];
-                    if (c != null && tr.IsChildOf(c.transform))
-                    {
-                        string kindName = Enum.IsDefined(typeof(ChaFileDefine.ClothesKind), i)
-                            ? ((ChaFileDefine.ClothesKind)i).ToString()
-                            : ("Cloth" + i);
-                        return new OwnerInfo { Root = c, Kind = SkirtSlotKind.IndependentCloth, Index = i, Label = kindName };
-                    }
-                }
+                    Root = c,
+                    Kind = SkirtSlotKind.IndependentCloth,
+                    Owner = owner,
+                    Index = owner.Index,
+                    Label = kindName
+                };
             }
 
-            // objAccessory は MoreAccessories 導入時に 20 枠超へ拡張されるため .Length で走査する。
-            if (chaControl.objAccessory != null)
+            if (owner.Kind == SkirtSlotOwnerKind.Accessory)
             {
-                for (int i = 0; i < chaControl.objAccessory.Length; i++)
+                GameObject accRoot = null;
+                if (chaControl.objAccessory != null && owner.Index >= 0 && owner.Index < chaControl.objAccessory.Length)
                 {
-                    var a = chaControl.objAccessory[i];
-                    if (a != null && tr.IsChildOf(a.transform))
-                        return new OwnerInfo { Root = a, Kind = SkirtSlotKind.IndependentAccessory, Index = i, Label = "Acc #" + i.ToString("00") };
+                    accRoot = chaControl.objAccessory[owner.Index];
                 }
+                if (accRoot == null)
+                {
+                    var comps = db.GetComponentsInParent<ChaAccessoryComponent>(true);
+                    if (comps != null && comps.Length > 0 && comps[0] != null)
+                        accRoot = comps[0].gameObject;
+                }
+                if (accRoot == null) return null;
+                return new OwnerInfo
+                {
+                    Root = accRoot,
+                    Kind = SkirtSlotKind.IndependentAccessory,
+                    Owner = owner,
+                    Index = owner.Index,
+                    Label = "Acc #" + owner.Index.ToString("00")
+                };
             }
 
-            // 逆引きフォールバック（DBDE 方式）: ChaAccessoryComponent → objAccessory / ca_slotNN 命名
-            var comps = db.m_Root != null
-                ? db.m_Root.GetComponentsInParent<ChaAccessoryComponent>(true)
-                : db.GetComponentsInParent<ChaAccessoryComponent>(true);
-            if (comps != null && comps.Length > 0 && comps[0] != null)
-            {
-                var accRoot = comps[0].gameObject;
-                int idx = chaControl.objAccessory != null ? Array.IndexOf(chaControl.objAccessory, accRoot) : -1;
-                if (idx < 0) idx = ParseAccessorySlotIndex(accRoot.name);
-                if (idx >= 0)
-                    return new OwnerInfo { Root = accRoot, Kind = SkirtSlotKind.IndependentAccessory, Index = idx, Label = "Acc #" + idx.ToString("00") };
-            }
             return null;
         }
 
@@ -630,8 +804,26 @@ namespace SPCRSkirt.Core
         private static DetectedSkirtGroup BuildIndependentGroup(
             SkirtSlotInfo slot,
             SPCRSkirtConfig config,
-            Transform fallbackRootBone)
+            Transform fallbackRootBone,
+            HashSet<Transform> protectedBones,
+            HashSet<DynamicBone> protectedDbs)
         {
+            if (slot == null || slot.ExcludedByInclude) return null;
+
+            // B2: 独立スロットの根が保護原骨と衝突する場合は安全に分離できないためスキップ。
+            if (protectedBones != null && protectedBones.Count > 0)
+            {
+                for (int i = 0; i < slot.ChainRoots.Count; i++)
+                {
+                    var r = slot.ChainRoots[i];
+                    if (r != null && protectedBones.Contains(r))
+                    {
+                        SpcrSkirtPlugin.Log?.LogInfo($"[Detect] Skipped independent slot '{slot.SlotKey}' because root '{r.name}' is protected.");
+                        return null;
+                    }
+                }
+            }
+
             var group = new DetectedSkirtGroup
             {
                 GroupId = "ModSkirt_" + slot.SlotKey,
@@ -641,17 +833,25 @@ namespace SPCRSkirt.Core
                 Kind = slot.Kind,
                 AttachRegion = slot.AttachRegion,
                 ExplicitMaxDepth = config.GetSlotMaxDepth(slot.SlotKey),
-                PhysicsGroupId = config.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId)
+                PhysicsGroupId = config.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId),
+                HasExplicitOwnedDynamicBones = true,
+                HasPermittedRenderers = true
             };
             group.SlotKeys.Add(slot.SlotKey);
             if (slot.SlotRoot != null) group.ClothObjects.Add(slot.SlotRoot);
+            group.PermittedRenderers.AddRange(slot.PermittedRenderers);
 
+            var seenDbs = new HashSet<DynamicBone>();
             var seenCols = new HashSet<DynamicBoneCollider>();
             for (int i = 0; i < slot.SourceDynamicBones.Count; i++)
             {
                 var db = slot.SourceDynamicBones[i];
-                if (db == null) continue;
+                if (db == null || !seenDbs.Add(db)) continue;
                 group.SourceDynamicBones.Add(db);
+                if (protectedDbs == null || !protectedDbs.Contains(db))
+                {
+                    group.OwnedDynamicBones.Add(db);
+                }
                 if (db.m_Colliders != null)
                 {
                     for (int c = 0; c < db.m_Colliders.Count; c++)
@@ -661,8 +861,13 @@ namespace SPCRSkirt.Core
                     }
                 }
             }
+            SkirtDetectionMergeLogic.SortByOrderKey(group.SourceDynamicBones, BuildComponentOrderKey);
+            SkirtDetectionMergeLogic.SortByOrderKey(group.OwnedDynamicBones, BuildComponentOrderKey);
+            SkirtDetectionMergeLogic.SortByOrderKey(group.Colliders, BuildComponentOrderKey);
 
             group.RootChainTransforms.AddRange(slot.ChainRoots);
+            SkirtDetectionMergeLogic.SortByOrderKey(group.RootChainTransforms, BuildTransformOrderKey);
+
             if (group.RootChainTransforms.Count < 2)
             {
                 // 1 本鎖は手動登録解禁のため RootBone を必ず解決する（N4）。
@@ -672,13 +877,15 @@ namespace SPCRSkirt.Core
                     var parent = chainRoot != null ? chainRoot.parent : null;
                     group.RootBone = parent ?? fallbackRootBone;
                     group.AutoIsLoop = false;
+                    group.DetectedTopology = SkirtChainTopology.OpenSheet;
                 }
                 return group;
             }
 
             group.RootBone = ResolveGroupRootBone(group.RootChainTransforms, fallbackRootBone);
-            SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);
+            AnalyzeChains(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary, out _, out SkirtChainTopology topo);
             group.AutoIsLoop = autoLoop;
+            group.DetectedTopology = topo;
             group.RadialSortSummary = sortSummary;
             return group;
         }

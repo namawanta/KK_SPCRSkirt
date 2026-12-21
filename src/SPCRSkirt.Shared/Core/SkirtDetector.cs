@@ -20,9 +20,16 @@ namespace SPCRSkirt.Core
         public List<GameObject> ClothObjects = new List<GameObject>();
         public Transform RootBone;
         public List<DynamicBone> SourceDynamicBones = new List<DynamicBone>();
+        /// <summary>B2 / B3: 停止・姿勢復元・FK 再停止の所有権を持つ DB 集合（保護集合外）。</summary>
+        public List<DynamicBone> OwnedDynamicBones = new List<DynamicBone>();
+        public bool HasExplicitOwnedDynamicBones;
+        /// <summary>B1: 最近接スロット境界で駆動許可された SMR 集合。</summary>
+        public List<SkinnedMeshRenderer> PermittedRenderers = new List<SkinnedMeshRenderer>();
+        public bool HasPermittedRenderers;
         public List<Transform> RootChainTransforms = new List<Transform>();
         public List<DynamicBoneCollider> Colliders = new List<DynamicBoneCollider>();
         public bool AutoIsLoop;
+        public SkirtChainTopology DetectedTopology = SkirtChainTopology.Unknown;
         public bool IsStandardSkirt;
         public DetachedSlotHandle DetachedHandle;
         public string RadialSortSummary = string.Empty;
@@ -46,315 +53,556 @@ namespace SPCRSkirt.Core
             if (chaControl == null || config == null) return result;
 
             Transform rootBone = ResolveWaistRootBone(chaControl);
+            var includeFlags = new SkirtIncludeFlags(
+                config.IncludeTopClothes,
+                config.IncludeBotClothes,
+                config.IncludeAccessorySkirts);
 
-            // 1 パス統合スキャン（系統 A / 系統 B を別コレクションで保持）。
-            // ON RebuildNow が BuildCatalog を 1 回だけ呼んで得た catalog を共有する場合は再構築しない（2 回→1 回）。
-            // prebuiltCatalog は Detect 内の全分岐で読み取り専用（非破壊）であることをレビュー論点 4 で確認済み。
-            var catalog = prebuiltCatalog ?? BuildCatalog(chaControl, config, null);
-            var candidateDbs = catalog.CandidateDbs;
-            // 3. Standard skirt detection (cf_d_sk_ / cf_j_sk_) grouped by slot, merging only if bone chains overlap
-            var standardSet = new HashSet<DynamicBone>();
-            var stdBuckets = new Dictionary<GameObject, List<DynamicBone>>();
-            var stdOrder = new List<GameObject>();
+            // 1 パス統合スキャン（系統 A / 系統 B を別コレクションで保持、観測用と駆動許可済みを分離）。
+            // prebuiltCatalog の IncludeFlags が現在設定と食い違う場合は安全側で再スキャンする。
+            var catalog = (prebuiltCatalog != null && prebuiltCatalog.IncludeFlags == includeFlags)
+                ? prebuiltCatalog
+                : BuildCatalog(chaControl, config, null);
 
-            for (int i = 0; i < candidateDbs.Count; i++)
+            // 許可済み標準 DB を最近接所有者単位で集計する（B1）。
+            var permittedStandardDbs = new List<DynamicBone>();
+            var stdBucketsByOwner = new Dictionary<SkirtSlotOwner, List<DynamicBone>>();
+            for (int i = 0; i < catalog.CandidateDbs.Count; i++)
             {
-                var db = candidateDbs[i];
-                if (db == null || db.m_Root == null) continue;
-                if (HasSkirtBoneName(db.m_Root))
+                var db = catalog.CandidateDbs[i];
+                if (db == null || db.m_Root == null || !catalog.StandardDbs.Contains(db)) continue;
+                SkirtSlotOwner dbOwner;
+                if (!catalog.DbOwners.TryGetValue(db, out dbOwner) || !includeFlags.IsOwnerIncluded(dbOwner)) continue;
+
+                permittedStandardDbs.Add(db);
+                List<DynamicBone> list;
+                if (!stdBucketsByOwner.TryGetValue(dbOwner, out list))
                 {
-                    standardSet.Add(db);
-                    GameObject owner = ResolveOwningSlotObject(chaControl, db.gameObject);
-                    if (!stdBuckets.TryGetValue(owner, out var list))
-                    {
-                        list = new List<DynamicBone>();
-                        stdBuckets[owner] = list;
-                        stdOrder.Add(owner);
-                    }
-                    list.Add(db);
+                    list = new List<DynamicBone>();
+                    stdBucketsByOwner[dbOwner] = list;
                 }
+                list.Add(db);
             }
+            SkirtDetectionMergeLogic.SortByOrderKey(permittedStandardDbs, BuildComponentOrderKey);
 
-            var slotByGo = new Dictionary<GameObject, SkirtSlotInfo>();
-            var scannedSlots = new List<SkirtSlotInfo>(catalog.SharedBodySlots);
-            for (int i = 0; i < scannedSlots.Count; i++)
+            // 系統 A の駆動許可スロットと保護観測スロットを分離し、SkirtGroupLogic の分離判定入力を構築する（B1 / B2）。
+            var permittedSharedSlots = new List<SkirtSlotInfo>(catalog.SharedBodySlots.Count);
+            var sharedSlotGroupIds = new List<string>(catalog.SharedBodySlots.Count + catalog.ObservedProtectedSharedSlots.Count);
+            var offReferencedBones = new HashSet<Transform>();
+
+            for (int i = 0; i < catalog.SharedBodySlots.Count; i++)
             {
-                if (scannedSlots[i].SlotRoot != null)
-                    slotByGo[scannedSlots[i].SlotRoot] = scannedSlots[i];
-            }
+                var s = catalog.SharedBodySlots[i];
+                if (s == null) continue;
+                bool permitted = !s.ExcludedByInclude && includeFlags.IsOwnerIncluded(s.Owner);
+                string gid = permitted ? config.ResolveSlotGroupId(s.SlotKey, s.DefaultGroupId) : string.Empty;
+                sharedSlotGroupIds.Add(gid);
 
-            var stdGroups = new List<DetectedSkirtGroup>();
-            var handledDetachedSlots = new HashSet<string>(StringComparer.Ordinal);
-            var handledSharedSlots = new HashSet<string>(StringComparer.Ordinal);
-
-            // 系統 A の全スロットが同じグループに属し、かつ未所属（OFF）が 1 つも無い場合のみ
-            // クローン分離不要（体側 sk_* を直接 1 つの共有インスタンスとして駆動）できる。
-            var sharedSlotGroupIds = new List<string>(scannedSlots.Count);
-            for (int i = 0; i < scannedSlots.Count; i++)
-            {
-                var s = scannedSlots[i];
-                sharedSlotGroupIds.Add(s != null ? config.ResolveSlotGroupId(s.SlotKey, s.DefaultGroupId) : string.Empty);
-            }
-            var sharedPlan = SkirtGroupLogic.ResolveSharedBodyPlan(sharedSlotGroupIds);
-            bool requiresCloneSeparation = sharedPlan.RequiresCloneSeparation;
-            string sharedPrimaryGroupId = sharedPlan.PrimaryGroupId;
-
-            for (int i = 0; i < stdOrder.Count; i++)
-            {
-                var owner = stdOrder[i];
-                var dbs = stdBuckets[owner];
-                if (!slotByGo.TryGetValue(owner, out var slotInfo))
+                if (permitted && !string.IsNullOrEmpty(gid))
                 {
-                    // Owner has DynamicBone on cf_j_sk_* but no active renderer with weighted skirt bones at depth >= 1 (e.g. underwear).
-                    continue;
-                }
-
-                // 未所属（OFF）スロットは SPCR の対象外。
-                string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
-                if (string.IsNullOrEmpty(slotGroupId)) continue;
-
-                if (requiresCloneSeparation)
-                {
-                    // クローン分離生成は直後の CreateCombined ブロックへ一本化する。
-                    // ここで DetachedSlotHandle.Create を呼ぶと二重生成になるため行わない。
-                    continue;
-                }
-
-                string gId = stdOrder.Count == 1 ? "StandardSkirt" : ("StandardSkirt_" + owner.name);
-                var g = BuildGroup(gId, owner, rootBone, dbs, true);
-                if (g != null && g.RootChainTransforms.Count >= 1)
-                {
-                    g.SlotKey = slotInfo.SlotKey;
-                    if (!g.SlotKeys.Contains(slotInfo.SlotKey)) g.SlotKeys.Add(slotInfo.SlotKey);
-                    g.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
-                    g.PhysicsGroupId = slotGroupId;
-                    if (owner != null && !g.ClothObjects.Contains(owner)) g.ClothObjects.Add(owner);
-                    stdGroups.Add(g);
-                    handledSharedSlots.Add(slotInfo.SlotKey);
-                }
-            }
-
-            if (requiresCloneSeparation)
-            {
-                // グループごとに所属系統 A スロット群をまとめて 1 つの DetachedSlotHandle.CreateCombined へまとめる。
-                // これにより未所属スロットは 100% バニラ DynamicBone のまま保護される。
-                var groupsBySlot = new Dictionary<string, List<SkirtSlotInfo>>(StringComparer.Ordinal);
-                var groupOrder = new List<string>();
-                var groupDbs = new Dictionary<string, List<DynamicBone>>(StringComparer.Ordinal);
-                var groupDepth = new Dictionary<string, int>(StringComparer.Ordinal);
-
-                for (int i = 0; i < scannedSlots.Count; i++)
-                {
-                    var s = scannedSlots[i];
-                    if (s == null) continue;
-                    string gid = config.ResolveSlotGroupId(s.SlotKey, s.DefaultGroupId);
-                    if (string.IsNullOrEmpty(gid)) continue;
-
-                    List<SkirtSlotInfo> slotList;
-                    if (!groupsBySlot.TryGetValue(gid, out slotList))
-                    {
-                        slotList = new List<SkirtSlotInfo>();
-                        groupsBySlot[gid] = slotList;
-                        groupOrder.Add(gid);
-                        groupDbs[gid] = new List<DynamicBone>();
-                        groupDepth[gid] = 0;
-                    }
-                    slotList.Add(s);
-
-                    int d = config.GetSlotMaxDepth(s.SlotKey);
-                    if (d >= 2 && d > groupDepth[gid]) groupDepth[gid] = d;
-
-                    if (s.SlotRoot != null && stdBuckets.TryGetValue(s.SlotRoot, out var ownerDbs))
-                    {
-                        var dbList = groupDbs[gid];
-                        for (int k = 0; k < ownerDbs.Count; k++)
-                        {
-                            if (ownerDbs[k] != null && !dbList.Contains(ownerDbs[k])) dbList.Add(ownerDbs[k]);
-                        }
-                    }
-                }
-
-                for (int gi = 0; gi < groupOrder.Count; gi++)
-                {
-                    string gid = groupOrder[gi];
-                    var slotList = groupsBySlot[gid];
-                    if (slotList.Count == 0) continue;
-
-                    int groupDeepest = SkirtSlotScanner.ComputeDeepestReferencedSkirtDepth(slotList);
-                    int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
-                        groupDepth[gid], config.AutoTrimUnweightedTail, groupDeepest);
-                    var origTop = ResolveSkirtTopTransform(slotList[0], groupDbs[gid]);
-                    var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, origTop, minCloneDepth);
-                    if (combinedHandle == null) continue;
-
-                    var sg = BuildDetachedGroup(slotList[0], combinedHandle, origTop, rootBone, groupDbs[gid]);
-                    if (sg != null && sg.RootChainTransforms.Count >= 1)
-                    {
-                        sg.GroupId = "SharedSkirt_" + gid;
-                        sg.PhysicsGroupId = gid;
-                        sg.ExplicitMaxDepth = groupDepth[gid];
-                        for (int i = 0; i < slotList.Count; i++)
-                        {
-                            var s = slotList[i];
-                            if (!sg.SlotKeys.Contains(s.SlotKey)) sg.SlotKeys.Add(s.SlotKey);
-                            if (s.SlotRoot != null && !sg.ClothObjects.Contains(s.SlotRoot)) sg.ClothObjects.Add(s.SlotRoot);
-                            handledSharedSlots.Add(s.SlotKey);
-                        }
-                        if (sg.Colliders.Count == 0 && chaControl.objBodyBone != null)
-                        {
-                            var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
-                            if (bodyCols != null) sg.Colliders.AddRange(bodyCols);
-                        }
-                        result.Add(sg);
-                    }
-                    else
-                    {
-                        combinedHandle.Dispose();
-                    }
-                }
-            }
-            else
-            {
-                // Handle Shared slots that reference cf_j_sk_* without owning a DynamicBone (e.g. Cloth:4 Gloves jacket)
-                for (int i = 0; i < scannedSlots.Count; i++)
-                {
-                    var slotInfo = scannedSlots[i];
-                    if (slotInfo == null || handledSharedSlots.Contains(slotInfo.SlotKey)) continue;
-                    string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
-                    if (string.IsNullOrEmpty(slotGroupId)) continue;
-
-                    if (stdGroups.Count > 0 && stdGroups[0] != null && stdGroups[0].PhysicsGroupId == slotGroupId)
-                    {
-                        if (slotInfo.SlotRoot != null && !stdGroups[0].ClothObjects.Contains(slotInfo.SlotRoot))
-                            stdGroups[0].ClothObjects.Add(slotInfo.SlotRoot);
-                        if (!stdGroups[0].SlotKeys.Contains(slotInfo.SlotKey))
-                            stdGroups[0].SlotKeys.Add(slotInfo.SlotKey);
-                        int d = config.GetSlotMaxDepth(slotInfo.SlotKey);
-                        if (d >= 2 && (stdGroups[0].ExplicitMaxDepth == 0 || d > stdGroups[0].ExplicitMaxDepth))
-                            stdGroups[0].ExplicitMaxDepth = d;
-                        handledSharedSlots.Add(slotInfo.SlotKey);
-                    }
-                    else
-                    {
-                        var sg = BuildSharedSlotGroupWithoutDb(chaControl, slotInfo, rootBone);
-                        if (sg != null && sg.RootChainTransforms.Count >= 1)
-                        {
-                            sg.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
-                            sg.PhysicsGroupId = slotGroupId;
-                            stdGroups.Add(sg);
-                            handledSharedSlots.Add(slotInfo.SlotKey);
-                        }
-                    }
-                }
-            }
-
-            // Also handle slots without their own DynamicBone that belong to a group (clone-separated).
-            for (int i = 0; i < scannedSlots.Count; i++)
-            {
-                var slotInfo = scannedSlots[i];
-                if (slotInfo == null || handledDetachedSlots.Contains(slotInfo.SlotKey)) continue;
-                if (handledSharedSlots.Contains(slotInfo.SlotKey)) continue;
-                string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
-                if (string.IsNullOrEmpty(slotGroupId)) continue;
-
-                int slotExplicitDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
-                int slotDeepest = SkirtSlotScanner.ComputeDeepestReferencedSkirtDepth(slotInfo);
-                int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
-                    slotExplicitDepth, config.AutoTrimUnweightedTail, slotDeepest);
-                var origTop = ResolveSkirtTopTransform(slotInfo, null);
-                var detached = DetachedSlotHandle.Create(slotInfo, origTop, minCloneDepth);
-                if (detached == null) continue;
-
-                var dg = BuildDetachedGroup(slotInfo, detached, origTop, rootBone, null);
-                if (dg != null && dg.RootChainTransforms.Count >= 1)
-                {
-                    dg.ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
-                    dg.PhysicsGroupId = slotGroupId;
-                    if (stdGroups.Count > 0 && stdGroups[0] != null && stdGroups[0].Colliders.Count > 0)
-                    {
-                        dg.Colliders.AddRange(stdGroups[0].Colliders);
-                    }
-                    else if (chaControl.objBodyBone != null)
-                    {
-                        var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
-                        if (bodyCols != null) dg.Colliders.AddRange(bodyCols);
-                    }
-                    result.Add(dg);
-                    handledDetachedSlots.Add(slotInfo.SlotKey);
+                    permittedSharedSlots.Add(s);
                 }
                 else
                 {
-                    detached.Dispose();
+                    foreach (var b in s.ReferencedSkirtBones)
+                    {
+                        if (b != null) offReferencedBones.Add(b);
+                    }
                 }
             }
 
-            // Merge standard groups that share any root skirt bone Transform (e.g. Top+Bot sharing objBodyBone cf_j_sk_*)
-            DetectedSkirtGroup firstMergedShared = null;
-            for (int i = 0; i < stdGroups.Count; i++)
+            // Include OFF・非表示 OFF・不明所有者の保護観測スロットは空所属として分離入力へ渡し、原骨を保護集合へ登録する。
+            for (int i = 0; i < catalog.ObservedProtectedSharedSlots.Count; i++)
             {
-                var gA = stdGroups[i];
-                if (gA == null) continue;
-                var setA = new HashSet<Transform>(gA.RootChainTransforms);
-
-                for (int j = i + 1; j < stdGroups.Count; j++)
+                var obs = catalog.ObservedProtectedSharedSlots[i];
+                if (obs == null) continue;
+                sharedSlotGroupIds.Add(string.Empty);
+                foreach (var b in obs.ReferencedSkirtBones)
                 {
-                    var gB = stdGroups[j];
-                    if (gB == null) continue;
-                    bool sharesBone = false;
-                    for (int k = 0; k < gB.RootChainTransforms.Count; k++)
+                    if (b != null) offReferencedBones.Add(b);
+                }
+            }
+
+            // 系統 B の Include OFF / 未所属スロットの骨も保護集合へ含める。
+            foreach (var b in catalog.ObservedProtectedIndependentBones)
+            {
+                if (b != null) offReferencedBones.Add(b);
+            }
+            for (int i = 0; i < catalog.IndependentSlots.Count; i++)
+            {
+                var ind = catalog.IndependentSlots[i];
+                if (ind == null) continue;
+                bool permitted = !ind.ExcludedByInclude && includeFlags.IsOwnerIncluded(ind.Owner);
+                string gid = permitted ? config.ResolveSlotGroupId(ind.SlotKey, ind.DefaultGroupId) : string.Empty;
+                if (!permitted || string.IsNullOrEmpty(gid))
+                {
+                    for (int r = 0; r < ind.ChainRoots.Count; r++)
                     {
-                        if (setA.Contains(gB.RootChainTransforms[k]))
+                        if (ind.ChainRoots[r] != null) offReferencedBones.Add(ind.ChainRoots[r]);
+                    }
+                }
+            }
+
+            var sharedPlan = SkirtGroupLogic.ResolveSharedBodyPlan(sharedSlotGroupIds);
+            bool requiresCloneSeparation = sharedPlan.RequiresCloneSeparation;
+
+            // B2: 保護原骨集合と保護 DB 集合（設置場所＋実駆動先の両方で検証）を確定する。
+            HashSet<Transform> protectedBones;
+            HashSet<DynamicBone> protectedDbs;
+            SkirtDetectionMergeLogic.ComputeProtectionSets(
+                offReferencedBones,
+                t => t != null ? t.parent : null,
+                t => t != null && IsDirectSkirtBoneName(t.name),
+                catalog.AllObservedDbs,
+                db =>
+                {
+                    SkirtSlotOwner o;
+                    return catalog.DbOwners.TryGetValue(db, out o) ? o : SkirtSlotOwner.Unknown;
+                },
+                includeFlags,
+                db => db != null ? db.m_Root : null,
+                db => CollectDbDrivenList(db),
+                out protectedBones,
+                out protectedDbs);
+
+            // R04: Detect 途中で例外が発生しても生成済み DetachedSlotHandle を全件解放する。
+            using (var detectHandleScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
+            {
+                if (requiresCloneSeparation)
+                {
+                    // グループごとに所属系統 A スロット群をまとめて 1 つの DetachedSlotHandle.CreateCombined へまとめる。
+                    // これにより OFF スロットの原骨および唯一共有 DB は 100% 保護される。
+                    var groupsById = new Dictionary<string, List<SkirtSlotInfo>>(StringComparer.Ordinal);
+                    var groupOrder = new List<string>();
+                    var groupDepth = new Dictionary<string, int>(StringComparer.Ordinal);
+                    var handledSharedSlots = new HashSet<string>(StringComparer.Ordinal);
+
+                    for (int i = 0; i < permittedSharedSlots.Count; i++)
+                    {
+                        var s = permittedSharedSlots[i];
+                        string gid = config.ResolveSlotGroupId(s.SlotKey, s.DefaultGroupId);
+                        if (string.IsNullOrEmpty(gid)) continue;
+
+                        List<SkirtSlotInfo> slotList;
+                        if (!groupsById.TryGetValue(gid, out slotList))
                         {
-                            sharesBone = true;
-                            break;
+                            slotList = new List<SkirtSlotInfo>();
+                            groupsById[gid] = slotList;
+                            groupOrder.Add(gid);
+                            groupDepth[gid] = 0;
+                        }
+                        slotList.Add(s);
+
+                        int d = config.GetSlotMaxDepth(s.SlotKey);
+                        if (d >= 2 && d > groupDepth[gid]) groupDepth[gid] = d;
+                    }
+
+                    groupOrder.Sort(StringComparer.Ordinal);
+
+                    for (int gi = 0; gi < groupOrder.Count; gi++)
+                    {
+                        string gid = groupOrder[gi];
+                        var slotList = groupsById[gid];
+                        if (slotList.Count == 0) continue;
+                        slotList.Sort((a, b) => string.CompareOrdinal(a.SlotKey, b.SlotKey));
+
+                        var origRoots = ExtractReferencedRootSkirtBones(slotList);
+                        List<DynamicBone> refDbs;
+                        List<DynamicBone> ownedDbs;
+                        ResolveDetachedReferenceAndOwnedDbs(
+                            slotList, origRoots, stdBucketsByOwner, catalog.AllStandardDbs, protectedDbs,
+                            out refDbs, out ownedDbs);
+
+                        int groupDeepest = SkirtSlotScanner.ComputeDeepestReferencedSkirtDepth(slotList);
+                        int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
+                            groupDepth[gid], config.AutoTrimUnweightedTail, groupDeepest);
+                        var origTop = ResolveSkirtTopTransform(slotList[0], refDbs);
+                        var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, origTop, minCloneDepth);
+                        if (combinedHandle == null)
+                        {
+                            SpcrSkirtPlugin.Log?.LogInfo(
+                                $"[Detect] CreateCombined failed for group '{gid}'; falling back to per-slot detached check.");
+                            continue;
+                        }
+                        detectHandleScope.Track(combinedHandle);
+
+                        var sg = BuildDetachedGroup(
+                            slotList, combinedHandle, origTop, rootBone, refDbs, ownedDbs, chaControl,
+                            "SharedSkirt_" + gid, gid, groupDepth[gid]);
+                        if (sg != null && sg.RootChainTransforms.Count >= 1)
+                        {
+                            for (int i = 0; i < slotList.Count; i++) handledSharedSlots.Add(slotList[i].SlotKey);
+                            result.Add(sg);
+                        }
+                        else
+                        {
+                            detectHandleScope.MarkTransferred(combinedHandle);
+                            combinedHandle.Dispose();
                         }
                     }
 
-                    if (sharesBone)
+                    // CreateCombined 失敗時の個別再試行（B2 / R03: 保護検査＋原根からの担当 DB 解決を必ず通す）。
+                    for (int i = 0; i < permittedSharedSlots.Count; i++)
                     {
-                        MergeGroups(gA, gB, rootBone);
-                        stdGroups[j] = null;
-                        setA = new HashSet<Transform>(gA.RootChainTransforms);
+                        var slotInfo = permittedSharedSlots[i];
+                        if (slotInfo == null || handledSharedSlots.Contains(slotInfo.SlotKey)) continue;
+                        string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
+                        if (string.IsNullOrEmpty(slotGroupId)) continue;
+
+                        var singleList = new List<SkirtSlotInfo> { slotInfo };
+                        var slotOrigRoots = ExtractReferencedRootSkirtBones(singleList);
+                        List<DynamicBone> slotRefDbs;
+                        List<DynamicBone> slotOwnedDbs;
+                        ResolveDetachedReferenceAndOwnedDbs(
+                            singleList, slotOrigRoots, stdBucketsByOwner, catalog.AllStandardDbs, protectedDbs,
+                            out slotRefDbs, out slotOwnedDbs);
+
+                        int slotExplicitDepth = config.GetSlotMaxDepth(slotInfo.SlotKey);
+                        int slotDeepest = SkirtSlotScanner.ComputeDeepestReferencedSkirtDepth(slotInfo);
+                        int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
+                            slotExplicitDepth, config.AutoTrimUnweightedTail, slotDeepest);
+                        var origTop = ResolveSkirtTopTransform(slotInfo, slotRefDbs);
+                        var detached = DetachedSlotHandle.Create(slotInfo, origTop, minCloneDepth);
+                        if (detached == null)
+                        {
+                            SpcrSkirtPlugin.Log?.LogWarning(
+                                $"[Detect] Skipped shared slot '{slotInfo.SlotKey}' because safe clone separation failed.");
+                            continue;
+                        }
+                        detectHandleScope.Track(detached);
+
+                        var dg = BuildDetachedGroup(
+                            singleList, detached, origTop, rootBone, slotRefDbs, slotOwnedDbs, chaControl,
+                            "DetachedSkirt_" + slotInfo.SlotKey, slotGroupId, slotExplicitDepth);
+                        if (dg != null && dg.RootChainTransforms.Count >= 1)
+                        {
+                            handledSharedSlots.Add(slotInfo.SlotKey);
+                            result.Add(dg);
+                        }
+                        else
+                        {
+                            detectHandleScope.MarkTransferred(detached);
+                            detached.Dispose();
+                        }
                     }
                 }
-                if (firstMergedShared == null) firstMergedShared = gA;
-                result.Add(gA);
-            }
-
-            // If SPCR drives body cf_j_sk_*/cm_j_sk_* directly via a Shared group, ensure no Exclude/filtered slot's
-            // DynamicBone fights it. Only when such a non-cloned group exists: adding the whole standardSet to a
-            // clone-driven group would also stop the vanilla DynamicBone of a slot the user set to Exclude.
-            if (firstMergedShared != null)
-            {
-                var existingDbs = new HashSet<DynamicBone>(firstMergedShared.SourceDynamicBones);
-                foreach (var db in standardSet)
+                else
                 {
-                    if (db != null && existingDbs.Add(db))
+                    // B3 / B4: 未分離共有スロットは DB なしも含め先に根集合を算出し、
+                    // 同一 PhysicsGroupId 内の連結成分を 1 回で統合・決定論的全順序で集約する。
+                    // stdGroups[0] 先頭依存と standardSet 全件集中を完全に廃止。
+                    var mergeUnits = new List<SkirtMergeUnit<Transform, GameObject, SkinnedMeshRenderer, DynamicBone, DynamicBoneCollider>>();
+                    for (int i = 0; i < permittedSharedSlots.Count; i++)
                     {
-                        firstMergedShared.SourceDynamicBones.Add(db);
+                        var slotInfo = permittedSharedSlots[i];
+                        if (slotInfo == null) continue;
+                        string slotGroupId = config.ResolveSlotGroupId(slotInfo.SlotKey, slotInfo.DefaultGroupId);
+                        if (string.IsNullOrEmpty(slotGroupId)) continue;
+
+                        List<DynamicBone> ownerDbs;
+                        stdBucketsByOwner.TryGetValue(slotInfo.Owner, out ownerDbs);
+
+                        var slotRoots = ExtractStandardSlotRoots(slotInfo, ownerDbs);
+                        if (slotRoots.Count == 0) continue;
+
+                        // B2 防御チェック: 保護原骨と交差する未分離スロットは安全のためスキップ。
+                        bool hitsProtected = false;
+                        for (int r = 0; r < slotRoots.Count; r++)
+                        {
+                            if (protectedBones.Contains(slotRoots[r]))
+                            {
+                                hitsProtected = true;
+                                break;
+                            }
+                        }
+                        if (hitsProtected)
+                        {
+                            SpcrSkirtPlugin.Log?.LogWarning(
+                                $"[Detect] Skipped unseparated shared slot '{slotInfo.SlotKey}' because it references a protected bone.");
+                            continue;
+                        }
+
+                        var unit = new SkirtMergeUnit<Transform, GameObject, SkinnedMeshRenderer, DynamicBone, DynamicBoneCollider>
+                        {
+                            SlotKey = slotInfo.SlotKey,
+                            PhysicsGroupId = slotGroupId,
+                            ExplicitMaxDepth = config.GetSlotMaxDepth(slotInfo.SlotKey),
+                            ClothObject = slotInfo.SlotRoot
+                        };
+                        unit.Roots.AddRange(slotRoots);
+                        unit.Renderers.AddRange(slotInfo.SkirtRenderers);
+                        if (ownerDbs != null) unit.DirectDbs.AddRange(ownerDbs);
+                        mergeUnits.Add(unit);
+                    }
+
+                    var mergedComponents = SkirtDetectionMergeLogic.MergeConnectedComponents(
+                        mergeUnits,
+                        permittedStandardDbs,
+                        protectedDbs,
+                        db => db != null ? db.m_Root : null,
+                        db => db != null ? db.m_Colliders : null,
+                        t => t != null ? t.parent : null,
+                        BuildTransformOrderKey,
+                        BuildGameObjectOrderKey,
+                        BuildComponentOrderKey,
+                        BuildComponentOrderKey,
+                        BuildComponentOrderKey);
+
+                    for (int c = 0; c < mergedComponents.Count; c++)
+                    {
+                        var comp = mergedComponents[c];
+                        if (comp == null || comp.Roots.Count == 0) continue;
+
+                        var g = BuildMergedStandardGroup(chaControl, comp, rootBone);
+                        if (g != null && g.RootChainTransforms.Count >= 1)
+                        {
+                            result.Add(g);
+                        }
                     }
                 }
-            }
 
-            // 4. System B: independent bone groups (clothes / accessory slots). No bone cloning is required;
-            // Custom (internal Detach) only selects a per-slot preset / physics override. Default Exclude slots
-            // (including EnableModHeuristic=false) can still be opted in explicitly by the user.
-            {
+                // 4. System B: independent bone groups (clothes / accessory slots). Never re-merged with System A.
                 for (int i = 0; i < catalog.IndependentSlots.Count; i++)
                 {
                     var slot = catalog.IndependentSlots[i];
-                    if (slot == null) continue;
+                    if (slot == null || slot.ExcludedByInclude || !includeFlags.IsOwnerIncluded(slot.Owner)) continue;
                     string slotGroupId = config.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
                     if (string.IsNullOrEmpty(slotGroupId)) continue;
-                    var modGroup = BuildIndependentGroup(slot, config, rootBone);
+                    var modGroup = BuildIndependentGroup(slot, config, rootBone, protectedBones, protectedDbs);
                     if (modGroup != null && modGroup.RootChainTransforms.Count >= 1)
                     {
                         result.Add(modGroup);
                     }
                 }
+
+                detectHandleScope.MarkAllTransferred();
             }
 
             return result;
+        }
+
+        private static List<Transform> CollectDbDrivenList(DynamicBone db)
+        {
+            var set = new HashSet<Transform>();
+            CollectDbDrivenTransforms(db, set);
+            return new List<Transform>(set);
+        }
+
+        private static List<Transform> ExtractReferencedRootSkirtBones(IList<SkirtSlotInfo> slots)
+        {
+            var rootSet = new HashSet<Transform>();
+            var roots = new List<Transform>();
+            if (slots == null) return roots;
+            for (int s = 0; s < slots.Count; s++)
+            {
+                var slot = slots[s];
+                if (slot == null) continue;
+                foreach (var bone in slot.ReferencedSkirtBones)
+                {
+                    var cur = bone;
+                    while (cur != null && cur.parent != null && SkirtSlotScanner.IsBodySkirtBoneName(cur.parent.name))
+                    {
+                        cur = cur.parent;
+                    }
+                    if (cur != null && cur.childCount > 0 && rootSet.Add(cur))
+                    {
+                        roots.Add(cur);
+                    }
+                }
+            }
+            SkirtDetectionMergeLogic.SortByOrderKey(roots, BuildTransformOrderKey);
+            return roots;
+        }
+
+        private static List<Transform> ExtractStandardSlotRoots(SkirtSlotInfo slotInfo, List<DynamicBone> ownerDbs)
+        {
+            var seenRoots = new HashSet<Transform>();
+            var roots = new List<Transform>();
+
+            if (ownerDbs != null && ownerDbs.Count > 0)
+            {
+                for (int d = 0; d < ownerDbs.Count; d++)
+                {
+                    var db = ownerDbs[d];
+                    if (db == null || db.m_Root == null) continue;
+
+                    if (!IsDirectSkirtBoneName(db.m_Root.name) && db.m_Root.childCount >= 2)
+                    {
+                        int skirtChildCount = 0;
+                        for (int c = 0; c < db.m_Root.childCount; c++)
+                        {
+                            if (HasSkirtBoneName(db.m_Root.GetChild(c))) skirtChildCount++;
+                        }
+                        if (skirtChildCount >= 2)
+                        {
+                            for (int c = 0; c < db.m_Root.childCount; c++)
+                            {
+                                var child = UnwrapDummySkirtRoot(db.m_Root.GetChild(c));
+                                if (HasSkirtBoneName(child) && seenRoots.Add(child)) roots.Add(child);
+                            }
+                            continue;
+                        }
+                    }
+
+                    var root = UnwrapDummySkirtRoot(db.m_Root);
+                    if (root != null && seenRoots.Add(root)) roots.Add(root);
+                }
+            }
+
+            if (roots.Count == 0 && slotInfo != null)
+            {
+                var refRoots = ExtractReferencedRootSkirtBones(new List<SkirtSlotInfo> { slotInfo });
+                for (int i = 0; i < refRoots.Count; i++)
+                {
+                    if (seenRoots.Add(refRoots[i])) roots.Add(refRoots[i]);
+                }
+            }
+
+            SkirtDetectionMergeLogic.SortByOrderKey(roots, BuildTransformOrderKey);
+            return roots;
+        }
+
+        /// <summary>
+        /// B2 / R03: 複製グループ（CreateCombined および個別再試行）の原根から参照用 DB と停止所有 DB を分離決定する。
+        /// 保護 DB はフィルタ／コライダー参照のみに含め、停止・復元・FK 再停止の所有権から除外する。
+        /// </summary>
+        private static void ResolveDetachedReferenceAndOwnedDbs(
+            IList<SkirtSlotInfo> slotList,
+            IList<Transform> origRoots,
+            Dictionary<SkirtSlotOwner, List<DynamicBone>> stdBucketsByOwner,
+            List<DynamicBone> allStandardDbs,
+            HashSet<DynamicBone> protectedDbs,
+            out List<DynamicBone> refDbs,
+            out List<DynamicBone> ownedDbs)
+        {
+            refDbs = new List<DynamicBone>();
+            ownedDbs = new List<DynamicBone>();
+            var seenRef = new HashSet<DynamicBone>();
+
+            // 1. 該当スロット自身が所有する許可済み標準 DB を優先収集。
+            if (slotList != null && stdBucketsByOwner != null)
+            {
+                for (int i = 0; i < slotList.Count; i++)
+                {
+                    var s = slotList[i];
+                    if (s == null) continue;
+                    List<DynamicBone> ownerDbs;
+                    if (!stdBucketsByOwner.TryGetValue(s.Owner, out ownerDbs)) continue;
+                    for (int k = 0; k < ownerDbs.Count; k++)
+                    {
+                        var db = ownerDbs[k];
+                        if (db != null && seenRef.Add(db)) refDbs.Add(db);
+                    }
+                }
+            }
+
+            // 2. 原根を駆動する標準 DB（別スロット所有・保護 DB 含む）をフィルタ／コライダー参照用に補完する（R03）。
+            if (allStandardDbs != null && origRoots != null && origRoots.Count > 0)
+            {
+                for (int d = 0; d < allStandardDbs.Count; d++)
+                {
+                    var db = allStandardDbs[d];
+                    if (db == null || db.m_Root == null || seenRef.Contains(db)) continue;
+                    bool coversAny = false;
+                    for (int r = 0; r < origRoots.Count; r++)
+                    {
+                        if (SkirtDetectionMergeLogic.IsSameOrDescendant(origRoots[r], db.m_Root, t => t != null ? t.parent : null))
+                        {
+                            coversAny = true;
+                            break;
+                        }
+                    }
+                    if (coversAny && seenRef.Add(db)) refDbs.Add(db);
+                }
+            }
+
+            SkirtDetectionMergeLogic.SortByOrderKey(refDbs, BuildComponentOrderKey);
+
+            // 3. 停止・復元所有 DB は保護集合外かつ原根と交差する DB のみ（B2）。
+            for (int i = 0; i < refDbs.Count; i++)
+            {
+                var db = refDbs[i];
+                if (db == null || (protectedDbs != null && protectedDbs.Contains(db))) continue;
+                bool coversAny = false;
+                if (origRoots != null && db.m_Root != null)
+                {
+                    for (int r = 0; r < origRoots.Count; r++)
+                    {
+                        if (SkirtDetectionMergeLogic.IsSameOrDescendant(origRoots[r], db.m_Root, t => t != null ? t.parent : null))
+                        {
+                            coversAny = true;
+                            break;
+                        }
+                    }
+                }
+                if (coversAny) ownedDbs.Add(db);
+            }
+            SkirtDetectionMergeLogic.SortByOrderKey(ownedDbs, BuildComponentOrderKey);
+        }
+
+        private static DetectedSkirtGroup BuildMergedStandardGroup(
+            ChaControl chaControl,
+            SkirtMergedComponent<Transform, GameObject, SkinnedMeshRenderer, DynamicBone, DynamicBoneCollider> comp,
+            Transform fallbackRootBone)
+        {
+            string groupId = string.IsNullOrEmpty(comp.RepresentativeSlotKey)
+                ? "StandardSkirt"
+                : ("StandardSkirt_" + comp.RepresentativeSlotKey);
+
+            var group = new DetectedSkirtGroup
+            {
+                GroupId = groupId,
+                SlotKey = comp.RepresentativeSlotKey,
+                PhysicsGroupId = comp.PhysicsGroupId,
+                ExplicitMaxDepth = comp.ExplicitMaxDepth,
+                ClothObject = comp.RepresentativeClothObject,
+                IsStandardSkirt = true,
+                Kind = SkirtSlotKind.SharedBodySkirt,
+                HasExplicitOwnedDynamicBones = true,
+                HasPermittedRenderers = true
+            };
+
+            group.SlotKeys.AddRange(comp.SlotKeys);
+            group.ClothObjects.AddRange(comp.ClothObjects);
+            group.PermittedRenderers.AddRange(comp.Renderers);
+            group.SourceDynamicBones.AddRange(comp.ReferenceDbs);
+            group.OwnedDynamicBones.AddRange(comp.OwnedDbs);
+            group.RootChainTransforms.AddRange(comp.Roots);
+            group.Colliders.AddRange(comp.Colliders);
+
+            if (group.Colliders.Count == 0 && chaControl != null && chaControl.objBodyBone != null)
+            {
+                var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
+                if (bodyCols != null)
+                {
+                    var seenCols = new HashSet<DynamicBoneCollider>();
+                    for (int i = 0; i < bodyCols.Length; i++)
+                    {
+                        if (bodyCols[i] != null && seenCols.Add(bodyCols[i])) group.Colliders.Add(bodyCols[i]);
+                    }
+                    SkirtDetectionMergeLogic.SortByOrderKey(group.Colliders, BuildComponentOrderKey);
+                }
+            }
+
+            if (group.RootChainTransforms.Count < 2)
+            {
+                if (group.RootChainTransforms.Count == 1)
+                {
+                    var chainRoot = group.RootChainTransforms[0];
+                    var parent = chainRoot != null ? chainRoot.parent : null;
+                    group.RootBone = parent ?? fallbackRootBone;
+                    group.AutoIsLoop = false;
+                    group.DetectedTopology = SkirtChainTopology.OpenSheet;
+                }
+                return group;
+            }
+
+            group.RootBone = ResolveGroupRootBone(group.RootChainTransforms, fallbackRootBone);
+            AnalyzeChains(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary, out _, out SkirtChainTopology topo);
+            group.AutoIsLoop = autoLoop;
+            group.DetectedTopology = topo;
+            group.RadialSortSummary = sortSummary;
+            return group;
         }
 
         public static HashSet<Transform> CollectHairTransforms(ChaControl chaControl)
@@ -378,120 +626,6 @@ namespace SPCRSkirt.Core
                 if (r != null && tr.IsChildOf(r)) return true;
             }
             return false;
-        }
-
-        private static GameObject ResolveOwningSlotObject(ChaControl chaControl, GameObject dbGo)
-        {
-            if (chaControl.objClothes != null)
-            {
-                for (int i = 0; i < chaControl.objClothes.Length; i++)
-                {
-                    var c = chaControl.objClothes[i];
-                    if (c != null && dbGo.transform.IsChildOf(c.transform)) return c;
-                }
-            }
-            if (chaControl.objAccessory != null)
-            {
-                for (int i = 0; i < chaControl.objAccessory.Length; i++)
-                {
-                    var a = chaControl.objAccessory[i];
-                    if (a != null && dbGo.transform.IsChildOf(a.transform)) return a;
-                }
-            }
-            return dbGo;
-        }
-
-        private static DetectedSkirtGroup BuildGroup(
-            string groupId,
-            GameObject clothObj,
-            Transform rootBone,
-            List<DynamicBone> dbs,
-            bool isStandard)
-        {
-            var group = new DetectedSkirtGroup
-            {
-                GroupId = groupId,
-                ClothObject = clothObj,
-                RootBone = rootBone,
-                IsStandardSkirt = isStandard
-            };
-
-            var seenRoots = new HashSet<Transform>();
-            var seenColliders = new HashSet<DynamicBoneCollider>();
-
-            foreach (var db in dbs)
-            {
-                if (db == null || db.m_Root == null) continue;
-                group.SourceDynamicBones.Add(db);
-
-                if (isStandard && !IsDirectSkirtBoneName(db.m_Root.name) && db.m_Root.childCount >= 2)
-                {
-                    int skirtChildCount = 0;
-                    for (int c = 0; c < db.m_Root.childCount; c++)
-                    {
-                        if (HasSkirtBoneName(db.m_Root.GetChild(c))) skirtChildCount++;
-                    }
-                    if (skirtChildCount >= 2)
-                    {
-                        for (int c = 0; c < db.m_Root.childCount; c++)
-                        {
-                            var child = UnwrapDummySkirtRoot(db.m_Root.GetChild(c));
-                            if (HasSkirtBoneName(child) && seenRoots.Add(child))
-                            {
-                                group.RootChainTransforms.Add(child);
-                            }
-                        }
-                    }
-                    else
-                    {
-                        var root = UnwrapDummySkirtRoot(db.m_Root);
-                        if (seenRoots.Add(root))
-                        {
-                            group.RootChainTransforms.Add(root);
-                        }
-                    }
-                }
-                else
-                {
-                    var root = isStandard ? UnwrapDummySkirtRoot(db.m_Root) : db.m_Root;
-                    if (seenRoots.Add(root))
-                    {
-                        group.RootChainTransforms.Add(root);
-                    }
-                }
-
-                if (db.m_Colliders != null)
-                {
-                    for (int i = 0; i < db.m_Colliders.Count; i++)
-                    {
-                        var col = db.m_Colliders[i];
-                        if (col != null && seenColliders.Add(col))
-                        {
-                            group.Colliders.Add(col);
-                        }
-                    }
-                }
-            }
-
-            if (group.RootChainTransforms.Count < 2)
-            {
-                // 1 本鎖（ChainCount == 1）は手動登録解禁のため RootBone を必ず解決する。
-                // 横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints は SkirtSpcrInstance 側で強制 OFF。
-                if (group.RootChainTransforms.Count == 1)
-                {
-                    var chainRoot = group.RootChainTransforms[0];
-                    var parent = chainRoot != null ? chainRoot.parent : null;
-                    group.RootBone = parent ?? rootBone;
-                    group.AutoIsLoop = false;
-                }
-                return group;
-            }
-
-            group.RootBone = ResolveGroupRootBone(group.RootChainTransforms, rootBone);
-            SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);
-            group.AutoIsLoop = autoLoop;
-            group.RadialSortSummary = sortSummary;
-            return group;
         }
 
         private static Transform ResolveSkirtTopTransform(SkirtSlotInfo slotInfo, List<DynamicBone> dbs)
@@ -539,29 +673,72 @@ namespace SPCRSkirt.Core
         }
 
         private static DetectedSkirtGroup BuildDetachedGroup(
-            SkirtSlotInfo slotInfo,
+            IList<SkirtSlotInfo> slots,
             DetachedSlotHandle detached,
             Transform origTop,
             Transform fallbackRootBone,
-            List<DynamicBone> dbs)
+            List<DynamicBone> refDbs,
+            List<DynamicBone> ownedDbs,
+            ChaControl chaControl,
+            string groupId,
+            string physicsGroupId,
+            int explicitMaxDepth)
         {
+            if (slots == null || slots.Count == 0 || detached == null) return null;
+
+            var slotKeys = new List<string>();
+            var clothObjects = new List<GameObject>();
+            var clothByKey = new Dictionary<string, GameObject>(StringComparer.Ordinal);
+            var seenKeys = new HashSet<string>(StringComparer.Ordinal);
+            var seenCloths = new HashSet<GameObject>();
+
+            for (int i = 0; i < slots.Count; i++)
+            {
+                var s = slots[i];
+                if (s == null) continue;
+                if (!string.IsNullOrEmpty(s.SlotKey) && seenKeys.Add(s.SlotKey))
+                {
+                    slotKeys.Add(s.SlotKey);
+                    if (s.SlotRoot != null && !clothByKey.ContainsKey(s.SlotKey))
+                        clothByKey[s.SlotKey] = s.SlotRoot;
+                }
+                if (s.SlotRoot != null && seenCloths.Add(s.SlotRoot))
+                {
+                    clothObjects.Add(s.SlotRoot);
+                }
+            }
+
+            slotKeys.Sort(StringComparer.Ordinal);
+            SkirtDetectionMergeLogic.SortByOrderKey(clothObjects, BuildGameObjectOrderKey);
+
+            string repKey = slotKeys.Count > 0 ? slotKeys[0] : string.Empty;
+            GameObject repCloth = null;
+            if (!string.IsNullOrEmpty(repKey)) clothByKey.TryGetValue(repKey, out repCloth);
+            if (repCloth == null && clothObjects.Count > 0) repCloth = clothObjects[0];
+
             var group = new DetectedSkirtGroup
             {
-                GroupId = "DetachedSkirt_" + slotInfo.SlotKey,
-                SlotKey = slotInfo.SlotKey,
-                ClothObject = slotInfo.SlotRoot,
+                GroupId = groupId,
+                SlotKey = repKey,
+                PhysicsGroupId = physicsGroupId,
+                ExplicitMaxDepth = explicitMaxDepth >= 2 ? explicitMaxDepth : 0,
+                ClothObject = repCloth,
                 DetachedHandle = detached,
-                IsStandardSkirt = true
+                IsStandardSkirt = true,
+                Kind = SkirtSlotKind.SharedBodySkirt,
+                HasExplicitOwnedDynamicBones = true,
+                HasPermittedRenderers = true
             };
-            if (!string.IsNullOrEmpty(slotInfo.SlotKey)) group.SlotKeys.Add(slotInfo.SlotKey);
-            if (slotInfo.SlotRoot != null) group.ClothObjects.Add(slotInfo.SlotRoot);
+            group.SlotKeys.AddRange(slotKeys);
+            group.ClothObjects.AddRange(clothObjects);
+            group.PermittedRenderers.AddRange(detached.Renderers);
 
-            if (dbs != null)
+            var seenCols = new HashSet<DynamicBoneCollider>();
+            if (refDbs != null)
             {
-                var seenCols = new HashSet<DynamicBoneCollider>();
-                for (int i = 0; i < dbs.Count; i++)
+                for (int i = 0; i < refDbs.Count; i++)
                 {
-                    var db = dbs[i];
+                    var db = refDbs[i];
                     if (db == null) continue;
                     group.SourceDynamicBones.Add(db);
                     if (db.m_Colliders != null)
@@ -574,6 +751,25 @@ namespace SPCRSkirt.Core
                     }
                 }
             }
+            if (ownedDbs != null)
+            {
+                for (int i = 0; i < ownedDbs.Count; i++)
+                {
+                    if (ownedDbs[i] != null) group.OwnedDynamicBones.Add(ownedDbs[i]);
+                }
+            }
+            if (group.Colliders.Count == 0 && chaControl != null && chaControl.objBodyBone != null)
+            {
+                var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
+                if (bodyCols != null)
+                {
+                    for (int i = 0; i < bodyCols.Length; i++)
+                    {
+                        if (bodyCols[i] != null && seenCols.Add(bodyCols[i])) group.Colliders.Add(bodyCols[i]);
+                    }
+                }
+            }
+            SkirtDetectionMergeLogic.SortByOrderKey(group.Colliders, BuildComponentOrderKey);
 
             for (int i = 0; i < detached.ChainRoots.Count; i++)
             {
@@ -583,130 +779,27 @@ namespace SPCRSkirt.Core
                     group.RootChainTransforms.Add(chainRoot);
                 }
             }
+            SkirtDetectionMergeLogic.SortByOrderKey(group.RootChainTransforms, BuildTransformOrderKey);
 
             if (group.RootChainTransforms.Count < 2)
             {
-                // 1 本鎖は手動登録解禁のため RootBone を必ず解決する（N4）。
                 if (group.RootChainTransforms.Count == 1)
                 {
                     var chainRoot = group.RootChainTransforms[0];
                     var parent = chainRoot != null ? chainRoot.parent : null;
                     group.RootBone = origTop ?? parent ?? fallbackRootBone;
                     group.AutoIsLoop = false;
+                    group.DetectedTopology = SkirtChainTopology.OpenSheet;
                 }
                 return group;
             }
 
             group.RootBone = origTop != null ? origTop : ResolveGroupRootBone(group.RootChainTransforms, fallbackRootBone);
-            SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);
+            AnalyzeChains(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary, out _, out SkirtChainTopology topo);
             group.AutoIsLoop = autoLoop;
+            group.DetectedTopology = topo;
             group.RadialSortSummary = sortSummary;
             return group;
-        }
-
-        private static DetectedSkirtGroup BuildSharedSlotGroupWithoutDb(
-            ChaControl chaControl,
-            SkirtSlotInfo slotInfo,
-            Transform fallbackRootBone)
-        {
-            var group = new DetectedSkirtGroup
-            {
-                GroupId = "StandardSkirt_" + slotInfo.SlotKey,
-                SlotKey = slotInfo.SlotKey,
-                ClothObject = slotInfo.SlotRoot,
-                IsStandardSkirt = true
-            };
-            if (!string.IsNullOrEmpty(slotInfo.SlotKey)) group.SlotKeys.Add(slotInfo.SlotKey);
-            if (slotInfo.SlotRoot != null) group.ClothObjects.Add(slotInfo.SlotRoot);
-
-            var rootSet = new HashSet<Transform>();
-            foreach (var bone in slotInfo.ReferencedSkirtBones)
-            {
-                var cur = bone;
-                while (cur != null && cur.parent != null && SkirtSlotScanner.IsBodySkirtBoneName(cur.parent.name))
-                {
-                    cur = cur.parent;
-                }
-                if (cur != null && cur.childCount > 0 && rootSet.Add(cur))
-                {
-                    group.RootChainTransforms.Add(cur);
-                }
-            }
-
-            if (group.RootChainTransforms.Count < 2)
-            {
-                // 1 本鎖は手動登録解禁のため RootBone を必ず解決する（N4）。
-                if (group.RootChainTransforms.Count == 1)
-                {
-                    var chainRoot = group.RootChainTransforms[0];
-                    var parent = chainRoot != null ? chainRoot.parent : null;
-                    group.RootBone = ResolveSkirtTopTransform(slotInfo, null) ?? parent ?? fallbackRootBone;
-                    group.AutoIsLoop = false;
-                }
-                return group;
-            }
-
-            if (chaControl != null && chaControl.objBodyBone != null)
-            {
-                var bodyCols = chaControl.objBodyBone.GetComponentsInChildren<DynamicBoneCollider>(true);
-                if (bodyCols != null) group.Colliders.AddRange(bodyCols);
-            }
-
-            group.RootBone = ResolveSkirtTopTransform(slotInfo, null) ?? ResolveGroupRootBone(group.RootChainTransforms, fallbackRootBone);
-            SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool autoLoop, out string sortSummary);
-            group.AutoIsLoop = autoLoop;
-            group.RadialSortSummary = sortSummary;
-            return group;
-        }
-
-        private static void MergeGroups(DetectedSkirtGroup target, DetectedSkirtGroup source, Transform rootBone)
-        {
-            for (int i = 0; i < source.SlotKeys.Count; i++)
-            {
-                var sk = source.SlotKeys[i];
-                if (!string.IsNullOrEmpty(sk) && !target.SlotKeys.Contains(sk))
-                    target.SlotKeys.Add(sk);
-            }
-            if (source.ExplicitMaxDepth >= 2 && (target.ExplicitMaxDepth == 0 || source.ExplicitMaxDepth > target.ExplicitMaxDepth))
-                target.ExplicitMaxDepth = source.ExplicitMaxDepth;
-
-            for (int i = 0; i < source.ClothObjects.Count; i++)
-            {
-                var co = source.ClothObjects[i];
-                if (co != null && !target.ClothObjects.Contains(co))
-                    target.ClothObjects.Add(co);
-            }
-            if (source.ClothObject != null && !target.ClothObjects.Contains(source.ClothObject))
-                target.ClothObjects.Add(source.ClothObject);
-
-            var seenDbs = new HashSet<DynamicBone>(target.SourceDynamicBones);
-            for (int i = 0; i < source.SourceDynamicBones.Count; i++)
-            {
-                var db = source.SourceDynamicBones[i];
-                if (db != null && seenDbs.Add(db)) target.SourceDynamicBones.Add(db);
-            }
-
-            var seenRoots = new HashSet<Transform>(target.RootChainTransforms);
-            for (int i = 0; i < source.RootChainTransforms.Count; i++)
-            {
-                var r = source.RootChainTransforms[i];
-                if (r != null && seenRoots.Add(r)) target.RootChainTransforms.Add(r);
-            }
-
-            var seenCols = new HashSet<DynamicBoneCollider>(target.Colliders);
-            for (int i = 0; i < source.Colliders.Count; i++)
-            {
-                var c = source.Colliders[i];
-                if (c != null && seenCols.Add(c)) target.Colliders.Add(c);
-            }
-
-            if (target.RootChainTransforms.Count >= 2)
-            {
-                target.RootBone = ResolveGroupRootBone(target.RootChainTransforms, rootBone);
-                SortChainsRadially(target.RootChainTransforms, target.RootBone, out bool autoLoop, out string sortSummary);
-                target.AutoIsLoop = autoLoop;
-                target.RadialSortSummary = sortSummary;
-            }
         }
 
         private static Transform ResolveModBucketParent(Transform root, GameObject owner)

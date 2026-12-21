@@ -188,6 +188,7 @@ namespace SPCRSkirt.UI
             for (int i = 0; i < slots.Count; i++)
             {
                 var slot = slots[i];
+                if (!IsSlotSelectableInUi(cfg, slot)) continue;
                 string gid = cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
                 if (!string.Equals(gid, _selectedGroupId, StringComparison.Ordinal)) continue;
                 inGroupTotal++;
@@ -240,6 +241,7 @@ namespace SPCRSkirt.UI
             for (int i = 0; i < slots.Count; i++)
             {
                 var slot = slots[i];
+                if (!IsSlotSelectableInUi(cfg, slot)) continue;
                 if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
                 if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
                 if (IsSingleChainSlot(slot)) singleChainCount++;
@@ -286,6 +288,7 @@ namespace SPCRSkirt.UI
                         for (int i = 0; i < slots.Count; i++)
                         {
                             var slot = slots[i];
+                            if (!IsSlotSelectableInUi(cfg, slot)) continue;
                             if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
                             if (IsSingleChainSlot(slot)) continue;
                             if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
@@ -311,6 +314,7 @@ namespace SPCRSkirt.UI
                         for (int i = 0; i < slots.Count; i++)
                         {
                             var slot = slots[i];
+                            if (!IsSlotSelectableInUi(cfg, slot)) continue;
                             if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
                             if (!IsSingleChainSlot(slot)) continue;
                             if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
@@ -593,12 +597,21 @@ namespace SPCRSkirt.UI
             return groupId;
         }
 
+        /// <summary>B1: Include OFF 対象を所属中・再割当可能と誤表示しないための UI ゲート。</summary>
+        private static bool IsSlotSelectableInUi(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            if (cfg == null || slot == null) return false;
+            var flags = new SkirtIncludeFlags(cfg.IncludeTopClothes, cfg.IncludeBotClothes, cfg.IncludeAccessorySkirts);
+            return SkirtDetectionMergeLogic.IsSlotActiveInUi(slot.Owner, slot.SlotKey, flags, slot.ExcludedByInclude);
+        }
+
         private void SelectFirstSlotInGroup(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots, string groupId)
         {
             if (slots != null)
             {
                 for (int i = 0; i < slots.Count; i++)
                 {
+                    if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                     if (string.Equals(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId), groupId, StringComparison.Ordinal))
                     {
                         _selectedSlotKey = slots[i].SlotKey;
@@ -615,6 +628,7 @@ namespace SPCRSkirt.UI
             int count = 0;
             for (int i = 0; i < slots.Count; i++)
             {
+                if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                 if (string.Equals(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId), groupId, StringComparison.Ordinal))
                 {
                     count++;
@@ -629,6 +643,7 @@ namespace SPCRSkirt.UI
             int count = 0;
             for (int i = 0; i < slots.Count; i++)
             {
+                if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                 if (string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId)))
                 {
                     count++;

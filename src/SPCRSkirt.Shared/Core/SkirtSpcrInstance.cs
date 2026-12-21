@@ -86,10 +86,14 @@ namespace SPCRSkirt.Core
             ? _group.RootChainTransforms.Count
             : 0;
 
+        private static readonly DbBoneFilter EmptyBoneFilter = new DbBoneFilter();
+
         private GameObject _controllerGo;
         private readonly ColliderBridge _colliderBridge = new ColliderBridge();
         private readonly List<SPCRJointDynamicsPoint> _addedPoints = new List<SPCRJointDynamicsPoint>();
         private readonly List<SavedDynamicBoneState> _savedDynamicBones = new List<SavedDynamicBoneState>();
+        private readonly List<DynamicBone> _leasedDynamicBones = new List<DynamicBone>();
+        private SkirtSharedDbLeaseRegistry<DynamicBone> _dbLeaseRegistry;
         private readonly List<string> _slotKeys = new List<string>();
         private DetachedSlotHandle _detachedHandle;
         private SPCRSkirtConfig _effectiveConfig;
@@ -139,16 +143,25 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>R04: Build 開始前に DetachedSlotHandle の所有権を安全に引き取る。</summary>
+        internal void AdoptDetachedHandle(DetachedSlotHandle handle)
+        {
+            if (handle != null) _detachedHandle = handle;
+        }
+
         public bool Build(
             ChaControl chaControl,
             DetectedSkirtGroup group,
             SPCRSkirtConfig config,
             CharacterColliderPool pool,
             Dictionary<Transform, BoneLocalPose> initialPoseCache = null,
-            bool deferMeshLayer = false)
+            bool deferMeshLayer = false,
+            SkirtSharedDbLeaseRegistry<DynamicBone> dbLeaseRegistry = null)
         {
             _chaControl = chaControl;
             _group = group;
+            _dbLeaseRegistry = dbLeaseRegistry;
+            if (group != null && group.DetachedHandle != null) _detachedHandle = group.DetachedHandle;
             _pausedForFk = false;
             _pointNormalizedDepths.Clear();
             _movableBoneDepths.Clear();
@@ -174,7 +187,6 @@ namespace SPCRSkirt.Core
             PhysicsGroupId = string.IsNullOrEmpty(group.PhysicsGroupId)
                 ? PhysicsGroupIds.Default
                 : group.PhysicsGroupId;
-            _detachedHandle = group.DetachedHandle;
             AutoIsLoop = group.AutoIsLoop;
             IsStandardSkirt = group.IsStandardSkirt;
             Kind = group.Kind;
@@ -185,39 +197,59 @@ namespace SPCRSkirt.Core
 
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
 
-            // Collect exclusions & notRolls per source DynamicBone (never union them across the whole group).
+            // B2 / B3: 停止・復元・FK 再停止の所有権は OwnedDynamicBones のみに限定する（保護集合の DB は決して止めない）。
+            var ownedList = group.HasExplicitOwnedDynamicBones ? group.OwnedDynamicBones : group.SourceDynamicBones;
+            if (ownedList != null)
+            {
+                for (int i = 0; i < ownedList.Count; i++)
+                {
+                    var db = ownedList[i];
+                    if (db == null) continue;
+                    if (_dbLeaseRegistry != null)
+                    {
+                        if (_dbLeaseRegistry.Acquire(db))
+                        {
+                            _leasedDynamicBones.Add(db);
+                        }
+                    }
+                    else
+                    {
+                        _savedDynamicBones.Add(new SavedDynamicBoneState
+                        {
+                            Component = db,
+                            OriginalEnabled = db.enabled
+                        });
+                        db.enabled = false;
+                    }
+                }
+            }
+
+            // R03 / B4: フィルタ参照は SourceDynamicBones から構築し、複製骨の場合は origToClone で複製側 Transform へ変換する。
+            var origToClone = group.DetachedHandle != null ? group.DetachedHandle.OrigToClone : null;
             var unionFilter = new DbBoneFilter();
             var filterByDb = new Dictionary<DynamicBone, DbBoneFilter>();
-            foreach (var db in group.SourceDynamicBones)
+            if (group.SourceDynamicBones != null)
             {
-                if (db == null) continue;
-                _savedDynamicBones.Add(new SavedDynamicBoneState
+                for (int i = 0; i < group.SourceDynamicBones.Count; i++)
                 {
-                    Component = db,
-                    OriginalEnabled = db.enabled
-                });
-                db.enabled = false;
+                    var db = group.SourceDynamicBones[i];
+                    if (db == null || filterByDb.ContainsKey(db)) continue;
 
-                var filter = new DbBoneFilter();
-                if (db.m_Exclusions != null)
-                {
-                    foreach (var ex in db.m_Exclusions)
+                    var filter = new DbBoneFilter();
+                    var translatedEx = SkirtDetectionMergeLogic.TranslateFilterSet(db.m_Exclusions, origToClone);
+                    foreach (var ex in translatedEx)
                     {
-                        if (ex == null) continue;
                         filter.Exclusions.Add(ex);
                         unionFilter.Exclusions.Add(ex);
                     }
-                }
-                if (db.m_notRolls != null)
-                {
-                    foreach (var nr in db.m_notRolls)
+                    var translatedNr = SkirtDetectionMergeLogic.TranslateFilterSet(db.m_notRolls, origToClone);
+                    foreach (var nr in translatedNr)
                     {
-                        if (nr == null) continue;
                         filter.NotRolls.Add(nr);
                         unionFilter.NotRolls.Add(nr);
                     }
+                    filterByDb[db] = filter;
                 }
-                filterByDb[db] = filter;
             }
 
             // Restore initial/bind local poses before sorting & capturing SPCR rest lengths so
@@ -225,6 +257,8 @@ namespace SPCRSkirt.Core
             RestoreInitialBonePoses(group, unionFilter.Exclusions, unionFilter.NotRolls, initialPoseCache);
             if (group.RootChainTransforms.Count >= 2 && group.RootBone != null)
             {
+                // B4: 再ソート前にも決定論的全順序へ揃えてから放射ソートへ渡す。
+                SkirtDetectionMergeLogic.SortByOrderKey(group.RootChainTransforms, SkirtDetector.BuildTransformOrderKey);
                 SkirtDetector.SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool refreshedAutoLoop, out string refreshedSummary);
                 group.AutoIsLoop = refreshedAutoLoop;
                 AutoIsLoop = refreshedAutoLoop;
@@ -241,24 +275,14 @@ namespace SPCRSkirt.Core
                                         (unionFilter.NotRolls.Count > 0 && EffectiveMaxDepth < 2);
             if (shouldCollectWeights)
             {
-                if (group.ClothObjects != null && group.ClothObjects.Count > 0)
-                {
-                    CollectWeightedBones(
-                        group.ClothObjects,
-                        out readableWeightedBones,
-                        out fallbackBoundBones,
-                        out hasReadableWeightInfo,
-                        out hasAnyBoneBinding);
-                }
-                else if (group.ClothObject != null)
-                {
-                    CollectWeightedBones(
-                        new List<GameObject> { group.ClothObject },
-                        out readableWeightedBones,
-                        out fallbackBoundBones,
-                        out hasReadableWeightInfo,
-                        out hasAnyBoneBinding);
-                }
+                var weightRenderers = new List<SkinnedMeshRenderer>(8);
+                CollectDeformRenderers(group, weightRenderers);
+                CollectWeightedBonesFromRenderers(
+                    weightRenderers,
+                    out readableWeightedBones,
+                    out fallbackBoundBones,
+                    out hasReadableWeightInfo,
+                    out hasAnyBoneBinding);
             }
 
             int rootChainCount = group.RootChainTransforms.Count;
@@ -275,8 +299,13 @@ namespace SPCRSkirt.Core
                     continue;
                 }
 
-                // Apply only the exclusions / notRolls owned by the DynamicBone that drives this chain.
-                var filter = ResolveChainFilter(rootTr, group.SourceDynamicBones, filterByDb, unionFilter);
+                // R03 / B4: 原根に対して「根完全一致 → 最近祖先 → 決定論的固定順位」で担当 DB フィルタを選ぶ。
+                Transform origRoot = rootTr;
+                if (group.DetachedHandle != null && group.DetachedHandle.TryGetOriginalBone(rootTr, out var mappedOrig))
+                {
+                    origRoot = mappedOrig;
+                }
+                var filter = ResolveChainFilter(origRoot, group.SourceDynamicBones, filterByDb);
                 chainFilters[i] = filter;
 
                 int rDeep = hasReadableWeightInfo && readableWeightedBones != null
@@ -738,11 +767,12 @@ namespace SPCRSkirt.Core
             int validDbCount = 0;
             int restoredDbCount = 0;
             var dbRestoredTransforms = new HashSet<Transform>();
-            if (DynamicBoneInitTransformsMethod != null && group.SourceDynamicBones != null)
+            var poseRestoreDbs = group.HasExplicitOwnedDynamicBones ? group.OwnedDynamicBones : group.SourceDynamicBones;
+            if (DynamicBoneInitTransformsMethod != null && poseRestoreDbs != null)
             {
-                for (int i = 0; i < group.SourceDynamicBones.Count; i++)
+                for (int i = 0; i < poseRestoreDbs.Count; i++)
                 {
-                    var db = group.SourceDynamicBones[i];
+                    var db = poseRestoreDbs[i];
                     if (db == null) continue;
                     try
                     {
@@ -1006,6 +1036,8 @@ namespace SPCRSkirt.Core
 
         private static void CollectDeformRenderers(DetectedSkirtGroup group, List<SkinnedMeshRenderer> output)
         {
+            if (group == null) return;
+
             if (group.DetachedHandle != null)
             {
                 var detached = group.DetachedHandle.Renderers;
@@ -1013,6 +1045,18 @@ namespace SPCRSkirt.Core
                 {
                     if (detached[i] != null && !output.Contains(detached[i])) output.Add(detached[i]);
                 }
+                return;
+            }
+
+            // B1: 検出時に最近接境界で許可済みと確定した SMR のみを参照し、入れ子 OFF アクセサリを混入させない。
+            if (group.HasPermittedRenderers)
+            {
+                for (int i = 0; i < group.PermittedRenderers.Count; i++)
+                {
+                    var smr = group.PermittedRenderers[i];
+                    if (smr != null && !output.Contains(smr)) output.Add(smr);
+                }
+                return;
             }
 
             if (group.ClothObjects != null)
@@ -1141,8 +1185,8 @@ namespace SPCRSkirt.Core
             return merged;
         }
 
-        private static void CollectWeightedBones(
-            List<GameObject> clothObjs,
+        private static void CollectWeightedBonesFromRenderers(
+            List<SkinnedMeshRenderer> smrs,
             out HashSet<Transform> readableWeightedBones,
             out HashSet<Transform> fallbackBoundBones,
             out bool hasReadableWeightInfo,
@@ -1152,57 +1196,49 @@ namespace SPCRSkirt.Core
             fallbackBoundBones = new HashSet<Transform>();
             hasReadableWeightInfo = false;
             hasAnyBoneBinding = false;
-            if (clothObjs == null || clothObjs.Count == 0) return;
+            if (smrs == null || smrs.Count == 0) return;
 
-            for (int c = 0; c < clothObjs.Count; c++)
+            for (int s = 0; s < smrs.Count; s++)
             {
-                var clothObj = clothObjs[c];
-                if (clothObj == null) continue;
-                var smrs = clothObj.GetComponentsInChildren<SkinnedMeshRenderer>(false);
-                if (smrs == null || smrs.Length == 0) continue;
+                var smr = smrs[s];
+                if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
 
-                for (int s = 0; s < smrs.Length; s++)
+                Transform[] bones = smr.bones;
+                Mesh mesh = smr.sharedMesh;
+                if (mesh != null && mesh.isReadable)
                 {
-                    var smr = smrs[s];
-                    if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
-
-                    Transform[] bones = smr.bones;
-                    Mesh mesh = smr.sharedMesh;
-                    if (mesh != null && mesh.isReadable)
+                    BoneWeight[] weights = mesh.boneWeights;
+                    if (weights != null && weights.Length > 0)
                     {
-                        BoneWeight[] weights = mesh.boneWeights;
-                        if (weights != null && weights.Length > 0)
+                        var used = new bool[bones.Length];
+                        for (int v = 0; v < weights.Length; v++)
                         {
-                            var used = new bool[bones.Length];
-                            for (int v = 0; v < weights.Length; v++)
-                            {
-                                BoneWeight bw = weights[v];
-                                if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
-                                if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
-                                if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
-                                if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
-                            }
-                            for (int b = 0; b < bones.Length; b++)
-                            {
-                                if (used[b] && bones[b] != null)
-                                {
-                                    readableWeightedBones.Add(bones[b]);
-                                    hasReadableWeightInfo = true;
-                                    hasAnyBoneBinding = true;
-                                }
-                            }
-                            continue;
+                            BoneWeight bw = weights[v];
+                            if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
+                            if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
+                            if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
+                            if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
                         }
+                        for (int b = 0; b < bones.Length; b++)
+                        {
+                            if (used[b] && bones[b] != null)
+                            {
+                                readableWeightedBones.Add(bones[b]);
+                                hasReadableWeightInfo = true;
+                                hasAnyBoneBinding = true;
+                            }
+                        }
+                        continue;
                     }
+                }
 
-                    // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
-                    for (int b = 0; b < bones.Length; b++)
+                // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
+                for (int b = 0; b < bones.Length; b++)
+                {
+                    if (bones[b] != null)
                     {
-                        if (bones[b] != null)
-                        {
-                            fallbackBoundBones.Add(bones[b]);
-                            hasAnyBoneBinding = true;
-                        }
+                        fallbackBoundBones.Add(bones[b]);
+                        hasAnyBoneBinding = true;
                     }
                 }
             }
@@ -1230,25 +1266,29 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// このチェーン根を駆動する DynamicBone のフィルタを返す。該当する DB が無ければグループ和集合へフォールバックする
-        /// （DetachedSlotHandle のクローンボーンは元 DB の Transform と一致しないため）。
+        /// B4 / R03: 原根に対する担当 DB のフィルタを「根完全一致 → 最近祖先 → 決定論的固定順位」で返す。
+        /// 該当 DB が無ければ空フィルタを返す（他 DB の誤混入を防ぐ）。
         /// </summary>
         private static DbBoneFilter ResolveChainFilter(
-            Transform chainRoot,
-            List<DynamicBone> sourceDbs,
-            Dictionary<DynamicBone, DbBoneFilter> filterByDb,
-            DbBoneFilter fallback)
+            Transform originalChainRoot,
+            List<DynamicBone> orderedSourceDbs,
+            Dictionary<DynamicBone, DbBoneFilter> filterByDb)
         {
-            if (chainRoot == null || sourceDbs == null) return fallback;
-            for (int i = 0; i < sourceDbs.Count; i++)
+            if (originalChainRoot == null || orderedSourceDbs == null || orderedSourceDbs.Count == 0)
+                return EmptyBoneFilter;
+
+            int idx = SkirtDetectionMergeLogic.SelectResponsibleDbIndex(
+                originalChainRoot,
+                orderedSourceDbs,
+                db => db != null ? db.m_Root : null,
+                t => t != null ? t.parent : null);
+            if (idx >= 0 && idx < orderedSourceDbs.Count)
             {
-                var db = sourceDbs[i];
-                if (db == null || db.m_Root == null) continue;
-                if (chainRoot != db.m_Root && !chainRoot.IsChildOf(db.m_Root)) continue;
                 DbBoneFilter filter;
-                if (filterByDb.TryGetValue(db, out filter)) return filter;
+                if (filterByDb.TryGetValue(orderedSourceDbs[idx], out filter))
+                    return filter;
             }
-            return fallback;
+            return EmptyBoneFilter;
         }
 
         private void BuildGrabChainMap()
@@ -1643,6 +1683,11 @@ namespace SPCRSkirt.Core
         public void CollectManagedDynamicBones(HashSet<DynamicBone> target)
         {
             if (target == null) return;
+            for (int i = 0; i < _leasedDynamicBones.Count; i++)
+            {
+                var db = _leasedDynamicBones[i];
+                if (db != null) target.Add(db);
+            }
             for (int i = 0; i < _savedDynamicBones.Count; i++)
             {
                 var db = _savedDynamicBones[i].Component;
@@ -1786,7 +1831,15 @@ namespace SPCRSkirt.Core
             {
                 _detachedHandle?.SetTemporarilyRestored(false);
                 ResumeDeformers();
-                // Keep vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
+                // Keep owned vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
+                // (never touch protected DBs that this instance does not own).
+                if (_dbLeaseRegistry != null)
+                {
+                    for (int i = 0; i < _leasedDynamicBones.Count; i++)
+                    {
+                        _dbLeaseRegistry.ReapplyDisableIfManaged(_leasedDynamicBones[i]);
+                    }
+                }
                 for (int i = 0; i < _savedDynamicBones.Count; i++)
                 {
                     var db = _savedDynamicBones[i].Component;
@@ -1889,6 +1942,15 @@ namespace SPCRSkirt.Core
             _detachedHandle?.Dispose();
             _detachedHandle = null;
 
+            if (_dbLeaseRegistry != null)
+            {
+                for (int i = 0; i < _leasedDynamicBones.Count; i++)
+                {
+                    _dbLeaseRegistry.Release(_leasedDynamicBones[i], restoreDynamicBones);
+                }
+                _leasedDynamicBones.Clear();
+                _dbLeaseRegistry = null;
+            }
             if (restoreDynamicBones)
             {
                 for (int i = 0; i < _savedDynamicBones.Count; i++)

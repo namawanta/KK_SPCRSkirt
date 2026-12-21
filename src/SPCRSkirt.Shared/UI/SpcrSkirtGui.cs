@@ -1133,12 +1133,13 @@ namespace SPCRSkirt.UI
                 return;
             }
 
-            // Keep current _selectedSlotKey as long as it exists in DetectedSkirtSlots
+            // Keep current _selectedSlotKey as long as it exists in DetectedSkirtSlots and is Include-permitted
             // (so selecting an unassigned slot in the Assign tab does not snap back).
             if (!string.IsNullOrEmpty(_selectedSlotKey))
             {
                 for (int i = 0; i < slots.Count; i++)
                 {
+                    if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                     if (string.Equals(slots[i].SlotKey, _selectedSlotKey, StringComparison.Ordinal))
                     {
                         return;
@@ -1149,6 +1150,7 @@ namespace SPCRSkirt.UI
             // Pick first slot belonging to _selectedGroupId, or empty if group currently has 0 slots
             for (int i = 0; i < slots.Count; i++)
             {
+                if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                 string gid = cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId);
                 if (string.Equals(gid, _selectedGroupId, StringComparison.Ordinal))
                 {
