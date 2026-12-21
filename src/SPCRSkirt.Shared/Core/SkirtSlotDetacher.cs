@@ -552,9 +552,14 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // B1 / B2: 所有者不明・重複境界に属する SMR が体側 sk_* を参照している場合も保護観測へ加える。
+            // B1 / B2: 所有者不明・重複境界に属する SMR が体側 sk_* を実際にウェイト参照している場合も保護観測へ加える。
+            // 素体（objBody）・顔（objHead）・髪（objHair）配下は非スロット階層として除外する。
             if (observedProtectedOutput != null && boundaryMap != null)
             {
+                var nonSlotRoots = SkirtDetector.CollectHairTransforms(chaControl);
+                if (chaControl.objBody != null) nonSlotRoots.Add(chaControl.objBody.transform);
+                if (chaControl.objHead != null) nonSlotRoots.Add(chaControl.objHead.transform);
+
                 var allSmrs = chaControl.GetComponentsInChildren<SkinnedMeshRenderer>(true);
                 if (allSmrs != null && allSmrs.Length > 0)
                 {
@@ -566,7 +571,18 @@ namespace SPCRSkirt.Core
                         var resolved = boundaryMap.ResolveNearestOwner(smr.transform, t => t != null ? t.parent : null);
                         if (resolved.IsValid) continue;
 
-                        CollectReferencedSkirtBonesFromSmr(smr, requireDepthOneOrMore: false, ref unknownProtected, "Unknown:Protected", "Unknown", null, SkirtSlotOwner.Unknown, excludedByInclude: true, isHiddenProtectionOnly: true);
+                        bool isExcludedNonSlot = SkirtDetector.IsUnderAnyRoot(smr.transform, nonSlotRoots);
+                        CollectReferencedSkirtBonesFromSmr(
+                            smr,
+                            isExcludedNonSlot,
+                            requireDepthOneOrMore: false,
+                            ref unknownProtected,
+                            "Unknown:Protected",
+                            "Unknown",
+                            null,
+                            SkirtSlotOwner.Unknown,
+                            excludedByInclude: true,
+                            isHiddenProtectionOnly: true);
                     }
                     if (unknownProtected != null && unknownProtected.ReferencedSkirtBones.Count > 0)
                     {
@@ -877,6 +893,7 @@ namespace SPCRSkirt.Core
 
         private static void CollectReferencedSkirtBonesFromSmr(
             SkinnedMeshRenderer smr,
+            bool isExcludedNonSlotHierarchy,
             bool requireDepthOneOrMore,
             ref SkirtSlotInfo info,
             string slotKey,
@@ -886,16 +903,32 @@ namespace SPCRSkirt.Core
             bool excludedByInclude,
             bool isHiddenProtectionOnly)
         {
-            if (smr == null || smr.sharedMesh == null) return;
+            if (isExcludedNonSlotHierarchy || smr == null || smr.sharedMesh == null) return;
             var bones = smr.bones;
             if (bones == null || bones.Length == 0) return;
 
-            var candidateBones = new List<Transform>();
-            for (int b = 0; b < bones.Length; b++)
-            {
-                if (bones[b] != null && IsBodySkirtBoneName(bones[b].name))
-                    candidateBones.Add(bones[b]);
-            }
+            Mesh mesh = smr.sharedMesh;
+            BoneWeight[] weights = mesh.isReadable ? mesh.boneWeights : null;
+            bool hasReadableWeights = weights != null && weights.Length > 0;
+
+            var candidateBones = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
+                isExcludedNonSlotHierarchy,
+                bones,
+                bone => bone != null && IsBodySkirtBoneName(bone.name),
+                hasReadableWeights,
+                hasReadableWeights ? weights.Length : 0,
+                hasReadableWeights
+                    ? (Action<int, bool[]>)((v, used) =>
+                    {
+                        BoneWeight bw = weights[v];
+                        SkirtDetectionMergeLogic.MarkPositiveBoneWeights(
+                            used,
+                            bw.boneIndex0, bw.weight0,
+                            bw.boneIndex1, bw.weight1,
+                            bw.boneIndex2, bw.weight2,
+                            bw.boneIndex3, bw.weight3);
+                    })
+                    : null);
             if (candidateBones.Count == 0) return;
             if (requireDepthOneOrMore)
             {

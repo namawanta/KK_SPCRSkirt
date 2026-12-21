@@ -246,6 +246,35 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// ChaAccessoryComponent 等の逆引きアクセサリ境界を登録する（B1）。
+        /// resolvedAccessoryIndex &gt;= 0 なら Accessory:idx として登録する。
+        /// resolvedAccessoryIndex &lt; 0 の場合、既に有効な Accessory 親境界配下にあれば
+        /// （例: ca_slot03 の子 GameObject に付いた ChaAccessoryComponent）Ambiguous で上書きせずスキップし、
+        /// 親に有効な Accessory 境界が無い場合のみ Ambiguous（保護側）を登録する。
+        /// </summary>
+        public void RegisterAccessoryComponentBoundary(
+            TNode componentNode,
+            int resolvedAccessoryIndex,
+            Func<TNode, TNode> getParent,
+            int maxHops = 256)
+        {
+            if (componentNode == null) return;
+            if (resolvedAccessoryIndex >= 0)
+            {
+                Register(componentNode, new SkirtSlotOwner(SkirtSlotOwnerKind.Accessory, resolvedAccessoryIndex));
+                return;
+            }
+
+            var existing = ResolveNearestOwner(componentNode, getParent, maxHops);
+            if (existing.IsValid && existing.Kind == SkirtSlotOwnerKind.Accessory)
+            {
+                return;
+            }
+
+            Register(componentNode, SkirtSlotOwner.Ambiguous);
+        }
+
         public SkirtSlotOwner ResolveNearestOwner(TNode startNode, Func<TNode, TNode> getParent, int maxHops = 256)
         {
             if (startNode == null || getParent == null) return SkirtSlotOwner.Unknown;
@@ -701,6 +730,70 @@ namespace SPCRSkirt.Core
 
             owner = new SkirtSlotOwner(kind, idx);
             return true;
+        }
+
+        /// <summary>
+        /// 保護観測用 SMR（Unknown:Protected 等）から、実際に影響を受ける体側スカート骨だけを収集する（B1 / B2）。
+        /// 素体・顔・髪等の非スロット階層は除外し、読み取り可能メッシュかつ頂点ウェイトが存在する場合は
+        /// weight &gt; 0f の頂点影響があるボーンのみを採用する（フルスケルトンのウェイト 0 誤保護を防止）。
+        /// 非可読メッシュまたはウェイト未保持の場合のみ bones 全件フォールバックを使用する。
+        /// </summary>
+        public static List<TBone> CollectProtectedSkirtBonesFromSmr<TBone>(
+            bool isExcludedNonSlotHierarchy,
+            IList<TBone> bones,
+            Func<TBone, bool> isBodySkirtBone,
+            bool hasReadableWeights,
+            int weightCount,
+            Action<int, bool[]> markUsedBonesForVertex)
+            where TBone : class
+        {
+            var result = new List<TBone>();
+            if (isExcludedNonSlotHierarchy || bones == null || bones.Count == 0 || isBodySkirtBone == null)
+                return result;
+
+            if (hasReadableWeights && weightCount > 0 && markUsedBonesForVertex != null)
+            {
+                var used = new bool[bones.Count];
+                for (int v = 0; v < weightCount; v++)
+                {
+                    markUsedBonesForVertex(v, used);
+                }
+                for (int b = 0; b < bones.Count; b++)
+                {
+                    var bone = bones[b];
+                    if (bone != null && used[b] && isBodySkirtBone(bone))
+                    {
+                        result.Add(bone);
+                    }
+                }
+                return result;
+            }
+
+            for (int b = 0; b < bones.Count; b++)
+            {
+                var bone = bones[b];
+                if (bone != null && isBodySkirtBone(bone))
+                {
+                    result.Add(bone);
+                }
+            }
+            return result;
+        }
+
+        /// <summary>1 頂点分の 4 ウェイトから範囲内かつ weight &gt; 0f のボーン添字へ印を付ける（範囲外 index は無視）。</summary>
+        public static void MarkPositiveBoneWeights(
+            bool[] used,
+            int boneIndex0, float weight0,
+            int boneIndex1, float weight1,
+            int boneIndex2, float weight2,
+            int boneIndex3, float weight3)
+        {
+            if (used == null) return;
+            uint len = (uint)used.Length;
+            if (weight0 > 0f && (uint)boneIndex0 < len) used[boneIndex0] = true;
+            if (weight1 > 0f && (uint)boneIndex1 < len) used[boneIndex1] = true;
+            if (weight2 > 0f && (uint)boneIndex2 < len) used[boneIndex2] = true;
+            if (weight3 > 0f && (uint)boneIndex3 < len) used[boneIndex3] = true;
         }
 
         /// <summary>

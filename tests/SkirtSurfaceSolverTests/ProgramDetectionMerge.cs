@@ -9,6 +9,8 @@ internal static partial class Program
     {
         Ad2.IncludeFlagsAndUiGuard();
         Ad2.NestedAndAmbiguousOwners();
+        Ad2.ChildAccessoryComponentBoundaryP1();
+        Ad2.ZeroWeightFullSkeletonNonProtectionP1();
         Ad2.HiddenAndIndependentProtection();
         Ad2.UniqueSharedDbProtectionAndClonedFilterR03();
         Ad2.TwoStageExceptionSafetyR04();
@@ -339,6 +341,137 @@ internal static partial class Program
                 !SkirtIncludeFlags.AllIncluded.IsOwnerIncluded(resolvedOrphan) &&
                 !SkirtIncludeFlags.AllIncluded.IsOwnerIncluded(resolvedDup),
                 "Unknown & duplicate boundaries always collapse to non-driven/protected side");
+        }
+
+        internal static void ChildAccessoryComponentBoundaryP1()
+        {
+            // P1 fix #2: ChaAccessoryComponent attached to a child GameObject (p_acs_skirt) under ca_slot03 (Accessory:3)
+            // must inherit Accessory:3 instead of overwriting with Ambiguous; meanwhile an unregistered non-ca_slot
+            // component directly under Cloth:0 (or root) must still collapse to Ambiguous (protected).
+            var chara = new SimNode("chara");
+            var caSlot03 = new SimNode("ca_slot03", chara);
+            var pAcsSkirt = new SimNode("p_acs_skirt", caSlot03); // child GO carrying ChaAccessoryComponent, idx = -1
+            var accDb = new SimNode("acc_db", pAcsSkirt);
+            var accSmr = new SimNode("acc_smr", pAcsSkirt);
+
+            var cloth0 = new SimNode("ct_clothesTop", chara);
+            var pAcsUnderCloth = new SimNode("p_acs_unregistered", cloth0); // unregistered accessory under Cloth:0, idx = -1
+            var badDbUnderCloth = new SimNode("bad_db", pAcsUnderCloth);
+            var clothOwnDb = new SimNode("cloth_own_db", cloth0);
+
+            var pAcsOrphan = new SimNode("p_acs_orphan", chara); // orphan directly under chara, idx = -1
+            var orphanDb = new SimNode("orphan_db", pAcsOrphan);
+
+            var map = new SkirtSlotBoundaryMap<SimNode>();
+            var cloth0Owner = new SkirtSlotOwner(SkirtSlotOwnerKind.Cloth, 0);
+            var acc3Owner = new SkirtSlotOwner(SkirtSlotOwnerKind.Accessory, 3);
+            map.Register(cloth0, cloth0Owner);
+            map.Register(caSlot03, acc3Owner);
+
+            // Simulate ChaAccessoryComponent reverse-lookup pass with idx = -1 (not directly in objAccessory, name != ca_slot*)
+            map.RegisterAccessoryComponentBoundary(pAcsSkirt, -1, n => n.Parent);
+            map.RegisterAccessoryComponentBoundary(pAcsUnderCloth, -1, n => n.Parent);
+            map.RegisterAccessoryComponentBoundary(pAcsOrphan, -1, n => n.Parent);
+
+            var rAccDb = map.ResolveNearestOwner(accDb, n => n.Parent);
+            var rAccSmr = map.ResolveNearestOwner(accSmr, n => n.Parent);
+            var rBadUnderCloth = map.ResolveNearestOwner(badDbUnderCloth, n => n.Parent);
+            var rClothOwn = map.ResolveNearestOwner(clothOwnDb, n => n.Parent);
+            var rOrphan = map.ResolveNearestOwner(orphanDb, n => n.Parent);
+
+            var allOn = SkirtIncludeFlags.AllIncluded;
+            var accOff = new SkirtIncludeFlags(true, true, false);
+
+            Assert("p1-child-accessory-component-inherits-parent-acc",
+                rAccDb == acc3Owner &&
+                rAccSmr == acc3Owner &&
+                allOn.IsOwnerIncluded(rAccDb) &&
+                !accOff.IsOwnerIncluded(rAccDb),
+                "p_acs_skirt under ca_slot03 resolves to Accessory:3 (permitted when Acc ON, blocked when Acc OFF)");
+
+            Assert("p1-unregistered-acc-under-cloth-remains-ambiguous",
+                rBadUnderCloth.IsAmbiguous && !rBadUnderCloth.IsValid &&
+                !allOn.IsOwnerIncluded(rBadUnderCloth) &&
+                rClothOwn == cloth0Owner &&
+                rOrphan.IsAmbiguous && !rOrphan.IsValid &&
+                !allOn.IsOwnerIncluded(rOrphan),
+                "unregistered non-ca_slot under Cloth:0 or root collapses to Ambiguous while Cloth:0 own DB stays Cloth:0");
+        }
+
+        internal static void ZeroWeightFullSkeletonNonProtectionP1()
+        {
+            // P1 fix #1: Unknown-owner full-skeleton readable SMR with cf_j_sk_* in bones[] at weight 0.0f
+            // (and body/head/hair non-slot hierarchies) must NOT pollute protectedBones/protectedDbs.
+            // Only an unknown-owner SMR outside body/head/hair with actual weight > 0f (or unreadable fallback) protects those bones.
+            var waist = new SimNode("cf_j_waist02");
+            var sk0 = new SimNode("cf_j_sk_00_00", waist);
+            var sk1 = new SimNode("cf_j_sk_01_00", waist);
+            var fullSkeletonBones = new[] { waist, sk0, sk1 };
+            Func<SimNode, bool> isBodySkirt = n => n != null && n.Name.StartsWith("cf_j_sk_", StringComparison.Ordinal);
+
+            // Case 1: Readable full-skeleton mesh (e.g. body overlay outside objBody) where all vertices weight only waist (index 0);
+            // sk0/sk1 have weight 0.0f, plus out-of-range indices (-1, 99) must be ignored safely.
+            var zeroWeightSkirt = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
+                isExcludedNonSlotHierarchy: false,
+                bones: fullSkeletonBones,
+                isBodySkirtBone: isBodySkirt,
+                hasReadableWeights: true,
+                weightCount: 2,
+                markUsedBonesForVertex: (v, used) =>
+                {
+                    if (v == 0) SkirtDetectionMergeLogic.MarkPositiveBoneWeights(used, 0, 1.0f, 1, 0.0f, 2, 0.0f, -1, 1.0f);
+                    else SkirtDetectionMergeLogic.MarkPositiveBoneWeights(used, 0, 1.0f, 99, 0.5f, 1, 0.0f, 2, 0.0f);
+                });
+
+            // Case 2: Body/Head/Hair hierarchy (isExcludedNonSlotHierarchy=true) is always excluded even if unreadable or weighted!
+            var excludedBodyUnreadable = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
+                isExcludedNonSlotHierarchy: true,
+                bones: fullSkeletonBones,
+                isBodySkirtBone: isBodySkirt,
+                hasReadableWeights: false,
+                weightCount: 0,
+                markUsedBonesForVertex: null);
+            var excludedBodyWeighted = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
+                isExcludedNonSlotHierarchy: true,
+                bones: fullSkeletonBones,
+                isBodySkirtBone: isBodySkirt,
+                hasReadableWeights: true,
+                weightCount: 1,
+                markUsedBonesForVertex: (v, used) =>
+                    SkirtDetectionMergeLogic.MarkPositiveBoneWeights(used, 1, 0.5f, 0, 0.5f, 0, 0f, 0, 0f));
+
+            // Case 3: Unknown-owner readable SMR outside body/head/hair with actual weight > 0f on sk0 ONLY (sk1 stays weight 0).
+            var realWeightedUnknown = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
+                isExcludedNonSlotHierarchy: false,
+                bones: fullSkeletonBones,
+                isBodySkirtBone: isBodySkirt,
+                hasReadableWeights: true,
+                weightCount: 2,
+                markUsedBonesForVertex: (v, used) =>
+                {
+                    if (v == 0) SkirtDetectionMergeLogic.MarkPositiveBoneWeights(used, 0, 0.99f, 1, 0.01f, 2, 0.0f, -1, 0.5f);
+                    else SkirtDetectionMergeLogic.MarkPositiveBoneWeights(used, 0, 1.0f, 2, 0.0f, 0, 0f, 0, 0f);
+                });
+
+            // Case 4: Unreadable unknown-owner SMR outside body/head/hair keeps bones[] fallback.
+            var unreadableUnknown = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
+                isExcludedNonSlotHierarchy: false,
+                bones: fullSkeletonBones,
+                isBodySkirtBone: isBodySkirt,
+                hasReadableWeights: false,
+                weightCount: 0,
+                markUsedBonesForVertex: null);
+
+            Assert("p1-zero-weight-full-skeleton-not-protected",
+                zeroWeightSkirt.Count == 0 &&
+                excludedBodyUnreadable.Count == 0 &&
+                excludedBodyWeighted.Count == 0,
+                "0-weight full skeleton and body/head/hair SMRs produce 0 protected skirt bones");
+
+            Assert("p1-positive-weight-and-unreadable-unknown-protected",
+                realWeightedUnknown.Count == 1 && ReferenceEquals(realWeightedUnknown[0], sk0) &&
+                unreadableUnknown.Count == 2 && ReferenceEquals(unreadableUnknown[0], sk0) && ReferenceEquals(unreadableUnknown[1], sk1),
+                "only weight>0f skirt bone (sk0) collected on readable unknown SMR; unreadable fallback collects sk0+sk1");
         }
 
         internal static void HiddenAndIndependentProtection()

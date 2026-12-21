@@ -128,6 +128,8 @@ namespace SPCRSkirt.Core
             }
 
             // MoreAccessories 等の逆引き境界: objAccessory に未登録の ChaAccessoryComponent も境界登録する。
+            // 既に有効な親 Accessory 境界（ca_slotXX 等）配下の子 GameObject に付いたコンポーネントは
+            // Ambiguous で上書きせず親境界へ委譲する。
             var accComps = chaControl.GetComponentsInChildren<ChaAccessoryComponent>(true);
             if (accComps != null)
             {
@@ -138,10 +140,7 @@ namespace SPCRSkirt.Core
                     var go = ac.gameObject;
                     int idx = chaControl.objAccessory != null ? Array.IndexOf(chaControl.objAccessory, go) : -1;
                     if (idx < 0) idx = ParseAccessorySlotIndex(go.name);
-                    var owner = idx >= 0
-                        ? new SkirtSlotOwner(SkirtSlotOwnerKind.Accessory, idx)
-                        : SkirtSlotOwner.Ambiguous;
-                    map.Register(go.transform, owner);
+                    map.RegisterAccessoryComponentBoundary(go.transform, idx, t => t != null ? t.parent : null);
                 }
             }
 
