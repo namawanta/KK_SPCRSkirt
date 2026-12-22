@@ -21,7 +21,7 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
-    public class SpcrSkirtCharaController : CharaCustomFunctionController
+    public partial class SpcrSkirtCharaController : CharaCustomFunctionController
     {
         public static readonly List<SpcrSkirtCharaController> AllControllers = new List<SpcrSkirtCharaController>();
         internal readonly SkirtPersistenceGuard.Outfit Outfit = new SkirtPersistenceGuard.Outfit();
@@ -144,12 +144,51 @@ namespace SPCRSkirt.Core
         /// 空文字は未解決。slot.TargetGroupId が非空のときは常にその値。
         /// </summary>
         private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
+        private readonly SkirtGrabUnresolvedReason[] _grabUnresolvedReasons = new SkirtGrabUnresolvedReason[MaxGrabSlots];
+        private readonly bool[] _lastPickWasOutOfRange = new bool[MaxGrabSlots];
+        private readonly bool[] _liveGrabNeedsPick = new bool[MaxGrabSlots];
+        private SkirtGrabInstanceView[] _grabInstanceViewsScratch = new SkirtGrabInstanceView[8];
+        private SkirtGrabAnchorView[] _grabAnchorViewsScratch = new SkirtGrabAnchorView[8];
+        private int[] _grabResolvedChainsScratch = new int[8];
+        private float[] _grabResolvedDepthsScratch = new float[8];
+        private SkirtLiveGrabSlotSnapshot<Transform>[] _pendingLiveGrabSnapshots;
+        private bool _suppressLiveGrabRemapOnNextRebuild;
 
         /// <summary>キャラ単位の共有コライダープール（最大 23 部位・固定インデックス順）。</summary>
         private CharacterColliderPool _colliderPool;
 
         /// <summary>共有コライダープール（診断描画・部位分類の参照用）。</summary>
         public CharacterColliderPool ColliderPool => _colliderPool;
+
+        public SkirtGrabUnresolvedReason GetGrabSlotUnresolvedReason(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return SkirtGrabUnresolvedReason.None;
+            var cached = _grabUnresolvedReasons[slotIndex];
+            if (cached != SkirtGrabUnresolvedReason.None || _grabActive[slotIndex])
+                return cached;
+
+            var slot = GetGrabSlot(slotIndex);
+            if (slot == null || slot.ChainIndex == SkirtGrabMath.AutoChainIndex)
+                return SkirtGrabUnresolvedReason.None;
+            if (_liveGrabNeedsPick[slotIndex]) return SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+            if (slot.ChainIndex < 0 || slot.ChainIndex > SkirtGrabMath.MaxManualChainIndex)
+                return SkirtGrabUnresolvedReason.OutOfRangeChain;
+            if (_instances.Count == 0)
+                return SkirtGrabUnresolvedReason.None;
+
+            SkirtSpcrInstance rep;
+            SkirtGrabUnresolvedReason previewReason;
+            if (!TrySelectSlotRepresentativeInstance(slotIndex, out rep, out previewReason))
+                return previewReason;
+            if (rep != null && (slot.ChainIndex >= rep.GrabChainCount || !rep.HasMovableGrabPointOnChain(slot.ChainIndex)))
+                return SkirtGrabUnresolvedReason.OutOfRangeChain;
+            return SkirtGrabUnresolvedReason.None;
+        }
+
+        public bool WasLastGrabPickOutOfRange(int slotIndex)
+        {
+            return slotIndex >= 0 && slotIndex < MaxGrabSlots && _lastPickWasOutOfRange[slotIndex];
+        }
 
         /// <summary>
         /// Grab スロットにランタイムでバインドされているインスタンス数（UI 表示用・保存しない）。
@@ -159,7 +198,7 @@ namespace SPCRSkirt.Core
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return 0;
 
-            string groupId = _grabResolvedGroupId[slotIndex];
+            string groupId = GetResolvedGroupId(slotIndex, GetGrabSlot(slotIndex));
             if (string.IsNullOrEmpty(groupId)) return 0;
 
             int count = 0;
@@ -197,8 +236,8 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// Grab スロットの UI 表示用ランタイム情報（実チェーン数・ループ topology・掴み中の実チェーン番号）を
-        /// ゼロ GC で取得する。稼働インスタンスが無い場合は chainCount=0 / isLoop=false / activeChainIndex=-1。
+        /// C2: Grab スロットの UI 表示用ランタイム情報（実チェーン数・ループ topology・掴み中の実チェーン番号）を
+        /// 統一代表選択関数（<see cref="SkirtGrabMath.SelectRepresentativeInstance"/>）経由でゼロ GC 取得する。
         /// </summary>
         public bool TryGetGrabSlotChainUiInfo(int slotIndex, out int chainCount, out bool isLoop, out int activeChainIndex)
         {
@@ -208,59 +247,22 @@ namespace SPCRSkirt.Core
 
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
 
-            // 対象グループ: 明示 TargetGroupId ＞ ランタイム解決 _grabResolvedGroupId ＞ 最初の AllowGrab グループ（空）。
-            string groupId = null;
-            var slot = GetGrabSlot(slotIndex);
-            if (slot != null)
+            SkirtSpcrInstance representative;
+            SkirtGrabUnresolvedReason reason;
+            if (!TrySelectSlotRepresentativeInstance(slotIndex, out representative, out reason) || representative == null)
             {
-                if (!string.IsNullOrEmpty(slot.TargetGroupId))
-                {
-                    groupId = slot.TargetGroupId;
-                }
-                else if (!string.IsNullOrEmpty(_grabResolvedGroupId[slotIndex]))
-                {
-                    groupId = _grabResolvedGroupId[slotIndex];
-                }
+                return false;
             }
 
-            // 現在アクティブ／ロック中のインスタンスがあれば最優先で代表にし、
-            // chainCount / isLoop / activeChainIndex の 3 値を必ず同一インスタンスから揃える。
-            SkirtSpcrInstance representative = null;
+            chainCount = representative.GrabChainCount;
+            isLoop = representative.AutoIsLoop;
             if (_grabActive[slotIndex])
             {
-                int ii = _grabInstanceIndex[slotIndex];
-                int pi = _grabPointIndex[slotIndex];
-                if (ii >= 0 && ii < _instances.Count)
+                int repPt = representative.ResolveGrabPointIndexForSlot(slotIndex);
+                if (repPt >= 0)
                 {
-                    var lockedInst = _instances[ii];
-                    if (lockedInst != null && IsInstanceGrabAllowed(lockedInst, groupId))
-                    {
-                        representative = lockedInst;
-                        if (pi >= 0)
-                        {
-                            lockedInst.TryGetGrabChainAndDepthForPoint(pi, out activeChainIndex, out _);
-                        }
-                    }
+                    representative.TryGetGrabChainAndDepthForPoint(repPt, out activeChainIndex, out _);
                 }
-            }
-
-            // 未掴み時は対象グループの代表稼働インスタンス（AllowGrab インスタンスのうち最初の 1 つ）。
-            if (representative == null)
-            {
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    var inst = _instances[i];
-                    if (inst == null) continue;
-                    if (!IsInstanceGrabAllowed(inst, groupId)) continue;
-                    representative = inst;
-                    break;
-                }
-            }
-
-            if (representative != null)
-            {
-                chainCount = representative.GrabChainCount;
-                isLoop = representative.AutoIsLoop;
             }
 
             return chainCount > 0;
@@ -302,10 +304,18 @@ namespace SPCRSkirt.Core
             bool rescanSlotsWhenDisabled = true)
         {
             if (config == null) return;
+            if (action == ManualAction.ImportXml)
+            {
+                _pendingLiveGrabSnapshots = null;
+                _suppressLiveGrabRemapOnNextRebuild = true;
+                Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
+            }
             Config = config.Clone();
             SaveManualEdit(action);
             if (!Config.Enabled && !rescanSlotsWhenDisabled)
             {
+                _pendingLiveGrabSnapshots = null;
+                _suppressLiveGrabRemapOnNextRebuild = false;
                 if (_instances.Count > 0) ReleaseAllSafe(true);
                 return;
             }
@@ -330,6 +340,9 @@ namespace SPCRSkirt.Core
             if (sceneConfig == null) return;
             _sceneConfigAppliedFrame = Time.frameCount;
             _sceneConfigSettleFrames = SceneRestoreSettleFrames;
+            _pendingLiveGrabSnapshots = null;
+            _suppressLiveGrabRemapOnNextRebuild = true;
+            Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             Config = sceneConfig.Clone();
             Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
             ClearGrabRearmFlags();
@@ -469,6 +482,8 @@ namespace SPCRSkirt.Core
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
             Outfit.Change();
+            _pendingLiveGrabSnapshots = null;
+            Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             bool settling = IsSceneConfigSettling();
             if (!settling)
             {
@@ -830,6 +845,8 @@ namespace SPCRSkirt.Core
             {
                 _rebuildDeferredUntilVisible = false;
                 _accessoryReadyWaitActive = false;
+                _pendingLiveGrabSnapshots = null;
+                _suppressLiveGrabRemapOnNextRebuild = false;
                 bool offOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
@@ -844,6 +861,11 @@ namespace SPCRSkirt.Core
             if (!IsCharaHierarchyReadyForScan())
             {
                 _accessoryReadyWaitActive = false;
+                if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
+                    !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
+                {
+                    _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
+                }
                 bool deferredOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
@@ -857,6 +879,13 @@ namespace SPCRSkirt.Core
             }
 
             _rebuildDeferredUntilVisible = false;
+
+            // C3/R06: 生存中の再構築では B5 事前解放や ReleaseAllSafe の前に原根 Transform スナップショットを採取する。
+            if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
+                !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
+            {
+                _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
+            }
 
             // B5: Include の除外方向変化は、MoreAccessories の最大 2 秒リトライ待機に入る前に即座に安全解放する。
             var currentIncludeFlags = CaptureIncludeFlags(Config);
@@ -884,6 +913,10 @@ namespace SPCRSkirt.Core
             // Read the grab suppression only after the readiness retry, so an early return never loses it.
             bool outfitRearm = _suppressGrabsOnNextRebuild;
             _suppressGrabsOnNextRebuild = false;
+            bool suppressLiveRemap = _suppressLiveGrabRemapOnNextRebuild;
+            _suppressLiveGrabRemapOnNextRebuild = false;
+            var liveGrabSnapshots = (!outfitRearm && !suppressLiveRemap) ? _pendingLiveGrabSnapshots : null;
+            _pendingLiveGrabSnapshots = null;
 
             ReleaseAllSafe(true);
 
@@ -910,6 +943,9 @@ namespace SPCRSkirt.Core
                 InitializeBoneWatchers();
                 return;
             }
+
+            // C1: Build ごとにキャラ共通の腰基準 W を全インスタンスで共有する。
+            Transform sharedWaistBone = SkirtDetector.ResolveWaistRootBone(ChaControl);
 
             // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
             using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
@@ -944,7 +980,7 @@ namespace SPCRSkirt.Core
                         inst.AdoptDetachedHandle(g.DetachedHandle);
                         transferScope.MarkTransferred(g.DetachedHandle);
                     }
-                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry))
+                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry, sharedWaistBone: sharedWaistBone))
                     {
                         inst.Teardown(true);
                         _instances.Remove(inst);
@@ -952,8 +988,19 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            if (liveGrabSnapshots != null && _instances.Count > 0)
+            {
+                ApplyLiveGrabRemapAfterBuild(liveGrabSnapshots);
+            }
+
             _builtIncludeFlags = currentIncludeFlags;
             _hasBuiltIncludeFlags = _instances.Count > 0;
+
+            // 拡張が必要な作業配列は Build 側で確保し、初回の補間・LateUpdate に持ち越さない。
+            int maxAnchors = _instances.Count;
+            for (int s = 0; s < Config.GrabSlots.Count; s++)
+                maxAnchors = Math.Max(maxAnchors, Config.GrabSlots[s]?.Anchors?.Count ?? 0);
+            EnsureGrabScratchCapacity(_instances.Count, maxAnchors);
 
             ApplyAllWeightCleanup();
             for (int priority = 3; priority >= 1; priority--)
@@ -1012,19 +1059,6 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private SkirtGrabSlotConfig GetGrabSlot(int index)
-        {
-            if (Config.GrabSlots == null) Config.EnsureGrabSlotsNormalized();
-            if (Config.GrabSlots == null || index < 0 || index >= Config.GrabSlots.Count) return null;
-            var slot = Config.GrabSlots[index];
-            if (slot == null)
-            {
-                Config.EnsureGrabSlotsNormalized();
-                slot = Config.GrabSlots[index];
-            }
-            return slot;
-        }
-
         public bool Grab0Enabled
         {
             get { var slot = GetGrabSlot(0); return slot != null && slot.Enabled; }
@@ -1041,20 +1075,6 @@ namespace SPCRSkirt.Core
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
-        public int Grab0Chain
-        {
-            get { var slot = GetGrabSlot(0); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(0);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
                 _hasModifiedData = true;
             }
         }
@@ -1121,20 +1141,6 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public int Grab1Chain
-        {
-            get { var slot = GetGrabSlot(1); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(1);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
         public float Grab1Depth
         {
             get { var slot = GetGrabSlot(1); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1197,20 +1203,6 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public int Grab2Chain
-        {
-            get { var slot = GetGrabSlot(2); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(2);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
         public float Grab2Depth
         {
             get { var slot = GetGrabSlot(2); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1269,20 +1261,6 @@ namespace SPCRSkirt.Core
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
-        public int Grab3Chain
-        {
-            get { var slot = GetGrabSlot(3); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(3);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
                 _hasModifiedData = true;
             }
         }
@@ -1633,6 +1611,8 @@ namespace SPCRSkirt.Core
                 _grabLocked[i] = false;
                 _grabActive[i] = false;
                 _grabResolvedGroupId[i] = null;
+                _grabUnresolvedReasons[i] = SkirtGrabUnresolvedReason.None;
+                _lastPickWasOutOfRange[i] = false;
             }
 
             for (int i = 0; i < _instances.Count; i++)
@@ -1643,23 +1623,142 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>単一 Grab スロットのロック・解決グループ・全インスタンスのピンを解除する（TargetGroupId 切替時の旧解決キャッシュ残留を防ぐ）。</summary>
-        public void ResetGrabSlotLock(int slot)
+        private void EnsureGrabScratchCapacity(int n, int anchors)
         {
-            if (slot < 0 || slot >= MaxGrabSlots) return;
+            if (_grabInstanceViewsScratch.Length < n)
+            {
+                int cap = Math.Max(n, _grabInstanceViewsScratch.Length * 2);
+                _grabInstanceViewsScratch = new SkirtGrabInstanceView[cap];
+                _grabResolvedChainsScratch = new int[cap];
+                _grabResolvedDepthsScratch = new float[cap];
+            }
+            if (_grabAnchorViewsScratch.Length < anchors)
+                _grabAnchorViewsScratch = new SkirtGrabAnchorView[Math.Max(anchors, _grabAnchorViewsScratch.Length * 2)];
+        }
 
-            _grabInstanceIndex[slot] = -1;
-            _grabPointIndex[slot] = -1;
-            _grabLocked[slot] = false;
-            _grabActive[slot] = false;
-            _grabResolvedGroupId[slot] = null;
-
-            for (int i = 0; i < _instances.Count; i++)
+        private int PopulateGrabInstanceViewsScratch(bool computeNearest, Vector3 worldTarget)
+        {
+            int n = _instances.Count;
+            EnsureGrabScratchCapacity(n, 0);
+            for (int i = 0; i < n; i++)
             {
                 var inst = _instances[i];
-                if (inst == null) continue;
-                inst.ResetGrabSlotLock(slot);
+                if (inst == null)
+                {
+                    _grabInstanceViewsScratch[i] = default(SkirtGrabInstanceView);
+                    _grabInstanceViewsScratch[i].NearestPointIndex = -1;
+                    _grabInstanceViewsScratch[i].NearestDistanceSq = float.MaxValue;
+                    continue;
+                }
+
+                var grp = Config.FindGroup(inst.PhysicsGroupId);
+                bool allowGrab = grp != null && grp.AllowGrab;
+                int nearestPt = -1;
+                float nearestSq = float.MaxValue;
+                if (computeNearest && allowGrab && inst.GrabChainCount > 0)
+                {
+                    nearestPt = inst.FindNearestGrabPointIndex(worldTarget, out nearestSq);
+                }
+
+                _grabInstanceViewsScratch[i] = new SkirtGrabInstanceView
+                {
+                    SlotKey = inst.SlotKey ?? string.Empty,
+                    OriginSlotKey = inst.OriginSlotKey ?? string.Empty,
+                    SlotKeys = inst.SlotKeys,
+                    PhysicsGroupId = inst.PhysicsGroupId ?? string.Empty,
+                    AllowGrab = allowGrab,
+                    IsSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt,
+                    BuiltChainCount = inst.GrabChainCount,
+                    Topology = inst.SkirtChainTopology,
+                    InitialAnglesRad = inst.InitialChainAnglesRad,
+                    InitialAnglesValid = inst.InitialChainAnglesValid,
+                    NearestPointIndex = nearestPt,
+                    NearestDistanceSq = nearestSq
+                };
             }
+            return n;
+        }
+
+        private int PopulateGrabAnchorViewsScratch(List<GrabInstanceAnchor> anchors)
+        {
+            if (anchors == null || anchors.Count == 0) return 0;
+            int rawCount = anchors.Count;
+            EnsureGrabScratchCapacity(0, rawCount);
+            int valid = 0;
+            for (int i = 0; i < rawCount; i++)
+            {
+                var a = anchors[i];
+                if (a == null) continue;
+                _grabAnchorViewsScratch[valid++] = new SkirtGrabAnchorView
+                {
+                    SlotKey = a.SlotKey ?? string.Empty,
+                    ChainIndex = a.ChainIndex,
+                    DepthRatio = a.DepthRatio
+                };
+            }
+            return valid;
+        }
+
+        private bool TrySelectSlotRepresentativeInstance(
+            int slotIndex,
+            out SkirtSpcrInstance representative,
+            out SkirtGrabUnresolvedReason reason,
+            int overrideChainIndex = int.MinValue)
+        {
+            representative = null;
+            reason = SkirtGrabUnresolvedReason.None;
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots || _instances.Count == 0) return false;
+            var slot = GetGrabSlot(slotIndex);
+            if (slot == null) return false;
+
+            int effectiveChain = overrideChainIndex != int.MinValue ? overrideChainIndex : slot.ChainIndex;
+            if (effectiveChain >= 0 && _liveGrabNeedsPick[slotIndex])
+            {
+                reason = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+                return false;
+            }
+            Vector3 target = Vector3.zero;
+            bool haveTarget = !_grabActive[slotIndex] && NeedsNearestGrab(slot, effectiveChain) &&
+                TryGetOffsetGrabTarget(slotIndex, slot, out target);
+            int instCount = PopulateGrabInstanceViewsScratch(haveTarget, target);
+            int anchorCount = PopulateGrabAnchorViewsScratch(slot.Anchors);
+
+            string targetGroupId = SkirtGrabMath.ResolveEffectiveTargetGroup(
+                slot.TargetGroupId,
+                _grabResolvedGroupId[slotIndex],
+                effectiveChain,
+                slot.PickChainIndex,
+                slot.PickOriginSlotKey,
+                _grabAnchorViewsScratch,
+                anchorCount,
+                _grabInstanceViewsScratch,
+                instCount,
+                allowNearestFallback: haveTarget,
+                out _,
+                out reason);
+
+            if (string.IsNullOrEmpty(targetGroupId) || reason != SkirtGrabUnresolvedReason.None)
+                return false;
+
+            int lockedIdx = _grabActive[slotIndex] ? _grabInstanceIndex[slotIndex] : -1;
+            int repIdx = SkirtGrabMath.SelectRepresentativeInstance(
+                targetGroupId,
+                effectiveChain,
+                slot.PickChainIndex,
+                slot.DepthRatio,
+                slot.PickDepthRatio,
+                slot.PickOriginSlotKey,
+                _grabAnchorViewsScratch,
+                anchorCount,
+                _grabInstanceViewsScratch,
+                instCount,
+                lockedIdx,
+                forUiPreview: true,
+                out reason);
+
+            if (repIdx < 0 || repIdx >= _instances.Count) return false;
+            representative = _instances[repIdx];
+            return representative != null;
         }
 
         /// <summary>
@@ -2084,11 +2183,8 @@ namespace SPCRSkirt.Core
                     out nextRearmRequired);
                 _grabRearmRequired[s] = nextRearmRequired;
 
-                if (suppress)
+                if (suppress || _lastPickWasOutOfRange[s])
                 {
-                    // E4: リアーム抑制（衣装変化等）では当該スロットのロック・解決グループ・
-                    // 全インスタンスの Auto ロックを ResetGrabSlotLock で確実にクリアする。
-                    // _grabRearmRequired は EvaluateGrabRearm が次フレーム値を既に設定済みのため触らない。
                     ResetGrabSlotLock(s);
                     continue;
                 }
@@ -2115,13 +2211,19 @@ namespace SPCRSkirt.Core
                             active = true;
                         }
                     }
+                    else
+                    {
+                        _grabUnresolvedReasons[s] = SkirtGrabUnresolvedReason.None;
+                    }
+                }
+                else
+                {
+                    _grabUnresolvedReasons[s] = SkirtGrabUnresolvedReason.None;
                 }
 
                 _grabActive[s] = active;
                 if (!active)
                 {
-                    // E4: 解決失敗・非表示・対象喪失へ遷移したスロットのロックと解決グループ、
-                    // 全インスタンスの Auto ロックを残留させない（再表示・再 Pick で再解決される）。
                     ResetGrabSlotLock(s);
                 }
             }
@@ -2131,119 +2233,33 @@ namespace SPCRSkirt.Core
 
         public bool PickGrabSlot(int slotIndex)
         {
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
+            _lastPickWasOutOfRange[slotIndex] = false;
+
             var slot = GetGrabSlot(slotIndex);
             if (slot == null) return false;
 
-            Vector3 target;
-            Transform basis;
-            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out basis)) return false;
+            if (!TryGetOffsetGrabTarget(slotIndex, slot, out Vector3 target)) return false;
+            int instCount = PopulateGrabInstanceViewsScratch(computeNearest: true, target);
+            return TryCommitGrabPick(slotIndex, slot, instCount);
+        }
 
+        private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target)
+        {
+            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out Transform basis)) return false;
             if (slot.LocalOffset != null)
             {
                 Vector3 offset = slot.LocalOffset.ToVector3();
-                if (basis != null) offset = basis.rotation * offset;
-                target += offset;
+                target += basis != null ? basis.rotation * offset : offset;
             }
-
-            // 対象グループを確定する。
-            // Auto（TargetGroupId == ""）のときは AllowGrab == true の全グループが候補だが、
-            // 解決結果は TargetGroupId へ書き戻さずランタイム volatile で保持する（B10 反映）。
-            string targetGroupId = ResolveGrabTargetGroupId(slot, target);
-
-            int bestInstance = -1;
-            int bestPoint = -1;
-            float bestDistanceSq = float.MaxValue;
-            bool bestIsSharedBody = false;
-            var anchors = new List<GrabInstanceAnchor>();
-
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
-
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-
-                // System A (shared body skirt) wins ties so system B opt-ins never steal a skirt pick.
-                bool isSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt;
-                bool better = distanceSq < bestDistanceSq ||
-                              (isSharedBody && !bestIsSharedBody && distanceSq <= bestDistanceSq);
-                if (!better) continue;
-                bestDistanceSq = distanceSq;
-                bestInstance = i;
-                bestPoint = pointIndex;
-                bestIsSharedBody = isSharedBody;
-            }
-            if (bestInstance < 0) return false;
-
-            // 対象グループ内の全インスタンスについて代表値を記録する（同時掴み・B9 反映）。
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
-
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-                if (!inst.TryGetGrabChainAndDepthForPoint(pointIndex, out int anchorChain, out float anchorDepth)) continue;
-
-                var anchor = new GrabInstanceAnchor
-                {
-                    SlotKey = inst.SlotKey ?? string.Empty,
-                    ChainIndex = anchorChain,
-                    DepthRatio = anchorDepth
-                };
-                anchors.Add(anchor);
-            }
-
-            int chainIndex;
-            float depthRatio;
-            if (!_instances[bestInstance].TryGetGrabChainAndDepthForPoint(bestPoint, out chainIndex, out depthRatio))
-                return false;
-
-            slot.ChainIndex = chainIndex;
-            slot.DepthRatio = depthRatio;
-            // 基準値（B9 解消）: Pick 実行時の代表値を記録し、毎フレーム解決の決定論性を担保する。
-            slot.PickChainIndex = chainIndex;
-            slot.PickDepthRatio = depthRatio;
-            slot.Anchors = anchors;
-
-            if (slotIndex >= 0 && slotIndex < MaxGrabSlots)
-            {
-                _grabRearmRequired[slotIndex] = false;
-                // 解決済みグループ ID はランタイム volatile のみ（保存はしない）。
-                _grabResolvedGroupId[slotIndex] = targetGroupId;
-            }
-            _sceneConfigSettleFrames = 0;
-            _hasModifiedData = true;
             return true;
         }
 
-        /// <summary>
-        /// Grab スロットの対象グループ ID を解決する。
-        /// <c>TargetGroupId</c> が非空ならそれを、無空（Auto）なら AllowGrab == true の
-        /// 全グループから最近傍ボーンを持つグループをランタイムで解決して返す。
-        /// </summary>
-        private string ResolveGrabTargetGroupId(SkirtGrabSlotConfig slot, Vector3 target)
+        private static bool NeedsNearestGrab(SkirtGrabSlotConfig slot, int chain)
         {
-            if (slot == null) return string.Empty;
-            if (!string.IsNullOrEmpty(slot.TargetGroupId)) return slot.TargetGroupId;
-
-            string bestGroupId = string.Empty;
-            float bestDistanceSq = float.MaxValue;
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, null)) continue;
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-                if (distanceSq >= bestDistanceSq) continue;
-                bestDistanceSq = distanceSq;
-                bestGroupId = inst.PhysicsGroupId ?? string.Empty;
-            }
-            return bestGroupId;
+            return chain == SkirtGrabMath.AutoChainIndex ||
+                (slot.PickChainIndex == SkirtGrabMath.UnsetPickChainIndex && string.IsNullOrEmpty(slot.PickOriginSlotKey) &&
+                 (slot.Anchors == null || slot.Anchors.Count == 0));
         }
 
         /// <summary>
@@ -2265,196 +2281,254 @@ namespace SPCRSkirt.Core
 
         private bool TryResolveGrabSlot(int slot, SkirtGrabSlotConfig cfg, Vector3 target)
         {
-            if (cfg.ChainIndex >= 0)
+            if (!SkirtGrabMath.IsAutoChainIndex(cfg.ChainIndex))
             {
                 _grabLocked[slot] = false;
 
-                string targetGroupId = !string.IsNullOrEmpty(cfg.TargetGroupId)
-                    ? cfg.TargetGroupId
-                    : (_grabResolvedGroupId[slot] ?? string.Empty);
-
-                // E5: シーン再読込・Rebuild 後に Auto（TargetGroupId==""）の解決グループが空へ戻っても、
-                // 記録済みアンカーまたは最近傍 AllowGrab グループから再確定し、全 AllowGrab グループの
-                // 無差別同時掴みを防ぐ。明示 TargetGroupId 指定時はそれを優先し再確定しない。
-                if (string.IsNullOrEmpty(cfg.TargetGroupId) && string.IsNullOrEmpty(targetGroupId))
+                if (!SkirtGrabMath.IsValidManualChainDomain(cfg.ChainIndex))
                 {
-                    string reResolved = null;
-
-                    // アンカーに一致する稼働インスタンスの PhysicsGroupId を優先採用する。
-                    for (int ii = 0; ii < _instances.Count; ii++)
-                    {
-                        var anchorInst = _instances[ii];
-                        if (anchorInst == null) continue;
-                        // 後からグループの AllowGrab が false へ変更された場合、旧アンカーを再採用せず
-                        // 最近傍 AllowGrab グループへのフォールバック（下）へ確実に流す（E5 補強）。
-                        if (!IsInstanceGrabAllowed(anchorInst, string.Empty)) continue;
-                        if (FindAnchorForInstance(cfg.Anchors, anchorInst) == null) continue;
-                        if (!string.IsNullOrEmpty(anchorInst.PhysicsGroupId))
-                        {
-                            reResolved = anchorInst.PhysicsGroupId;
-                            break;
-                        }
-                    }
-
-                    // アンカーから引けない場合は現在の手位置から最寄りの AllowGrab グループを 1 つ解決する。
-                    if (string.IsNullOrEmpty(reResolved))
-                    {
-                        reResolved = ResolveGrabTargetGroupId(cfg, target);
-                    }
-
-                    if (!string.IsNullOrEmpty(reResolved))
-                    {
-                        _grabResolvedGroupId[slot] = reResolved;
-                        targetGroupId = reResolved;
-                    }
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.OutOfRangeChain;
+                    return false;
                 }
 
-                // 記録済みアンカーがあれば決定論的に使う（Timeline シーク耐性 100%・B9 反映）。
-                bool useAnchors = SkirtGrabMath.IsPickAnchorUnchanged(
-                                      cfg.ChainIndex, cfg.PickChainIndex,
-                                      cfg.DepthRatio, cfg.PickDepthRatio, 1e-4f) &&
-                                  cfg.Anchors != null && cfg.Anchors.Count > 0;
+                if (_liveGrabNeedsPick[slot])
+                {
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+                    return false;
+                }
+                int activeInstance = _grabActive[slot] ? _grabInstanceIndex[slot] : -1;
+                int instCount = PopulateGrabInstanceViewsScratch(activeInstance < 0 && NeedsNearestGrab(cfg, cfg.ChainIndex), target);
+                int anchorCount = PopulateGrabAnchorViewsScratch(cfg.Anchors);
 
-                int primaryInstance = -1;
+                string resolvedGroupId;
+                bool shouldCacheGroup;
+                int primaryInstance;
+                SkirtGrabUnresolvedReason reason;
+                bool resolved = SkirtGrabMath.TryResolveManualGrabSlot(
+                    cfg.TargetGroupId,
+                    _grabResolvedGroupId[slot],
+                    cfg.ChainIndex,
+                    cfg.PickChainIndex,
+                    cfg.DepthRatio,
+                    cfg.PickDepthRatio,
+                    cfg.PickOriginSlotKey,
+                    _grabAnchorViewsScratch,
+                    anchorCount,
+                    _grabInstanceViewsScratch,
+                    instCount,
+                    _grabResolvedChainsScratch,
+                    _grabResolvedDepthsScratch,
+                    out resolvedGroupId,
+                    out shouldCacheGroup,
+                    out primaryInstance,
+                    out reason,
+                    activeInstance);
+
+                if (!resolved || primaryInstance < 0 || primaryInstance >= instCount)
+                {
+                    _grabUnresolvedReasons[slot] = reason != SkirtGrabUnresolvedReason.None
+                        ? reason
+                        : SkirtGrabUnresolvedReason.OutOfRangeChain;
+                    return false;
+                }
+
+                if (shouldCacheGroup && string.IsNullOrEmpty(cfg.TargetGroupId) && !string.IsNullOrEmpty(resolvedGroupId))
+                {
+                    _grabResolvedGroupId[slot] = resolvedGroupId;
+                }
+
                 int primaryPoint = -1;
-                for (int i = 0; i < _instances.Count; i++)
+                int appliedCount = 0;
+                for (int i = 0; i < instCount; i++)
                 {
                     var inst = _instances[i];
                     if (inst == null) continue;
                     inst.ClearGrabMapping(slot);
-                    if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
 
-                    int pointIndex;
-                    if (useAnchors)
-                    {
-                        var anchor = FindAnchorForInstance(cfg.Anchors, inst);
-                        if (anchor == null) continue;
-                        pointIndex = inst.ResolveGrabPointIndexForChain(anchor.ChainIndex, anchor.DepthRatio);
-                    }
-                    else
-                    {
-                        // ユーザーが UI / Timeline で基準値を変更した場合は
-                        // トポロジ別マッチング（SkirtGrabMath.MapChainAcrossTopology）で追従する。
-                        int mappedChain = MapChainAcrossInstances(cfg, inst, targetGroupId);
-                        if (mappedChain < 0) continue;
-                        pointIndex = inst.ResolveGrabPointIndexForChain(mappedChain, cfg.DepthRatio);
-                    }
+                    int targetChain = _grabResolvedChainsScratch[i];
+                    if (targetChain < 0 || !IsInstanceGrabAllowed(inst, resolvedGroupId)) continue;
 
+                    int pointIndex = inst.ResolveGrabPointIndexForChain(targetChain, _grabResolvedDepthsScratch[i]);
                     if (!inst.IsValidGrabPoint(pointIndex)) continue;
 
-                    // A3: 対象グループ内の全インスタンスへロックを分布させ、
-                    // 1 つの Grab Slot でグループ全体を同時に掴めるようにする。
                     inst.SetGrabAutoLock(slot, pointIndex);
-                    if (primaryInstance < 0)
+                    appliedCount++;
+                    if (i == primaryInstance)
                     {
-                        primaryInstance = i;
                         primaryPoint = pointIndex;
                     }
                 }
-                if (primaryInstance < 0) return false;
+
+                if (appliedCount <= 0 || primaryPoint < 0)
+                {
+                    for (int i = 0; i < instCount; i++) _instances[i]?.ClearGrabMapping(slot);
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.NoMovablePoint;
+                    return false;
+                }
+
                 _grabInstanceIndex[slot] = primaryInstance;
                 _grabPointIndex[slot] = primaryPoint;
+                _grabUnresolvedReasons[slot] = reason;
                 return true;
             }
 
+            string currentAutoGroup = GetResolvedGroupId(slot, cfg);
             int lockedInstance = _grabInstanceIndex[slot];
             if (_grabLocked[slot] && lockedInstance >= 0 && lockedInstance < _instances.Count)
             {
                 var locked = _instances[lockedInstance];
-                if (locked != null && locked.IsValidGrabPoint(_grabPointIndex[slot])) return true;
-            }
-
-            _grabLocked[slot] = false;
-            int bestInstance = -1;
-            int bestPoint = -1;
-            float bestDistanceSq = float.MaxValue;
-            string autoGroupId = _grabResolvedGroupId[slot] ?? string.Empty;
-            if (string.IsNullOrEmpty(autoGroupId))
-            {
-                // Auto（TargetGroupId == ""）: 最寄りの AllowGrab グループを 1 つだけ解決して固定する。
-                // 複数の AllowGrab グループが同時に掴まれてしまうのを防ぐ（グループ単位ロック）。
-                autoGroupId = ResolveGrabTargetGroupId(cfg, target);
-                if (!string.IsNullOrEmpty(autoGroupId))
+                if (locked != null &&
+                    IsInstanceGrabAllowed(locked, currentAutoGroup) &&
+                    locked.IsValidGrabPoint(_grabPointIndex[slot]))
                 {
-                    _grabResolvedGroupId[slot] = autoGroupId;
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.None;
+                    return true;
                 }
             }
 
-            for (int i = 0; i < _instances.Count; i++)
+            _grabLocked[slot] = false;
+            int autoInstCount = PopulateGrabInstanceViewsScratch(computeNearest: true, target);
+            string autoGroupId = SkirtGrabMath.ResolveEffectiveTargetGroup(
+                cfg.TargetGroupId, _grabResolvedGroupId[slot], cfg.ChainIndex, cfg.PickChainIndex,
+                cfg.PickOriginSlotKey, null, 0, _grabInstanceViewsScratch, autoInstCount, true,
+                out bool cacheGroup, out _);
+            int bestInstance = SkirtGrabMath.SelectRepresentativeInstance(
+                autoGroupId, cfg.ChainIndex, cfg.PickChainIndex, cfg.DepthRatio, cfg.PickDepthRatio,
+                cfg.PickOriginSlotKey, null, 0, _grabInstanceViewsScratch, autoInstCount, -1, false, out _);
+            if (bestInstance < 0)
+            {
+                _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.GroupDisallowedOrMissing;
+                return false;
+            }
+            if (cacheGroup) _grabResolvedGroupId[slot] = autoGroupId;
+
+            for (int i = 0; i < autoInstCount; i++)
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
                 inst.ClearGrabMapping(slot);
                 if (!IsInstanceGrabAllowed(inst, autoGroupId)) continue;
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-
-                // A3: グループ内の全インスタンスへ最近傍ポイントをロックする。
-                inst.SetGrabAutoLock(slot, pointIndex);
-
-                if (distanceSq >= bestDistanceSq) continue;
-                bestDistanceSq = distanceSq;
-                bestInstance = i;
-                bestPoint = pointIndex;
+                int pt = _grabInstanceViewsScratch[i].NearestPointIndex;
+                if (pt >= 0) inst.SetGrabAutoLock(slot, pt);
             }
 
-            if (bestInstance < 0) return false;
-
             _grabInstanceIndex[slot] = bestInstance;
-            _grabPointIndex[slot] = bestPoint;
+            _grabPointIndex[slot] = _grabInstanceViewsScratch[bestInstance].NearestPointIndex;
             _grabLocked[slot] = true;
+            _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.None;
             return true;
         }
 
-        private static GrabInstanceAnchor FindAnchorForInstance(List<GrabInstanceAnchor> anchors, SkirtSpcrInstance inst)
+        private List<SkirtLiveInstanceDescriptor<Transform>> BuildLiveInstanceDescriptors()
         {
-            if (anchors == null || inst == null) return null;
-            for (int i = 0; i < anchors.Count; i++)
+            var list = new List<SkirtLiveInstanceDescriptor<Transform>>(_instances.Count);
+            for (int i = 0; i < _instances.Count; i++)
             {
-                var a = anchors[i];
-                if (a == null) continue;
-                if (inst.ContainsSlotKey(a.SlotKey)) return a;
+                var inst = _instances[i];
+                if (inst == null) continue;
+                var grp = Config.FindGroup(inst.PhysicsGroupId);
+                list.Add(new SkirtLiveInstanceDescriptor<Transform>
+                {
+                    SlotKey = inst.SlotKey ?? string.Empty,
+                    OriginSlotKey = inst.OriginSlotKey ?? string.Empty,
+                    SlotKeys = inst.SlotKeys,
+                    PhysicsGroupId = inst.PhysicsGroupId ?? string.Empty,
+                    AllowGrab = grp != null && grp.AllowGrab,
+                    IsSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt,
+                    OriginalChainRoots = inst.CaptureOriginalChainRoots()
+                });
             }
-            return null;
+            return list;
         }
 
-        /// <summary>
-        /// プライマリインスタンスの指定チェーンを、他インスタンスのトポロジへ写像する。
-        /// <see cref="SkirtGrabMath.MapChainAcrossTopology"/> による純関数の利用。
-        /// </summary>
-        private int MapChainAcrossInstances(SkirtGrabSlotConfig cfg, SkirtSpcrInstance inst, string targetGroupId)
+        private static SkirtLiveGrabSlotState ToLiveGrabSlotState(SkirtGrabSlotConfig slot)
         {
-            if (cfg == null || inst == null) return -1;
-
-            // プライマリ（記録済みアンカーの実体）を探す。
-            SkirtSpcrInstance primary = null;
-            // 写像元は「現在の設定値」を使う。アンカーの ChainIndex は Pick 時の旧値であり、
-            // ユーザーが UI で基準値を変更した場合は追従できない（B9）。
-            int primaryChain = cfg.ChainIndex;
-            if (cfg.Anchors != null)
+            var state = new SkirtLiveGrabSlotState
             {
-                for (int i = 0; i < _instances.Count; i++)
+                TargetGroupId = slot.TargetGroupId ?? string.Empty,
+                ChainIndex = slot.ChainIndex,
+                PickChainIndex = slot.PickChainIndex,
+                PickOriginSlotKey = slot.PickOriginSlotKey ?? string.Empty,
+                PickDepthRatio = slot.PickDepthRatio,
+                DepthRatio = slot.DepthRatio
+            };
+            if (slot.Anchors != null)
+            {
+                for (int i = 0; i < slot.Anchors.Count; i++)
                 {
-                    var candidate = _instances[i];
-                    if (candidate == null) continue;
-                    var anchor = FindAnchorForInstance(cfg.Anchors, candidate);
-                    if (anchor == null) continue;
-                    primary = candidate;
-                    break;
+                    var a = slot.Anchors[i];
+                    if (a == null) continue;
+                    state.Anchors.Add(new SkirtGrabAnchorView
+                    {
+                        SlotKey = a.SlotKey ?? string.Empty,
+                        ChainIndex = a.ChainIndex,
+                        DepthRatio = a.DepthRatio
+                    });
                 }
             }
-            if (primary == null || primary == inst) return cfg.ChainIndex;
+            return state;
+        }
 
-            float primaryAngle = 0f;
-            var primaryAngles = primary.InitialChainAnglesRad;
-            if (primaryAngles != null && primaryChain >= 0 && primaryChain < primaryAngles.Length)
-                primaryAngle = primaryAngles[primaryChain];
+        private SkirtLiveGrabSlotSnapshot<Transform>[] CaptureLiveGrabSnapshotsFromCurrentInstances()
+        {
+            if (_instances.Count == 0 || _config == null || _config.GrabSlots == null) return null;
+            var descriptors = BuildLiveInstanceDescriptors();
+            if (descriptors.Count == 0) return null;
 
-            return SkirtGrabMath.MapChainAcrossTopology(
-                inst.SkirtChainTopology,
-                primaryChain, primary.GrabChainCount,
-                inst.GrabChainCount, inst.InitialChainAnglesRad,
-                primaryAngle);
+            var snaps = new SkirtLiveGrabSlotSnapshot<Transform>[MaxGrabSlots];
+            bool any = false;
+            for (int s = 0; s < MaxGrabSlots && s < _config.GrabSlots.Count; s++)
+            {
+                var slot = _config.GrabSlots[s];
+                if (slot == null || _liveGrabNeedsPick[s]) continue;
+                var state = ToLiveGrabSlotState(slot);
+                var snap = SkirtGrabMath.CaptureLiveGrabSlotSnapshot(state, descriptors,
+                    _grabActive[s] ? _grabInstanceIndex[s] : -1);
+                if (snap.HasValidSnapshot)
+                {
+                    snaps[s] = snap;
+                    any = true;
+                }
+            }
+            return any ? snaps : null;
+        }
+
+        private void ApplyLiveGrabRemapAfterBuild(SkirtLiveGrabSlotSnapshot<Transform>[] snapshots)
+        {
+            if (snapshots == null || _instances.Count == 0 || Config.GrabSlots == null) return;
+            var newDescriptors = BuildLiveInstanceDescriptors();
+            if (newDescriptors.Count == 0) return;
+
+            for (int s = 0; s < MaxGrabSlots && s < snapshots.Length && s < Config.GrabSlots.Count; s++)
+            {
+                var snap = snapshots[s];
+                var slot = Config.GrabSlots[s];
+                if (snap == null || !snap.HasValidSnapshot || slot == null) continue;
+
+                var state = ToLiveGrabSlotState(slot);
+                if (!SkirtGrabMath.RemapLiveGrabSlotAfterRebuild(state, snap, newDescriptors))
+                {
+                    _liveGrabNeedsPick[s] = true;
+                    _grabUnresolvedReasons[s] = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+                    ResetGrabSlotLock(s);
+                    continue;
+                }
+
+                slot.ChainIndex = state.ChainIndex;
+                slot.PickChainIndex = state.PickChainIndex;
+                slot.PickOriginSlotKey = state.PickOriginSlotKey;
+                slot.Anchors = new List<GrabInstanceAnchor>(state.Anchors.Count);
+                for (int i = 0; i < state.Anchors.Count; i++)
+                {
+                    var av = state.Anchors[i];
+                    slot.Anchors.Add(new GrabInstanceAnchor
+                    {
+                        SlotKey = av.SlotKey,
+                        ChainIndex = av.ChainIndex,
+                        DepthRatio = av.DepthRatio
+                    });
+                }
+            }
         }
 
         private void ApplyGrabSlots()
@@ -2859,6 +2933,7 @@ namespace SPCRSkirt.Core
                         $" ShearStiffness={c._ShearStiffness:F3} VerticalStiffness={c._VerticalStiffness:F3}" +
                         $" BendingHorizontal={c._BendingHorizontal:F3} BendingVertical={c._BendingVertical:F3}" +
                         $" HorizontalSlack={c._HorizontalSlackCurve.Evaluate(0):F4}..{c._HorizontalSlackCurve.Evaluate(1):F4}");
+                    sb.AppendLine($"    GrabChains={inst.GrabChainCount} validAngles={inst.HasValidInitialChainAngles} angleDepth={inst.InitialChainAngleDepth}");
                     sb.AppendLine($"    GrabMaxReachScale={c._GrabMaxReachScale:F3} GrabSpreadHops={c._GrabSpreadHops}" +
                         $" generation={c.GrabGeneration} pinResidual={c.GrabResidual:F5} limitResidual={c.MovableLimitResidual:F5}" +
                         $" contactResidual={c.ContactResidual:F5} verticalResidual={c.VerticalResidual:F5}");
@@ -2883,8 +2958,15 @@ namespace SPCRSkirt.Core
                 var slot = GetGrabSlot(i);
                 if (slot == null) continue;
 
+                SkirtSpcrInstance diagRep;
+                SkirtGrabUnresolvedReason diagReason;
+                TrySelectSlotRepresentativeInstance(i, out diagRep, out diagReason);
+                var unresolved = GetGrabSlotUnresolvedReason(i);
+                string repText = diagRep != null ? (diagRep.OriginSlotKey ?? diagRep.SlotKey ?? "<none>") : "<none>";
+
                 sb.AppendLine(
-                    $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} Depth={slot.DepthRatio:F3}" +
+                    $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} PickChain={slot.PickChainIndex} Depth={slot.DepthRatio:F3}" +
+                    $" PickOrigin='{slot.PickOriginSlotKey ?? ""}' Rep='{repText}' Unresolved={unresolved}" +
                     $" TargetGroup='{slot.TargetGroupId}' ResolvedGroup='{_grabResolvedGroupId[i] ?? ""}' Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
                     $" Active={_grabActive[i]} Instance={_grabInstanceIndex[i]} Point={_grabPointIndex[i]}");
 
@@ -3017,6 +3099,8 @@ namespace SPCRSkirt.Core
             ReleaseAllSafe(false, disposeColliderPool: true);
             _initialBonePoseCache.Clear();
             _cachedGrabBodyBoneRoot = null;
+            _pendingLiveGrabSnapshots = null;
+            _suppressLiveGrabRemapOnNextRebuild = false;
             _rebuildDeferredUntilVisible = false;
             base.OnDestroy();
         }

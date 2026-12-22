@@ -70,12 +70,12 @@ internal sealed class ChaControl
 
 namespace SPCRSkirt.Timeline
 {
-    internal static class SpcrSkirtTimeline { internal static void OnSceneChanged() { } }
+    internal static partial class SpcrSkirtTimeline { internal static void OnSceneChanged() { } }
 }
 
 namespace SPCRSkirt.Core
 {
-    internal sealed class SpcrSkirtCharaController
+    internal sealed partial class SpcrSkirtCharaController
     {
         internal static readonly List<SpcrSkirtCharaController> AllControllers = new List<SpcrSkirtCharaController>();
         internal SPCRSkirtConfig Config = new SPCRSkirtConfig();

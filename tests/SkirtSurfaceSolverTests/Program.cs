@@ -121,6 +121,8 @@ internal static partial class Program
         TestDetectionMergeAd2();
         Console.WriteLine("== (ad3) Connected-component merge, deterministic total ordering, DB filter selection ==");
         TestDetectionMergeAd3();
+        Console.WriteLine("== (ad4) Grab waist-local mapping, pre-normalization guards, live/reload merge-split ==");
+        TestGrabMappingAd4();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
@@ -2062,7 +2064,8 @@ internal static partial class Program
             cfg.GrabSlots[0].ChainIndex = 48;
             cfg.GrabSlots[0].TargetGroupId = "hair";
             cfg.GrabSlots[0].Anchors.Add(new GrabInstanceAnchor { SlotKey = "Mod:Acc:36:n_j_ribon_00", ChainIndex = 48, DepthRatio = 0.85f });
-            cfg.GrabSlots[1].ChainIndex = 200; // clamp to 63
+            cfg.GrabSlots[1].ChainIndex = 200; // R05: out-of-domain (>63) must NOT clamp to 63; rejected to InvalidChainIndex (-2)
+            cfg.GrabSlots[2].ChainIndex = 63;  // valid max boundary 63 preserved
             string xml = cfg.ToXml();
             var loaded = SPCRSkirtConfig.FromXml(xml);
             bool xmlOk = loaded != null &&
@@ -2071,7 +2074,8 @@ internal static partial class Program
                          loaded.GrabSlots[0].ChainIndex == 48 &&
                          loaded.GrabSlots[0].Anchors.Count == 1 &&
                          loaded.GrabSlots[0].Anchors[0].SlotKey == "Mod:Acc:36:n_j_ribon_00" &&
-                         loaded.GrabSlots[1].ChainIndex == 63 &&
+                         loaded.GrabSlots[1].ChainIndex == SkirtGrabMath.InvalidChainIndex &&
+                         loaded.GrabSlots[2].ChainIndex == 63 &&
                          loaded.GrabSlots[2].TargetGroupId == string.Empty &&
                          loaded.Groups.Count == 2 &&
                          loaded.FindGroup(PhysicsGroupIds.Default) != null &&
@@ -2087,7 +2091,7 @@ internal static partial class Program
             Check("config-groups-default", defaultGroupOk && unassignedDefault && assignmentOk && newGroupDefaults,
                 "default group / unassigned=OFF / explicit assignment / new group defaults");
             Check("config-groups-xml-roundtrip", xmlOk && cloneOk,
-                "Groups + SlotAssignments + TargetGroupId + Anchors round-trip, ChainIndex<=63");
+                "Groups + SlotAssignments + TargetGroupId + Anchors round-trip, R05 out-of-domain rejected without clamping to 63");
         }
 
         // ---- 4b. SchemaVersion < 14 の旧 XML は null を返す（N1 / クリーンスタート） ------------

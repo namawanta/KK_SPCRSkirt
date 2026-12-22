@@ -53,7 +53,7 @@ namespace SPCRSkirt.Config
             return new GrabInstanceAnchor
             {
                 SlotKey = SlotKey ?? string.Empty,
-                ChainIndex = ChainIndex,
+                ChainIndex = SkirtGrabMath.NormalizeAnchorChainIndex(ChainIndex),
                 DepthRatio = DepthRatio
             };
         }
@@ -74,8 +74,10 @@ namespace SPCRSkirt.Config
         public string TargetGroupId = string.Empty;
 
         public int ChainIndex = -1;
-        /// <summary>Pick 実行時の代表チェーン index（Pick 基準値）。</summary>
+        /// <summary>Pick 実行時の代表チェーン index（Pick 基準値。-1 = 未 Pick）。</summary>
         public int PickChainIndex = -1;
+        /// <summary>Pick 実行時の代表元スロット識別子（空文字 "" = 不明／旧 v14 互換。合併成分は決定論的複合キー）。</summary>
+        public string PickOriginSlotKey = string.Empty;
         /// <summary>Pick 実行時の代表深度比（Pick 基準値）。</summary>
         public float PickDepthRatio = 0.85f;
         public float DepthRatio = 0.85f;
@@ -124,8 +126,9 @@ namespace SPCRSkirt.Config
                 TargetObjectKey = TargetObjectKey,
                 TargetSubPath = TargetSubPath ?? string.Empty,
                 TargetGroupId = TargetGroupId ?? string.Empty,
-                ChainIndex = ChainIndex,
-                PickChainIndex = PickChainIndex,
+                ChainIndex = SkirtGrabMath.NormalizeSlotChainIndex(ChainIndex),
+                PickChainIndex = SkirtGrabMath.NormalizePickChainIndex(PickChainIndex),
+                PickOriginSlotKey = PickOriginSlotKey ?? string.Empty,
                 PickDepthRatio = PickDepthRatio,
                 DepthRatio = DepthRatio,
                 Weight = Weight,
@@ -156,6 +159,7 @@ namespace SPCRSkirt.Config
 
             if (TargetSubPath == null) TargetSubPath = string.Empty;
             if (TargetGroupId == null) TargetGroupId = string.Empty;
+            if (PickOriginSlotKey == null) PickOriginSlotKey = string.Empty;
 
             // 外部ターゲット（他キャラ手・Studio アイテム/FK）でないスロットはシーン参照 ID /
             // FK サブパスを使わない。XML へ旧シーン ID が残らないよう正規化する。
@@ -164,8 +168,9 @@ namespace SPCRSkirt.Config
                 TargetObjectKey = -1;
                 TargetSubPath = string.Empty;
             }
-            ChainIndex = Mathf.Clamp(ChainIndex, -1, 63);
-            PickChainIndex = Mathf.Clamp(PickChainIndex, -1, 63);
+            // R05: [-1, 63] クランプ前に元値を検査し、64->63 化けや -2->-1(Auto) 化けを遮断する。
+            ChainIndex = SkirtGrabMath.NormalizeSlotChainIndex(ChainIndex);
+            PickChainIndex = SkirtGrabMath.NormalizePickChainIndex(PickChainIndex);
             PickDepthRatio = Mathf.Clamp(PickDepthRatio, 0.00f, 1.00f);
             DepthRatio = Mathf.Clamp(DepthRatio, 0.00f, 1.00f);
             Weight = Mathf.Clamp01(Weight);
@@ -183,7 +188,7 @@ namespace SPCRSkirt.Config
                     else
                     {
                         if (Anchors[i].SlotKey == null) Anchors[i].SlotKey = string.Empty;
-                        Anchors[i].ChainIndex = Mathf.Clamp(Anchors[i].ChainIndex, -1, 63);
+                        Anchors[i].ChainIndex = SkirtGrabMath.NormalizeAnchorChainIndex(Anchors[i].ChainIndex);
                         Anchors[i].DepthRatio = Mathf.Clamp(Anchors[i].DepthRatio, 0.00f, 1.00f);
                     }
                 }

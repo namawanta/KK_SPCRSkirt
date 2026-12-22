@@ -128,8 +128,45 @@ namespace SPCRSkirt.Core
         private readonly GrabBinding[] _bindings = new GrabBinding[SPCRSkirtConfig.MaxGrabSlots];
         private int _lastGrabGeneration;
         private float[] _initialChainAnglesRad;
+        private bool[] _initialChainAnglesValid;
 
+        private struct BuiltChainPointSource : ISkirtGrabChainPointSource
+        {
+            public int[][] Chains;
+            public SPCRJointDynamicsPoint[] PointTbl;
+
+            public int GetChainPathLength(int chainIndex)
+            {
+                if (Chains == null || chainIndex < 0 || chainIndex >= Chains.Length) return 0;
+                var path = Chains[chainIndex];
+                return path != null ? path.Length : 0;
+            }
+
+            public bool TryGetChainPointWorldPosition(int chainIndex, int depthIndex, out float wx, out float wy, out float wz)
+            {
+                wx = 0f;
+                wy = 0f;
+                wz = 0f;
+                if (Chains == null || PointTbl == null || chainIndex < 0 || chainIndex >= Chains.Length)
+                    return false;
+                var path = Chains[chainIndex];
+                if (path == null || depthIndex < 0 || depthIndex >= path.Length) return false;
+                int ptIdx = path[depthIndex];
+                if (ptIdx < 0 || ptIdx >= PointTbl.Length) return false;
+                var pt = PointTbl[ptIdx];
+                if (pt == null || pt.transform == null) return false;
+                Vector3 p = pt.transform.position;
+                wx = p.x;
+                wy = p.y;
+                wz = p.z;
+                return true;
+            }
+        }
+
+        public string OriginSlotKey { get; private set; } = string.Empty;
         public int GrabChainCount => _grabChains != null ? _grabChains.Length : 0;
+        public bool HasValidInitialChainAngles { get; private set; }
+        public int InitialChainAngleDepth { get; private set; } = -1;
 
         public bool ContainsSlotKey(string slotKey)
         {
@@ -156,7 +193,8 @@ namespace SPCRSkirt.Core
             CharacterColliderPool pool,
             Dictionary<Transform, BoneLocalPose> initialPoseCache = null,
             bool deferMeshLayer = false,
-            SkirtSharedDbLeaseRegistry<DynamicBone> dbLeaseRegistry = null)
+            SkirtSharedDbLeaseRegistry<DynamicBone> dbLeaseRegistry = null,
+            Transform sharedWaistBone = null)
         {
             _chaControl = chaControl;
             _group = group;
@@ -183,6 +221,7 @@ namespace SPCRSkirt.Core
             }
             if (!string.IsNullOrEmpty(SlotKey) && !_slotKeys.Contains(SlotKey))
                 _slotKeys.Add(SlotKey);
+            OriginSlotKey = SkirtGrabMath.BuildOriginSlotKey(_slotKeys, SlotKey);
             EffectiveMaxDepth = group.ExplicitMaxDepth;
             PhysicsGroupId = string.IsNullOrEmpty(group.PhysicsGroupId)
                 ? PhysicsGroupIds.Default
@@ -495,7 +534,7 @@ namespace SPCRSkirt.Core
                     }
                 }
             }
-            BuildGrabChainMap();
+            BuildGrabChainMap(sharedWaistBone);
             _controllerGo.SetActive(true);
             Controller.enabled = true;
             Controller.ActivateRuntime();
@@ -1291,22 +1330,24 @@ namespace SPCRSkirt.Core
             return EmptyBoneFilter;
         }
 
-        private void BuildGrabChainMap()
+        private void BuildGrabChainMap(Transform sharedWaistBone)
         {
             _grabChains = null;
             _initialChainAnglesRad = null;
+            _initialChainAnglesValid = null;
+            HasValidInitialChainAngles = false;
+            InitialChainAngleDepth = -1;
             if (Controller == null || Controller._RootPointTbl == null || Controller._RootPointTbl.Length == 0)
                 return;
 
-            var chains = new List<int[]>(Controller._RootPointTbl.Length);
-            var angles = new List<float>(Controller._RootPointTbl.Length);
-            for (int i = 0; i < Controller._RootPointTbl.Length; i++)
+            int builtCount = Controller._RootPointTbl.Length;
+            var chains = new int[builtCount][];
+            for (int i = 0; i < builtCount; i++)
             {
                 var root = Controller._RootPointTbl[i];
                 if (root == null)
                 {
-                    chains.Add(new int[0]);
-                    angles.Add(0f);
+                    chains[i] = new int[0];
                     continue;
                 }
 
@@ -1318,32 +1359,114 @@ namespace SPCRSkirt.Core
                     if (cur._Index >= 0) path.Add(cur._Index);
                     cur = cur._RefChildPoint;
                 }
-                chains.Add(path.ToArray());
-
-                // Ring トポロジでのチェーン重心偏角（X-Z 平面の角度）を記録する。
-                float angle = 0f;
-                if (root != null && root.transform != null)
-                {
-                    Vector3 p = root.transform.position;
-                    angle = (float)System.Math.Atan2(p.z, p.x);
-                }
-                angles.Add(angle);
+                chains[i] = path.ToArray();
             }
-            _grabChains = chains.ToArray();
-            _initialChainAnglesRad = angles.ToArray();
+            _grabChains = chains;
+
+            // C1: キャラ共通腰 W ローカル座標上で構築済み各鎖の環重心偏角と有効性フラグを算出する（復元後・Settle 前）。
+            var angles = new float[builtCount];
+            var valid = new bool[builtCount];
+            for (int i = 0; i < builtCount; i++)
+            {
+                angles[i] = float.NaN;
+                valid[i] = false;
+            }
+
+            Transform waist = sharedWaistBone != null
+                ? sharedWaistBone
+                : (_chaControl != null ? SkirtDetector.ResolveWaistRootBone(_chaControl) : null);
+
+            if (waist != null)
+            {
+                Vector3 ws = waist.lossyScale;
+                bool nonSingularScale =
+                    IsFinite(ws.x) && IsFinite(ws.y) && IsFinite(ws.z) &&
+                    Mathf.Abs(ws.x) >= SkirtGrabMath.MinAxisScale &&
+                    Mathf.Abs(ws.y) >= SkirtGrabMath.MinAxisScale &&
+                    Mathf.Abs(ws.z) >= SkirtGrabMath.MinAxisScale;
+
+                if (nonSingularScale)
+                {
+                    Matrix4x4 m = waist.worldToLocalMatrix;
+                    var worldToWaist = new SkirtMatrix3x4
+                    {
+                        M00 = m.m00, M01 = m.m01, M02 = m.m02, M03 = m.m03,
+                        M10 = m.m10, M11 = m.m11, M12 = m.m12, M13 = m.m13,
+                        M20 = m.m20, M21 = m.m21, M22 = m.m22, M23 = m.m23
+                    };
+                    var ptSource = new BuiltChainPointSource
+                    {
+                        Chains = chains,
+                        PointTbl = Controller.PointTbl
+                    };
+                    int usedDepth;
+                    HasValidInitialChainAngles = SkirtGrabMath.TryComputeWaistLocalChainAngles(
+                        worldToWaist,
+                        builtCount,
+                        ref ptSource,
+                        angles,
+                        valid,
+                        out usedDepth);
+                    InitialChainAngleDepth = usedDepth;
+                }
+            }
+
+            _initialChainAnglesRad = angles;
+            _initialChainAnglesValid = valid;
+        }
+
+        public bool HasMovableGrabPointOnChain(int chainIndex)
+        {
+            if (_grabChains == null || chainIndex < 0 || chainIndex >= _grabChains.Length ||
+                chainIndex > SkirtGrabMath.MaxManualChainIndex)
+            {
+                return false;
+            }
+            var path = _grabChains[chainIndex];
+            if (path == null || path.Length == 0) return false;
+            for (int i = 0; i < path.Length; i++)
+            {
+                if (IsValidGrabPoint(path[i])) return true;
+            }
+            return false;
+        }
+
+        /// <summary>C3/R06: 生存中 Rebuild での原根引き直し用。複製骨の場合は原骨 Transform を返す。</summary>
+        public Transform[] CaptureOriginalChainRoots()
+        {
+            int n = GrabChainCount;
+            var roots = new Transform[n];
+            if (Controller == null || Controller._RootPointTbl == null) return roots;
+            int count = Mathf.Min(n, Controller._RootPointTbl.Length);
+            for (int i = 0; i < count; i++)
+            {
+                var pt = Controller._RootPointTbl[i];
+                var tr = pt != null ? pt.transform : null;
+                if (tr != null && _detachedHandle != null && _detachedHandle.TryGetOriginalBone(tr, out Transform orig))
+                {
+                    tr = orig;
+                }
+                roots[i] = tr;
+            }
+            return roots;
         }
 
         public int ResolveGrabPointIndexForChain(int chainIndex, float depthRatio)
         {
-            if (_grabChains == null || _grabChains.Length == 0) return -1;
+            // R05/C1: 構築鎖数（_grabChains.Length）および保存上限（0..63）で厳密検証し、丸め（Clamp）を行わない。
+            if (_grabChains == null || chainIndex < 0 || chainIndex >= _grabChains.Length ||
+                chainIndex > SkirtGrabMath.MaxManualChainIndex)
+            {
+                return -1;
+            }
 
-            int ci = Mathf.Clamp(chainIndex, 0, _grabChains.Length - 1);
-            var path = _grabChains[ci];
+            var path = _grabChains[chainIndex];
             if (path == null || path.Length == 0) return -1;
 
             int pos = SkirtGrabMath.ResolveChainDepthIndex(path.Length, depthRatio);
             if (pos < 0 || pos >= path.Length) return -1;
-            return path[pos];
+            int pointIndex = path[pos];
+            return IsValidGrabPoint(pointIndex) ? pointIndex : -1;
         }
 
         public bool TryGetGrabChainAndDepthForPoint(int pointIndex, out int chainIndex, out float depthRatio)
@@ -1395,21 +1518,26 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// チェーンのトポロジ（Ring / OpenSheet / 1 本鎖）。トポロジ別マッチングの分岐に使う。
+        /// チェーンのトポロジ（Ring / OpenSheet / 1 本鎖）。構築鎖数（GrabChainCount）と AutoIsLoop を基準に判定する。
         /// </summary>
         public SkirtChainTopology SkirtChainTopology
         {
             get
             {
-                if (ChainCount <= 1) return SkirtChainTopology.OpenSheet;
+                if (GrabChainCount <= 1) return SkirtChainTopology.OpenSheet;
                 return AutoIsLoop ? SkirtChainTopology.Ring : SkirtChainTopology.OpenSheet;
             }
         }
 
         /// <summary>
-        /// ビルド時に記録した各チェーンの重心偏角（Ring トポロジの角度差マッピング用）。
+        /// ビルド時に記録した各チェーンの腰ローカル重心偏角（Ring トポロジの角度差マッピング用）。
         /// </summary>
         public float[] InitialChainAnglesRad => _initialChainAnglesRad;
+
+        /// <summary>
+        /// 各チェーンの腰ローカル重心偏角が有効か（退化・特異スケール・中心上では false）。
+        /// </summary>
+        public bool[] InitialChainAnglesValid => _initialChainAnglesValid;
 
         /// <summary>
         /// インスタンス個別の Auto ロック状態を記録する（A3 反映）。
@@ -1891,6 +2019,10 @@ namespace SPCRSkirt.Core
             _tornDown = true;
 
             _grabChains = null;
+            _initialChainAnglesRad = null;
+            _initialChainAnglesValid = null;
+            HasValidInitialChainAngles = false;
+            InitialChainAngleDepth = -1;
             MaxBuiltDepth = 0;
             for (int i = 0; i < _grabSlotApplied.Length; i++)
             {

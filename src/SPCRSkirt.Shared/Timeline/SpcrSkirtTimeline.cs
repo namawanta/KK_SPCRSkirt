@@ -11,7 +11,7 @@ using UnityEngine;
 
 namespace SPCRSkirt.Timeline
 {
-    public static class SpcrSkirtTimeline
+    public static partial class SpcrSkirtTimeline
     {
         public const string Owner = "SPCRSkirt";
         public const string IdBool = "skirt_bool";
@@ -21,7 +21,6 @@ namespace SPCRSkirt.Timeline
 
         public const string ParamGrabEnabled = "grab.enabled";
         public const string ParamGrabWeight = "grab.weight";
-        public const string ParamGrabChain = "grab.chain";
         public const string ParamGrabDepth = "grab.depth";
         public const string ParamGrabOffset = "grab.offset";
         public const string ParamPhysWind = "phys.wind";
@@ -387,20 +386,6 @@ namespace SPCRSkirt.Timeline
                 break;
             case ParamDeformEnabled:
                 controller.TimelineSurfaceDeformEnabled = value;
-                break;
-            }
-        }
-
-        private static void ApplyInt(OCIChar oci, SkirtTimelineParam parameter, int value)
-        {
-            var controller = GetController(oci);
-            if (controller == null || parameter == null) return;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabChain:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                if (grabSlot != null) grabSlot.ChainIndex = Mathf.Clamp(value, -1, 63);
                 break;
             }
         }

@@ -20,6 +20,10 @@
     <Compile Include="Program.cs" />
     <Compile Include="ProgramPersistence.cs" />
     <Compile Include="ProgramDetectionMerge.cs" />
+    <Compile Include="ProgramGrabMapping.cs" />
+    <Compile Include="GrabInputTestAdapters.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.GrabInput.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Timeline\SpcrSkirtTimeline.Int.cs" />
     <Compile Include="PersistenceTestAdapters.cs" />
     <Compile Include="SceneTestAdapters.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtSceneController.cs" />

@@ -941,7 +941,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
-        private static Transform ResolveWaistRootBone(ChaControl chaControl)
+        internal static Transform ResolveWaistRootBone(ChaControl chaControl)
         {
             if (chaControl.objBodyBone != null)
             {

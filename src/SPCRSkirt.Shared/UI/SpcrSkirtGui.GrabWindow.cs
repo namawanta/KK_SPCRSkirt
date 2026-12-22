@@ -85,6 +85,10 @@ namespace SPCRSkirt.UI
                                     c = true;
                                     _statusMessage = Loc.F("status.grabPicked", "Picked nearest skirt point for Grab Slot {0}.", i);
                                 }
+                                else if (target.WasLastGrabPickOutOfRange(i))
+                                {
+                                    _statusMessage = Loc.F("status.grabPickOutOfRange", "Grab Slot {0}: picked chain index exceeds maximum 63; existing grab settings kept.", i);
+                                }
                                 else
                                 {
                                     _statusMessage = Loc.F("status.grabPickNone", "Grab Slot {0}: no skirt point found.", i);
@@ -104,6 +108,14 @@ namespace SPCRSkirt.UI
                                             ? Loc.T("grab.rearmExternal", "External target unassigned. Select a Partner / Object first, then press Pick (or toggle Enabled) to re-arm Grab.")
                                             : Loc.T("grab.rearmOutfit", "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.");
                                     GUILayout.Label(rearmMessage, _theme.WarningBannerStyle);
+                                }
+                                else if (slot.TargetType != SkirtGrabTargetType.None)
+                                {
+                                    var unresolved = target.GetGrabSlotUnresolvedReason(i);
+                                    if (unresolved != SkirtGrabUnresolvedReason.None)
+                                    {
+                                        GUILayout.Label(FormatGrabUnresolvedBanner(unresolved), _theme.WarningBannerStyle);
+                                    }
                                 }
 
                                 c |= DrawToggle(Loc.T("grab.enabled", "Enabled"), ref slot.Enabled, false,
@@ -219,25 +231,20 @@ namespace SPCRSkirt.UI
         // 遷移ルールは純 C# の SkirtUiStepperLogic へ委譲し、実チェーン数・ループ・掴み中番号をランタイムから取得する。
         private bool DrawGrabChainStepper(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
         {
-            if (slot == null) return false;
+            if (slot == null || target == null) return false;
 
             string rowLabel = Loc.T("grab.chainIndex", "Chain Index");
             string ctrlKey = $"{_activeWindowTag}_{_currentTab}_{_selectedGroupId}_int_grabChain{slotIndex}";
 
-            int chainCount = 0;
-            bool isLoop = false;
-            int activeChainIndex = -1;
-            if (target != null)
-            {
-                target.TryGetGrabSlotChainUiInfo(slotIndex, out chainCount, out isLoop, out activeChainIndex);
-            }
+            target.TryGetGrabSlotChainUiInfo(slotIndex, out int chainCount, out bool isLoop, out int activeChainIndex);
 
             bool isFocused = GUI.GetNameOfFocusedControl() == ctrlKey;
-            bool isAuto = slot.ChainIndex < 0;
+            bool isAuto = slot.ChainIndex == SkirtUiStepperLogic.AutoChainIndex;
+            bool isInvalid = slot.ChainIndex < SkirtUiStepperLogic.AutoChainIndex || slot.ChainIndex > SkirtUiStepperLogic.MaxChainIndex;
 
             string unfocusedDisplay = isAuto
                 ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
-                : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+                : (isInvalid ? "-" : slot.ChainIndex.ToString(CultureInfo.InvariantCulture));
 
             if (!isFocused || !_numericBuffers.TryGetValue(ctrlKey, out string buf))
             {
@@ -274,122 +281,65 @@ namespace SPCRSkirt.UI
             DrawTimelineButton(SpcrSkirtTimeline.ParamGrabChain, slotIndex, rowLabel, typeof(int));
             GUILayout.EndHorizontal();
 
-            bool changed = false;
-
-            if (autoClicked)
-            {
-                if (isFocused) GUI.FocusControl(null);
-                if (!isAuto)
-                {
-                    slot.ChainIndex = SkirtUiStepperLogic.AutoChainIndex;
-                    changed = true;
-                }
-                _numericBuffers[ctrlKey] = activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-";
-            }
-
-            if (decClicked)
-            {
-                if (isFocused) GUI.FocusControl(null);
-                int next = SkirtUiStepperLogic.StepChainIndex(slot.ChainIndex, activeChainIndex, chainCount, isLoop, SkirtUiStepperLogic.StepperStep.Decrement);
-                if (next != slot.ChainIndex)
-                {
-                    slot.ChainIndex = next;
-                    _numericBuffers[ctrlKey] = next.ToString(CultureInfo.InvariantCulture);
-                    changed = true;
-                }
-            }
-
-            if (incClicked)
-            {
-                if (isFocused) GUI.FocusControl(null);
-                int next = SkirtUiStepperLogic.StepChainIndex(slot.ChainIndex, activeChainIndex, chainCount, isLoop, SkirtUiStepperLogic.StepperStep.Increment);
-                if (next != slot.ChainIndex)
-                {
-                    slot.ChainIndex = next;
-                    _numericBuffers[ctrlKey] = next.ToString(CultureInfo.InvariantCulture);
-                    changed = true;
-                }
-            }
-
-            if (nextBuf != buf)
-            {
-                _numericBuffers[ctrlKey] = nextBuf;
-                if (TryParseIntFlexible(nextBuf, out int parsed))
-                {
-                    int clamped = Mathf.Clamp(parsed, SkirtUiStepperLogic.AutoChainIndex, SkirtUiStepperLogic.MaxChainIndex);
-                    if (clamped != slot.ChainIndex)
-                    {
-                        slot.ChainIndex = clamped;
-                        changed = true;
-                    }
-                }
-            }
-
+            int previous = slot.ChainIndex;
             if (copyClicked)
             {
-                GUIUtility.systemCopyBuffer = slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
+                GUIUtility.systemCopyBuffer = previous.ToString(CultureInfo.InvariantCulture);
                 _statusMessage = Loc.F("status.copiedValue", "Copied {0}: {1}", rowLabel, GUIUtility.systemCopyBuffer);
             }
 
-            if (pasteClicked)
+            if (autoClicked || resetClicked || decClicked || incClicked)
             {
-                string clip = GUIUtility.systemCopyBuffer ?? string.Empty;
-                if (TryParseIntFlexible(clip, out int parsedInt))
+                var step = decClicked ? SkirtUiStepperLogic.StepperStep.Decrement :
+                    incClicked ? SkirtUiStepperLogic.StepperStep.Increment : SkirtUiStepperLogic.StepperStep.Auto;
+                int raw = SkirtUiStepperLogic.StepChainIndex(previous, activeChainIndex, chainCount, isLoop, step);
+                target.TryApplyGrabChainInput(slotIndex, raw, true, out _);
+            }
+            else if (pasteClicked || nextBuf != buf)
+            {
+                if (!pasteClicked) _numericBuffers[ctrlKey] = nextBuf;
+                string input = pasteClicked ? GUIUtility.systemCopyBuffer : nextBuf;
+                bool accepted = target.TryApplyGrabChainText(slotIndex, input, pasteClicked, out int? parsed);
+                if (!parsed.HasValue)
                 {
-                    if (isFocused) GUI.FocusControl(null);
-                    int clamped = Mathf.Clamp(parsedInt, SkirtUiStepperLogic.AutoChainIndex, SkirtUiStepperLogic.MaxChainIndex);
-                    if (clamped != slot.ChainIndex)
-                    {
-                        slot.ChainIndex = clamped;
-                        changed = true;
-                    }
-                    _numericBuffers[ctrlKey] = slot.ChainIndex < 0
-                        ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
-                        : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
-                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", rowLabel, slot.ChainIndex.ToString(CultureInfo.InvariantCulture));
+                    if (pasteClicked) _statusMessage = Loc.F("status.invalidNumberClipboard", "Clipboard is not a valid number for {0}.", rowLabel);
                 }
-                else if (TryParseFloatFlexible(clip, out float parsedFloat))
+                else if (!accepted)
                 {
-                    if (isFocused) GUI.FocusControl(null);
-                    int clamped = Mathf.Clamp(Mathf.RoundToInt(parsedFloat), SkirtUiStepperLogic.AutoChainIndex, SkirtUiStepperLogic.MaxChainIndex);
-                    if (clamped != slot.ChainIndex)
-                    {
-                        slot.ChainIndex = clamped;
-                        changed = true;
-                    }
-                    _numericBuffers[ctrlKey] = slot.ChainIndex < 0
-                        ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
-                        : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
-                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", rowLabel, slot.ChainIndex.ToString(CultureInfo.InvariantCulture));
+                    _statusMessage = FormatGrabUnresolvedBanner(target.GetGrabSlotUnresolvedReason(slotIndex));
                 }
-                else
+                else if (pasteClicked)
                 {
-                    _statusMessage = Loc.F("status.invalidIntClipboard", "Clipboard is not a valid integer for {0}.", rowLabel);
+                    _statusMessage = Loc.F("status.pastedValue", "Pasted {0}: {1}", rowLabel, parsed.Value);
                 }
             }
 
-            if (resetClicked)
-            {
-                if (isFocused) GUI.FocusControl(null);
-                if (slot.ChainIndex != SkirtUiStepperLogic.AutoChainIndex)
-                {
-                    slot.ChainIndex = SkirtUiStepperLogic.AutoChainIndex;
-                    changed = true;
-                }
-                _numericBuffers[ctrlKey] = activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-";
-            }
-
-            Event ev = Event.current;
-            if (isFocused && ev.type == EventType.KeyDown && (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter))
-            {
+            var ev = Event.current;
+            bool enter = isFocused && ev.type == EventType.KeyDown &&
+                (ev.keyCode == KeyCode.Return || ev.keyCode == KeyCode.KeypadEnter);
+            if (isFocused && (enter || autoClicked || resetClicked || decClicked || incClicked || pasteClicked))
                 GUI.FocusControl(null);
-                _numericBuffers[ctrlKey] = slot.ChainIndex < 0
-                    ? (activeChainIndex >= 0 ? activeChainIndex.ToString(CultureInfo.InvariantCulture) : "-")
-                    : slot.ChainIndex.ToString(CultureInfo.InvariantCulture);
-                ev.Use();
-            }
+            if (enter) ev.Use();
+            return previous != slot.ChainIndex;
+        }
 
-            return changed;
+        private static string FormatGrabUnresolvedBanner(SkirtGrabUnresolvedReason reason)
+        {
+            switch (reason)
+            {
+                case SkirtGrabUnresolvedReason.AmbiguousOriginRePickRequired:
+                    return Loc.T("grab.unresolvedAmbiguousOrigin", "Edited chain origin is unknown in legacy data. Press Pick to re-identify the target bone.");
+                case SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired:
+                    return Loc.T("grab.unresolvedMergedOrSplit", "Skirt slots were merged or split and chain indices changed. Press Pick to re-identify the target bone.");
+                case SkirtGrabUnresolvedReason.DegenerateGeometry:
+                    return Loc.T("grab.unresolvedDegenerate", "Cannot map ring chain angle (degenerate bone layout or singular waist scale).");
+                case SkirtGrabUnresolvedReason.GroupDisallowedOrMissing:
+                    return Loc.T("grab.unresolvedGroupDisallowed", "Target group is missing or Allow Grab is OFF.");
+                case SkirtGrabUnresolvedReason.NoMovablePoint:
+                case SkirtGrabUnresolvedReason.OutOfRangeChain:
+                default:
+                    return Loc.T("grab.unresolvedChainRange", "Chain Index is out of range or has no movable bone. Press Pick or select Auto.");
+            }
         }
 
         private void DrawGrabTargetGroupDropdown(
