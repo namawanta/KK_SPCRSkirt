@@ -148,6 +148,10 @@ namespace SPCRSkirt.Core
         public float Seconds;
         public L1Stretch Contact, Limit;
 
+        // P2-10: 有効コライダー数・広域通過数・実接触数（点 / 辺 / 面）。実行内の累積。
+        public int ActiveColliders, BroadphasePassed;
+        public int PointContacts, EdgeContacts, FaceContacts;
+
         public void FinishIteration(long ticks, int steps, float seconds)
         {
             ++Executions;
@@ -186,6 +190,17 @@ namespace SPCRSkirt.Core
             return Key.Kind == L1Kind.Normal && Applications == 1 && Job.Key.Matches(Key) &&
                 Job.Executions == 1 && Job.Steps > 0 && Time.Steps > 0 && pin.Resolved != 0 && pin.Displayed != 0 &&
                 (Time.Reasons & (L1Reason.Early | L1Reason.Delay | L1Reason.Paused | L1Reason.Seek | L1Reason.Warp)) == 0;
+        }
+
+        // P1-05: 1 mm 品質判定の対象条件（非接触・到達可能・完全固定・制限やブレンド等なし）。
+        // 実行上の有効性（Valid）とは別軸で、測定量も |Bone - Input| を使う。
+        private const PinCause QualityExcludedCauses =
+            PinCause.Contact | PinCause.Reach | PinCause.Incompatible | PinCause.Partial |
+            PinCause.Blend | PinCause.Wave | PinCause.Singular | PinCause.FinalShift;
+
+        public bool QualityEligible(L1Pin pin)
+        {
+            return Valid(pin) && (pin.Causes & QualityExcludedCauses) == 0;
         }
     }
 
@@ -284,6 +299,8 @@ namespace SPCRSkirt.Core
     {
         public int Normal, Settles, Executions, Applications, NoIntegration, Early, Delay, Paused, Seek, Recording;
         public int Frames, Valid, Failed, Displayed, Recoveries, Resolutions, Held;
+        // P1-05: 1 mm 品質ゲートの対象サンプルと失敗数（実行上の Valid / Failed とは別）。
+        public int QualityEligible, QualityFailed;
         public float WorstHeld;
         public long NanResets;
         public int SettleExecutions, SettleApplications, SettleSteps;
@@ -291,10 +308,13 @@ namespace SPCRSkirt.Core
         public int Requested, Integrated, InputCaps, StepCaps, ExactCapture;
         public float IntegratedSeconds, Initial, PeakInterpolation, PeakReach, PeakContact, PeakFinal;
         public float WorstError, WorstDisplay, WorstRecovery, LongestHold, InputLoss, StepLoss;
+        public float WorstQualityRaw;
         public long ExecuteTicks, WaitTicks, BoneTicks, SettleTicks, PeakTicks;
         public PinCause Causes;
         public L1Reason Reasons;
         public L1Stretch Contact, Limit, Bone;
+        // P2-10: 有効コライダー数・広域通過数・実接触数（点 / 辺 / 面）。
+        public int ActiveColliders, BroadphasePassed, PointContacts, EdgeContacts, FaceContacts;
         private Hold _a, _b, _c, _d;
 
         private struct Hold
@@ -319,6 +339,14 @@ namespace SPCRSkirt.Core
                 float error = pin.Error;
                 if (!(error <= 0.001f)) ++Failed;
                 WorstError = Math.Max(WorstError, error);
+            }
+            // P1-05: 品質ゲートは対象条件を満たすサンプルの生目標差（|Bone - Input|）だけで判定する。
+            if (record.QualityEligible(pin))
+            {
+                ++QualityEligible;
+                float raw = pin.DisplayError;
+                if (!(raw <= 0.001f)) ++QualityFailed;
+                WorstQualityRaw = Math.Max(WorstQualityRaw, raw);
             }
             if (!lastInFrame) return;
             if (pin.Displayed == 0) { hold = default; return; }
@@ -396,6 +424,11 @@ namespace SPCRSkirt.Core
             Contact.Merge(r.Job.Contact);
             Limit.Merge(r.Job.Limit);
             Bone.Merge(r.Bone);
+            ActiveColliders += r.Job.ActiveColliders;
+            BroadphasePassed += r.Job.BroadphasePassed;
+            PointContacts += r.Job.PointContacts;
+            EdgeContacts += r.Job.EdgeContacts;
+            FaceContacts += r.Job.FaceContacts;
             Observe(ref r, r.Pin(0), ref _a, lastInFrame);
             Observe(ref r, r.Pin(1), ref _b, lastInFrame);
             Observe(ref r, r.Pin(2), ref _c, lastInFrame);

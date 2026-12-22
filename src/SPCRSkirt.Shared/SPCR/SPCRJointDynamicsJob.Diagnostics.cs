@@ -192,11 +192,14 @@ namespace SPCR
             sb.AppendLine($"      Settle subset executions={s.SettleExecutions} steps={s.SettleSteps} applications={s.SettleApplications} execute={s.SettleExecuteTicks * ms:F3}ms bone={s.SettleBoneTicks * ms:F3}ms");
             sb.AppendLine($"      totals(ms) execute={s.ExecuteTicks * ms:F3} peak={s.PeakTicks * ms:F3} wait={s.WaitTicks * ms:F3} bone={s.BoneTicks * ms:F3} settle(inclusive)={s.SettleTicks * ms:F3}");
             sb.AppendLine($"      reasons={s.Reasons} noIntegration={s.NoIntegration} early={s.Early} delay={s.Delay} paused={s.Paused} recording={s.Recording} seek={s.Seek} loss(s) input={s.InputLoss:F6} step={s.StepLoss:F6}");
-            string gate = s.Valid == 0 ? "UNVERIFIED" : s.Failed == 0 ? "PASS" : "FAIL";
+            string gate = s.QualityEligible == 0 ? "UNVERIFIED" : s.QualityFailed == 0 ? "PASS" : "FAIL";
             sb.AppendLine($"      frames={s.Frames} no-integration hold samples={s.Held} rawMax={s.WorstHeld * 1000:F3}mm");
             sb.AppendLine($"      requested={s.Requested} integrated={s.Integrated}/{s.IntegratedSeconds:F6}s initial={s.Initial:F6}s exactCapture={s.ExactCapture} inputCaps={s.InputCaps} stepCaps={s.StepCaps}");
             sb.AppendLine($"      peaks(m) interpolation={s.PeakInterpolation:F6} reach={s.PeakReach:F6} contact={s.PeakContact:F6} final={s.PeakFinal:F6}");
-            sb.AppendLine($"      pins causes={s.Causes} resolutions={s.Resolutions} gate(1mm)={gate} valid={s.Valid} failed={s.Failed} worst={s.WorstError * 1000:F3}mm displayed={s.Displayed} rawMax={s.WorstDisplay * 1000:F3}mm holdMax={s.LongestHold:F6}s recoveries={s.Recoveries} recoveryRawMax={s.WorstRecovery * 1000:F3}mm");
+            sb.AppendLine($"      pins causes={s.Causes} resolutions={s.Resolutions} displayed={s.Displayed} rawMax={s.WorstDisplay * 1000:F3}mm holdMax={s.LongestHold:F6}s recoveries={s.Recoveries} recoveryRawMax={s.WorstRecovery * 1000:F3}mm");
+            sb.AppendLine($"      final-solution difference valid={s.Valid} failed={s.Failed} worst={s.WorstError * 1000:F3}mm (separate from the 1mm quality gate)");
+            sb.AppendLine($"      quality(1mm) gate={gate} eligible={s.QualityEligible} failed={s.QualityFailed} rawMax={s.WorstQualityRaw * 1000:F3}mm (eligible = non-contact, reachable, fully pinned, no blend/wave/singular/final shift)");
+            sb.AppendLine($"      colliders active={s.ActiveColliders} broadphasePassed={s.BroadphasePassed} contacts point={s.PointContacts} edge={s.EdgeContacts} face={s.FaceContacts}");
             AppendStretch(sb, "contact", s.Contact);
             AppendStretch(sb, "limit", s.Limit);
             AppendStretch(sb, "bone", s.Bone);

@@ -1779,6 +1779,9 @@ namespace SPCR
             int _winnerCount;
             int _pointColliderCount;
             int _edgeSurfaceColliderCount;
+            // P2-10: 診断時のみ集計する実行内カウンタ（Execution[0] へ 1 回だけ反映）。
+            int _traceActiveColliders, _traceBroadphasePassed;
+            int _tracePointContacts, _traceEdgeContacts, _traceFaceContacts;
 
             struct ColliderCompactAdapter : IColliderCompactSource
             {
@@ -1822,6 +1825,18 @@ namespace SPCR
                 float seconds = StepTime;
                 _pointColliderCount = 0;
                 _edgeSurfaceColliderCount = 0;
+                if (Trace)
+                {
+                    _traceActiveColliders = 0;
+                    _traceBroadphasePassed = 0;
+                    _tracePointContacts = 0;
+                    _traceEdgeContacts = 0;
+                    _traceFaceContacts = 0;
+                    for (int i = 0; i < ColliderCount; ++i)
+                    {
+                        if (CollidersRW[i].Enabled != 0) ++_traceActiveColliders;
+                    }
+                }
                 if (IsPaused)
                 {
                     SubSteps = 1;
@@ -1974,6 +1989,11 @@ namespace SPCR
                 {
                     var execution = Execution[0];
                     execution.FinishIteration(Timestamp() - start, IsPaused ? 0 : SubSteps, seconds);
+                    execution.ActiveColliders += _traceActiveColliders;
+                    execution.BroadphasePassed += _traceBroadphasePassed;
+                    execution.PointContacts += _tracePointContacts;
+                    execution.EdgeContacts += _traceEdgeContacts;
+                    execution.FaceContacts += _traceFaceContacts;
                     Execution[0] = execution;
                 }
             }
@@ -2037,6 +2057,7 @@ namespace SPCR
                     var c = CollidersRW[i];
                     c.ActiveBroadphase = c.Enabled != 0 && (CollidersR[i].IsInverseCollider ||
                         OverlapsAABB(min, max, c.WorldBoundsMin, c.WorldBoundsMax)) ? 1 : 0;
+                    if (Trace && c.ActiveBroadphase != 0) ++_traceBroadphasePassed;
                     CollidersRW[i] = c;
                 }
             }
@@ -2975,6 +2996,7 @@ namespace SPCR
                     Vector3 push = pointOnTri - pointOnCollider;
                     float dist = push.magnitude;
                     if (dist >= effRadius) continue;
+                    if (Trace) ++_traceFaceContacts;
 
                     Vector3 dir;
                     if (dist > 1e-6f)
@@ -3040,6 +3062,7 @@ namespace SPCR
             {
                 var before = point.Position_Current;
                 if (!ProjectContact(i, c, ref point.Position_Current, Work[i].Normal0, out Vector3 normal)) return;
+                if (Trace) ++_tracePointContacts;
                 CompensateContact(i, point.Position_Current - before, normal);
                 if (States[i].PinWeight >= 1f)
                 {
@@ -3182,6 +3205,7 @@ namespace SPCR
                     float pen = Mathf.Max(Radius - PushoutDistance, 0.0f);
                     if (pen > 0.0f)
                     {
+                        if (Trace) ++_traceEdgeContacts;
                         float bA = 1.0f - segT;
                         float bB = segT;
                         float ma = ContactWeight(a, i), mb = ContactWeight(b, i);

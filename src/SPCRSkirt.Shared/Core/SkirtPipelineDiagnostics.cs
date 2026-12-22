@@ -51,6 +51,17 @@ namespace SPCRSkirt.Core
             TryHookSeek();
         }
 
+        /// <summary>
+        /// P2-10: P-2a / P-2b フラグ変更時に記録セッションを分割し、
+        /// 途中切替で旧構成の累計が新構成へ混ざらないようにする。
+        /// </summary>
+        internal static void NotifyOptimizationFlagsChanged()
+        {
+            if (!Enabled) return;
+            Configure(false);
+            Configure(true);
+        }
+
         internal static void TryHookSeek()
         {
             if (!Enabled || _seekHook || !Timeline.SpcrSkirtTimeline.IsAvailable) return;

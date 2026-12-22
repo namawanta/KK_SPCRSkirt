@@ -108,6 +108,7 @@ namespace SPCRSkirt.JobOfflineTests
                 checks.Add(RunR10RadiusBoundaries());
                 checks.Add(RunFourConfig5193FrameEquivalence(out var sampleSnapA, out var sampleSnapB));
                 checks.Add(RunNegativePropagationChecks(sampleSnapA, sampleSnapB));
+                checks.Add(RunL1HistoryRealJobVerification());
             }
             finally
             {
@@ -313,6 +314,194 @@ namespace SPCRSkirt.JobOfflineTests
             var settleKey = history.Begin(Time.frameCount, 1, job.InitializationGeneration, 0, L1Kind.Settle);
             job.BeginTrace(history, settleKey, new L1Time { Input = 1f / 60f, Before = 0f, Initial = 0f, Reasons = L1Reason.Explicit });
             job.Settle(root, 1, 0f, 0.7f, 1f / 60f, true, 1.0f, 2, 0.35f);
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // P2-09 / P1-05 / P2-10: real Job L1History auto pass/fail
+        //   call counts, iteration counts, applied counts, Missing/Rejected, first-call-only loss,
+        //   generation switch, diagnostics OFF/ON, 1mm eligible-sample gate, per-config separation
+        //   and active/broadphase/contact counts.
+        // -----------------------------------------------------------------------------------------
+        private static CheckResult RunL1HistoryRealJobVerification()
+        {
+            const string Name = "ad6-p209-l1-history-real-job-auto-check";
+
+            SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = false;
+            SPCRJointDynamicsJob.CompactActiveColliders = false;
+
+            var job = new SPCRJointDynamicsJob();
+            var root = new Transform { position = Vector3.zero, rotation = Quaternion.identity };
+            var rig = CreateSkirtRig(23, 0.015f, true, chainCount: 6, depth: 4);
+            ConfigureRich23Colliders(rig);
+
+            bool ok = true;
+            string detail = string.Empty;
+
+            try
+            {
+                if (!InitializeJob(job, root, rig))
+                {
+                    return new CheckResult { Name = Name, Passed = false, Detail = "init failed" };
+                }
+
+                var history = new L1History(256, 1);
+                int generation1 = job.InitializationGeneration;
+
+                // ---- 1. Normal 4 calls (no active colliders -> quality-eligible samples) ----
+                for (int i = 0; i < 4; ++i)
+                {
+                    RecordNormalCall(job, root, rig, history, generation1, maskMode: 0);
+                }
+                int countAfterNormal = history.Count;
+                var afterNormal = history.Summarize();
+
+                // ---- 2. Settle 1 + 3 + 3 iterations on the same frame ----
+                RecordSettleCall(job, root, history, generation1, steps: 1, L1Reason.Initial);
+                RecordSettleCall(job, root, history, generation1, steps: 3, L1Reason.Explicit);
+                RecordSettleCall(job, root, history, generation1, steps: 3, L1Reason.Explicit);
+                var afterSettle = history.Summarize();
+
+                bool callCountsOk =
+                    countAfterNormal == 4 &&
+                    history.Count == 7 &&
+                    afterSettle.Normal == 4 &&
+                    afterSettle.Settles == 3 &&
+                    afterSettle.Applications == 7 &&
+                    afterSettle.Executions == 4 + 1 + 3 + 3 &&
+                    afterSettle.SettleExecutions == 7 &&
+                    afterSettle.SettleApplications == 3 &&
+                    afterSettle.SettleSteps == 7 &&
+                    afterNormal.Executions == 4 &&
+                    afterNormal.Settles == 0;
+
+                // ---- 3. Missing / Rejected and contiguous sequence (catches a first-call-only loss) ----
+                bool sequenceOk = history.Missing == 0 && history.Rejected == 0;
+                for (int i = 0; i < history.Count; ++i)
+                {
+                    if (history.At(i).Key.Sequence != i + 1) sequenceOk = false;
+                }
+
+                // ---- 4. Diagnostics OFF then ON again: OFF must not touch the history ----
+                int countBeforeOff = history.Count;
+                long missingBeforeOff = history.Missing;
+                for (int i = 0; i < 2; ++i)
+                {
+                    Time.frameCount++;
+                    job.PreSimulation();
+                    job.Simulation(root, -1f, -1f, 1f / 60f, 1, Vector3.zero, true, 0f, false, 0f, 0f, 1f, 2, 0.35f);
+                    job.PostSimulation(0f);
+                }
+                bool offOk = history.Count == countBeforeOff && history.Missing == missingBeforeOff;
+                RecordNormalCall(job, root, rig, history, generation1, maskMode: 0);
+                bool onAgainOk = history.Count == countBeforeOff + 1;
+
+                // ---- 5. Generation switch: re-initialize and keep recording into the same history ----
+                job.Uninitialize();
+                if (!InitializeJob(job, root, rig))
+                {
+                    return new CheckResult { Name = Name, Passed = false, Detail = "re-init failed" };
+                }
+                int generation2 = job.InitializationGeneration;
+                bool generationAdvanced = generation2 == generation1 + 1;
+                RecordNormalCall(job, root, rig, history, generation2, maskMode: 0);
+                bool generationOk = generationAdvanced &&
+                    history.Count == countBeforeOff + 2 &&
+                    history.At(history.Count - 1).Key.Generation == generation2 &&
+                    history.Missing == 0 && history.Rejected == 0;
+
+                // ---- 6. P1-05: eligible samples come only from the non-contact phase ----
+                var eligibleHistory = new L1History(64, 2);
+                for (int i = 0; i < 4; ++i) RecordNormalCall(job, root, rig, eligibleHistory, generation2, maskMode: 0);
+                var eligibleSummary = eligibleHistory.Summarize();
+
+                var contactHistory = new L1History(64, 3);
+                for (int i = 0; i < 4; ++i) RecordNormalCall(job, root, rig, contactHistory, generation2, maskMode: 3);
+                var contactSummary = contactHistory.Summarize();
+
+                // Contact samples stay execution-valid but are excluded from the 1mm quality gate.
+                bool qualityGateOk =
+                    eligibleSummary.QualityEligible > 0 &&
+                    eligibleSummary.QualityFailed <= eligibleSummary.QualityEligible &&
+                    contactSummary.Valid > 0 &&
+                    contactSummary.QualityEligible == 0 &&
+                    eligibleSummary.QualityEligible <= eligibleSummary.Valid;
+
+                // ---- 7. P2-10: per-config separated sessions and recorded collider counts ----
+                var denseHistory = new L1History(64, 4);
+                RecordNormalCall(job, root, rig, denseHistory, generation2, maskMode: 3);
+                var denseSummary = denseHistory.Summarize();
+
+                var emptyHistory = new L1History(64, 5);
+                RecordNormalCall(job, root, rig, emptyHistory, generation2, maskMode: 0);
+                var emptySummary = emptyHistory.Summarize();
+
+                bool configSeparationOk =
+                    denseHistory.Session != emptyHistory.Session &&
+                    denseSummary.Normal == 1 && emptySummary.Normal == 1 &&
+                    denseSummary.ActiveColliders == 23 &&
+                    emptySummary.ActiveColliders == 0 &&
+                    denseSummary.BroadphasePassed > 0 &&
+                    denseSummary.BroadphasePassed <= denseSummary.ActiveColliders &&
+                    emptySummary.BroadphasePassed == 0 &&
+                    (denseSummary.PointContacts + denseSummary.EdgeContacts + denseSummary.FaceContacts) > 0 &&
+                    (emptySummary.PointContacts + emptySummary.EdgeContacts + emptySummary.FaceContacts) == 0;
+
+                // ---- 8. The dump must expose the new gate and count lines ----
+                var sb = new System.Text.StringBuilder();
+                job.AppendTrace(sb, denseHistory);
+                string dump = sb.ToString();
+                bool dumpOk =
+                    dump.Contains("quality(1mm) gate=") &&
+                    dump.Contains("final-solution difference") &&
+                    dump.Contains("colliders active=");
+
+                ok = callCountsOk && sequenceOk && offOk && onAgainOk && generationOk &&
+                     qualityGateOk && configSeparationOk && dumpOk;
+
+                detail = $"calls={history.Count}/7 normal={afterSettle.Normal} settle={afterSettle.Settles} " +
+                         $"executions={afterSettle.Executions} applied={afterSettle.Applications} " +
+                         $"settleExec={afterSettle.SettleExecutions} settleApplied={afterSettle.SettleApplications} " +
+                         $"missing={history.Missing} rejected={history.Rejected} seq={sequenceOk} " +
+                         $"off={offOk} on={onAgainOk} gen={generation1}->{generation2} " +
+                         $"quality(eligible={eligibleSummary.QualityEligible} failed={eligibleSummary.QualityFailed} " +
+                         $"contactValid={contactSummary.Valid} contactEligible={contactSummary.QualityEligible}) " +
+                         $"config(active={denseSummary.ActiveColliders}/{emptySummary.ActiveColliders} " +
+                         $"bp={denseSummary.BroadphasePassed}/{emptySummary.BroadphasePassed} " +
+                         $"contacts={denseSummary.PointContacts + denseSummary.EdgeContacts + denseSummary.FaceContacts}/" +
+                         $"{emptySummary.PointContacts + emptySummary.EdgeContacts + emptySummary.FaceContacts}) " +
+                         $"dump={dumpOk}";
+            }
+            finally
+            {
+                job.Uninitialize();
+            }
+
+            return new CheckResult { Name = Name, Passed = ok, Detail = detail };
+        }
+
+        private static void RecordNormalCall(
+            SPCRJointDynamicsJob job, Transform root, SkirtRig rig, L1History history,
+            int generation, int maskMode)
+        {
+            Time.frameCount++;
+            ApplyFrameScenario(job, root, rig, 0, 0f, Vector3.zero, Quaternion.identity, maskMode);
+            var key = history.Begin(Time.frameCount, 1, generation, 0, L1Kind.Normal);
+            var time = new L1Time { Input = 1f / 60f, Before = 0f, Initial = 0f };
+            time.Accept(1f / 60f, 1f / 60f);
+            time.Process(1, 1, 1f / 60f, 1f / 60f, 0f);
+            job.BeginTrace(history, key, time);
+            job.PreSimulation();
+            job.Simulation(root, -1f, -1f, 1f / 60f, 1, Vector3.zero, true, 0f, false, 0f, 0f, 1f, 2, 0.35f);
+            job.PostSimulation(0f);
+        }
+
+        private static void RecordSettleCall(
+            SPCRJointDynamicsJob job, Transform root, L1History history,
+            int generation, int steps, L1Reason reason)
+        {
+            var key = history.Begin(Time.frameCount, 1, generation, 0, L1Kind.Settle);
+            job.BeginTrace(history, key, new L1Time { Input = 1f / 60f, Before = 0f, Initial = 0f, Reasons = reason });
+            job.Settle(root, steps, 0f, 0.7f, 1f / 60f, true, 1.0f, 2, 0.35f);
         }
 
         // -----------------------------------------------------------------------------------------

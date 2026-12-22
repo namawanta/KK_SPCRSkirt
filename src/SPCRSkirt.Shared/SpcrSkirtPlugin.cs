@@ -178,7 +178,10 @@ namespace SPCRSkirt
                         Order = 80
                     }));
             SkipInitialBroadphaseConfig.SettingChanged += (sender, args) =>
+            {
                 SPCR.SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = SkipInitialBroadphaseConfig.Value;
+                SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+            };
             SPCR.SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = SkipInitialBroadphaseConfig.Value;
 
             CompactActiveCollidersConfig = Config.Bind("Debug", "Compact Active Colliders (P-2b)", true,
@@ -190,7 +193,10 @@ namespace SPCRSkirt
                         Order = 70
                     }));
             CompactActiveCollidersConfig.SettingChanged += (sender, args) =>
+            {
                 SPCR.SPCRJointDynamicsJob.CompactActiveColliders = CompactActiveCollidersConfig.Value;
+                SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+            };
             SPCR.SPCRJointDynamicsJob.CompactActiveColliders = CompactActiveCollidersConfig.Value;
 
             PresetManager.Initialize();

@@ -171,6 +171,43 @@ internal static partial class Program
             s = h.Summarize();
             Check("ad6 quality gate excludes skip, pause, Seek and Warp", ok && s.Valid == 2 && s.Failed == 1 &&
                 s.Early == 1 && s.Delay == 1 && s.Seek == 1 && s.Paused == 1, $"valid={s.Valid} failed={s.Failed}");
+
+            // P1-05: the 1mm quality gate uses |Bone - Input| of eligible samples only.
+            // Contact / Reach / Partial / Blend / Wave / Singular / FinalShift / Incompatible exclude a sample
+            // even when it stays execution-valid.
+            var qh = new L1History(16);
+            foreach (var cause in new[]
+            {
+                PinCause.Contact, PinCause.Reach, PinCause.Incompatible, PinCause.Partial,
+                PinCause.Blend, PinCause.Wave, PinCause.Singular, PinCause.FinalShift
+            })
+            {
+                var excluded = Call(qh, 100 + qh.Count);
+                var excludedPin = excluded.Pin(0);
+                excludedPin.Causes |= cause;
+                excludedPin.Bone = new Vec3f(.5f, 0, 0); // 500 mm raw error, must not enter the gate
+                excluded.SetPin(0, excludedPin);
+                ok &= qh.Commit(ref excluded);
+            }
+            var qs = qh.Summarize();
+            bool excludedOk = qs.Valid == 8 && qs.QualityEligible == 0 && qs.QualityFailed == 0 &&
+                qs.WorstQualityRaw == 0;
+
+            var eligible = Call(qh, 200);
+            var eligiblePin = eligible.Pin(0);
+            eligiblePin.Bone = new Vec3f(.004f, 0, 0); // 2 mm raw error on an eligible sample
+            eligible.SetPin(0, eligiblePin);
+            ok &= qh.Commit(ref eligible);
+            var passing = Call(qh, 201);
+            ok &= qh.Commit(ref passing);
+            qs = qh.Summarize();
+
+            Check("ad6 p105 quality gate uses DisplayError of eligible samples only",
+                ok && excludedOk && qs.QualityEligible == 2 && qs.QualityFailed == 1 &&
+                Math.Abs(qs.WorstQualityRaw - .002f) < 1e-6f && qs.Valid == 10 &&
+                Math.Abs(qs.WorstError - .498f) < 1e-5f,
+                $"eligible={qs.QualityEligible} qualityFailed={qs.QualityFailed} rawMax={qs.WorstQualityRaw} " +
+                $"valid={qs.Valid} finalSolutionWorst={qs.WorstError} excludedEligible={excludedOk}");
         }
 
         public static void BranchesAndStretch()
