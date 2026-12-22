@@ -50,6 +50,8 @@ namespace SPCRSkirt
         public static ConfigEntry<bool> UseLightTheme { get; private set; }
         public static ConfigEntry<string> ExportDirectory { get; private set; }
         public static ConfigEntry<bool> ShowDebugLines { get; private set; }
+        public static ConfigEntry<bool> SkipInitialBroadphaseConfig { get; private set; }
+        public static ConfigEntry<bool> CompactActiveCollidersConfig { get; private set; }
 
         public static string DefaultExportDirectory =>
             Path.Combine(Path.Combine(Paths.ConfigPath, "SPCRSkirt"), "Exports");
@@ -166,6 +168,30 @@ namespace SPCRSkirt
                     }));
             diagnostics.SettingChanged += (sender, args) => SkirtPipelineDiagnostics.Configure(diagnostics.Value);
             SkirtPipelineDiagnostics.Configure(diagnostics.Value);
+
+            SkipInitialBroadphaseConfig = Config.Bind("Debug", "Skip Initial Broadphase (P-2a)", true,
+                new ConfigDescription(Loc.T("cfg.debug.p2a.desc", "Skip redundant initial broadphase AABB calculation before post-recovery RefreshBroadphase (P-2a)."),
+                    null, new ConfigurationManagerAttributes
+                    {
+                        Category = catDebug,
+                        DispName = Loc.T("cfg.debug.p2a.name", "Skip Initial Broadphase (P-2a)"),
+                        Order = 80
+                    }));
+            SkipInitialBroadphaseConfig.SettingChanged += (sender, args) =>
+                SPCR.SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = SkipInitialBroadphaseConfig.Value;
+            SPCR.SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = SkipInitialBroadphaseConfig.Value;
+
+            CompactActiveCollidersConfig = Config.Bind("Debug", "Compact Active Colliders (P-2b)", true,
+                new ConfigDescription(Loc.T("cfg.debug.p2b.desc", "Pre-enumerate active colliders into compact point/edge-surface lists per execution (P-2b)."),
+                    null, new ConfigurationManagerAttributes
+                    {
+                        Category = catDebug,
+                        DispName = Loc.T("cfg.debug.p2b.name", "Compact Active Colliders (P-2b)"),
+                        Order = 70
+                    }));
+            CompactActiveCollidersConfig.SettingChanged += (sender, args) =>
+                SPCR.SPCRJointDynamicsJob.CompactActiveColliders = CompactActiveCollidersConfig.Value;
+            SPCR.SPCRJointDynamicsJob.CompactActiveColliders = CompactActiveCollidersConfig.Value;
 
             PresetManager.Initialize();
             var _ = SPCR.SPCRJointDynamicsJobManager.Instance;

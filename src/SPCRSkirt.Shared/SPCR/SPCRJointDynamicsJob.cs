@@ -316,6 +316,8 @@ namespace SPCR
         float _FakeWaveCounter;
 
         public static bool ForceMainThread = false;
+        public static bool SkipRedundantInitialBroadphase = true;
+        public static bool CompactActiveColliders = true;
         private float _lastStepTime;
         private int _lastSubSteps;
         private L1NanResets _nanResets;
@@ -1518,6 +1520,8 @@ namespace SPCR
             job.Rigid = _owned.Rigid;
             job.ReachScale = _reachScale;
             job.SpreadHops = _spreadHops;
+            job.SkipInitialBroadphase = SkipRedundantInitialBroadphase;
+            job.UseCompactColliders = CompactActiveColliders;
         }
 
         public void TransformInitialize()
@@ -1750,6 +1754,8 @@ namespace SPCR
             [ReadOnly] public float SettleDamping;
             [ReadOnly] public float PreviousStepTime;
             [ReadOnly] public bool Trace;
+            [ReadOnly] public bool SkipInitialBroadphase;
+            [ReadOnly] public bool UseCompactColliders;
             public NativeArray<L1Execution> Execution;
             public NativeArray<L1Pin> TracePins;
             public NativeArray<int> NanResetCounter;
@@ -1864,7 +1870,18 @@ namespace SPCR
                     if (!IsPaused)
                     {
                         ResolvePins(false);
-                        ComputeSkirtBroadphaseBounds(out Vector3 min, out Vector3 max, out float radius);
+                        Vector3 min, max;
+                        float radius;
+                        if (SkipInitialBroadphase)
+                        {
+                            min = default(Vector3);
+                            max = default(Vector3);
+                            radius = ComputeMaxPointRadius();
+                        }
+                        else
+                        {
+                            ComputeSkirtBroadphaseBounds(out min, out max, out radius);
+                        }
                         JobColliderUpdate(StepDelta, min, max, radius);
                         ResolvePins(true);
                         ApplyRecovery();
@@ -1941,6 +1958,16 @@ namespace SPCR
                 return p.x >= minB.x && p.x <= maxB.x
                     && p.y >= minB.y && p.y <= maxB.y
                     && p.z >= minB.z && p.z <= maxB.z;
+            }
+
+            float ComputeMaxPointRadius()
+            {
+                float maxPointRadius = 0.0f;
+                for (int i = 0; i < PointCount; ++i)
+                {
+                    maxPointRadius = Mathf.Max(maxPointRadius, PointsR[i].PointRadius);
+                }
+                return maxPointRadius;
             }
 
             void ComputeSkirtBroadphaseBounds(out Vector3 minB, out Vector3 maxB, out float maxPointRadius)
@@ -2568,7 +2595,10 @@ namespace SPCR
                     Vector3 tail = colR.Height > EPSILON ? (head + colRW.Direction_Current) : head;
                     colRW.WorldBoundsMin = Vector3.Min(head, tail) - new Vector3(maxR, maxR, maxR);
                     colRW.WorldBoundsMax = Vector3.Max(head, tail) + new Vector3(maxR, maxR, maxR);
-                    colRW.ActiveBroadphase = (colRW.Enabled != 0 && (colR.IsInverseCollider || OverlapsAABB(colRW.WorldBoundsMin, colRW.WorldBoundsMax, skirtMin, skirtMax))) ? 1 : 0;
+                    if (!SkipInitialBroadphase)
+                    {
+                        colRW.ActiveBroadphase = (colRW.Enabled != 0 && (colR.IsInverseCollider || OverlapsAABB(colRW.WorldBoundsMin, colRW.WorldBoundsMax, skirtMin, skirtMax))) ? 1 : 0;
+                    }
 
 #if UNITY_EDITOR
                     Vector3 Corner, Center;

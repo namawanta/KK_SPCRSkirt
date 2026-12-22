@@ -68,6 +68,26 @@ namespace SPCRSkirt.UI
                     {
                         SPCRJointDynamicsJob.ForceMainThread = mainThread;
                     }
+
+                    bool skipInitBp = _theme.DrawToggleSwitch(Loc.T("debug.perf.p2a", "Skip Initial Broadphase (P-2a)"), SPCRJointDynamicsJob.SkipRedundantInitialBroadphase);
+                    if (skipInitBp != SPCRJointDynamicsJob.SkipRedundantInitialBroadphase)
+                    {
+                        SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = skipInitBp;
+                        if (SpcrSkirtPlugin.SkipInitialBroadphaseConfig != null)
+                        {
+                            SpcrSkirtPlugin.SkipInitialBroadphaseConfig.Value = skipInitBp;
+                        }
+                    }
+
+                    bool compactCols = _theme.DrawToggleSwitch(Loc.T("debug.perf.p2b", "Compact Active Colliders (P-2b)"), SPCRJointDynamicsJob.CompactActiveColliders);
+                    if (compactCols != SPCRJointDynamicsJob.CompactActiveColliders)
+                    {
+                        SPCRJointDynamicsJob.CompactActiveColliders = compactCols;
+                        if (SpcrSkirtPlugin.CompactActiveCollidersConfig != null)
+                        {
+                            SpcrSkirtPlugin.CompactActiveCollidersConfig.Value = compactCols;
+                        }
+                    }
                     GUILayout.EndVertical();
 
                     // Card 2: Surface Deform (Layer 2)

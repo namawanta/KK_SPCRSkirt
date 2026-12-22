@@ -92,7 +92,9 @@ namespace SPCRSkirt.Core
 
         internal static void Append(StringBuilder sb)
         {
-            sb.AppendLine($"L1 recording={Enabled} session={Session} Timeline.Seek hook={_seekHook}");
+            string opt = (SPCRJointDynamicsJob.SkipRedundantInitialBroadphase ? "1" : "0")
+                + (SPCRJointDynamicsJob.CompactActiveColliders ? "1" : "0");
+            sb.AppendLine($"L1 recording={Enabled} session={Session} opt={opt} (P2a={SPCRJointDynamicsJob.SkipRedundantInitialBroadphase} P2b={SPCRJointDynamicsJob.CompactActiveColliders}) Timeline.Seek hook={_seekHook}");
             if (Session == 0) return;
             sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
             string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
