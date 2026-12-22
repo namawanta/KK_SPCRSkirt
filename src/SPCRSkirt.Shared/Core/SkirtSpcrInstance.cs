@@ -198,7 +198,8 @@ namespace SPCRSkirt.Core
             Dictionary<Transform, BoneLocalPose> initialPoseCache = null,
             bool deferMeshLayer = false,
             SkirtSharedDbLeaseRegistry<DynamicBone> dbLeaseRegistry = null,
-            Transform sharedWaistBone = null)
+            Transform sharedWaistBone = null,
+            bool resetRestDeltaTime = false)
         {
             _chaControl = chaControl;
             _group = group;
@@ -544,7 +545,8 @@ namespace SPCRSkirt.Core
                 }
             }
             BuildGrabChainMap(sharedWaistBone);
-            Controller.ActivateRuntime();
+            // P2-07: FK 解除由来の Build では AutoSettleOnInit の有無と独立に残時間を 0 にする。
+            Controller.ActivateRuntime(resetRestDeltaTime);
 
             if (!Controller.IsJobInitialized || !Controller.IsRuntimeActive || !Controller.isActiveAndEnabled)
             {
@@ -2038,6 +2040,22 @@ namespace SPCRSkirt.Core
             {
                 var db = _savedDynamicBones[i].Component;
                 if (db != null) db.enabled = false;
+            }
+        }
+
+        /// <summary>P1-01: この実体が停止・復元権限を持つ DB だけを収集する（保護 DB・未所有 DB は含まない）。</summary>
+        internal void CollectOwnedDynamicBones(ICollection<DynamicBone> target)
+        {
+            if (target == null) return;
+            for (int i = 0; i < _leasedDynamicBones.Count; i++)
+            {
+                var db = _leasedDynamicBones[i];
+                if (db != null) target.Add(db);
+            }
+            for (int i = 0; i < _savedDynamicBones.Count; i++)
+            {
+                var db = _savedDynamicBones[i].Component;
+                if (db != null) target.Add(db);
             }
         }
 

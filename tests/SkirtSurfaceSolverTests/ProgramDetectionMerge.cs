@@ -14,6 +14,7 @@ internal static partial class Program
         Ad2.HiddenAndIndependentProtection();
         Ad2.UniqueSharedDbProtectionAndClonedFilterR03();
         Ad2.TwoStageExceptionSafetyR04();
+        Ad2.ChildBeforeParentAttachAndTransferBeforeResolveP208();
         Ad2.MoreAccessoriesPreWaitReleaseB5();
     }
 
@@ -900,6 +901,75 @@ internal static partial class Program
                     h.Tx.DisposeFailures[0].Error != null,
                     "Dispose continues past failing SMR[1], restores SMR[0] & SMR[2], destroys both roots once, and reports failure");
             }
+        }
+
+        internal static void ChildBeforeParentAttachAndTransferBeforeResolveP208()
+        {
+            // (1) 子の親付け前: new GameObject 後 SetParent 成立前に例外 -> 孤児を即時破棄する。
+            int created = 0, destroyed = 0;
+            SimClonedRoot orphan = null;
+            bool threw = false;
+            try
+            {
+                SkirtDetectionMergeLogic.CreateChildWithLocalOwnership<SimClonedRoot>(
+                    () => { created++; return orphan = new SimClonedRoot { Name = "child" }; },
+                    node => { throw new InvalidOperationException("injected SetParent failure"); },
+                    node => { destroyed++; node.DestroyCount++; });
+            }
+            catch (InvalidOperationException)
+            {
+                threw = true;
+            }
+
+            // 正常系: 親付けが成立すれば破棄しない。
+            var attached = SkirtDetectionMergeLogic.CreateChildWithLocalOwnership<SimClonedRoot>(
+                () => { created++; return new SimClonedRoot { Name = "child_ok" }; },
+                node => { },
+                node => { destroyed++; node.DestroyCount++; });
+
+            Assert("p208-child-before-parent-orphan-destroyed",
+                threw && orphan != null && orphan.DestroyCount == 1 && destroyed == 1 && created == 2 &&
+                attached != null && attached.DestroyCount == 0,
+                "exception between child create and SetParent destroys the orphan immediately (leftover=0)");
+
+            // (2) 所有権の移管前: Detect 返却直後に全ハンドルを移管スコープへ登録してから
+            //     後続の解決（腰基準探索）を行う。解決が例外でも未移管の複製と SMR 張替えを残さない。
+            var x = new SimNode("x");
+            var y = new SimNode("y");
+            var xC = new SimNode("x_clone");
+            var yC = new SimNode("y_clone");
+
+            var r1 = new SimClonedRoot { Name = "h1_r" };
+            var r2 = new SimClonedRoot { Name = "h2_r" };
+            var smr1 = new SimSmr { Name = "smr1", Bones = new[] { x } };
+            var smr2 = new SimSmr { Name = "smr2", Bones = new[] { y } };
+            var h1 = new SimDetachedHandle("h1");
+            var h2 = new SimDetachedHandle("h2");
+            h1.Tx.RegisterRootBeforeInit(r1);
+            h2.Tx.RegisterRootBeforeInit(r2);
+            h1.Tx.BindSmrWithPreSnapshot(smr1, new[] { x }, new[] { xC }, (s, b) => s.Bones = b, s => s.Bones);
+            h2.Tx.BindSmrWithPreSnapshot(smr2, new[] { y }, new[] { yC }, (s, b) => s.Bones = b, s => s.Bones);
+
+            bool resolveThrew = false;
+            try
+            {
+                using (var scope = new SkirtHandleTransferScope<SimDetachedHandle>())
+                {
+                    scope.Track(h1);
+                    scope.Track(h2);
+                    throw new InvalidOperationException("injected waist-root resolve failure");
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                resolveThrew = true;
+            }
+
+            Assert("p208-transfer-scope-reclaims-all-handles-on-post-detect-exception",
+                resolveThrew &&
+                r1.DestroyCount == 1 && r2.DestroyCount == 1 &&
+                ReferenceEquals(smr1.Bones[0], x) && ReferenceEquals(smr2.Bones[0], y),
+                "post-Detect resolve exception reclaims every tracked handle (0 leftover clones, SMR arrays restored)");
         }
 
         internal static void MoreAccessoriesPreWaitReleaseB5()

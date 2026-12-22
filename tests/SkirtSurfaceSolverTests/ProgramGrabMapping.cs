@@ -18,6 +18,8 @@ internal static partial class Program
         Ad4.MergeSplitAndAnchorReversalR06();
         Ad4.LegacyV14CompatibilityAndPickOriginRoundtripC3();
         Ad4.DepthToleranceBoundaryAndSeekHistoryInvarianceC2();
+        Ad4.PendingPasteKeepsPastedDepthP103();
+        Ad4.PendingChainEditReCaptureAndSeekReturnP206();
     }
 
     private static class Ad4
@@ -1254,6 +1256,174 @@ internal static partial class Program
             }
             Check("ad4-c2-forward-reverse-seek-history-invariant", seekOk,
                 seekOk ? "Pick -> DepthOnly -> ChainEdited -> Return matches identically on forward/reverse/random seek with reversed anchors" : seekDetail);
+        }
+
+        // =========================================================================
+        // 10. P1-03: 保留中の [P] 貼付 / [R] リセットは保留対応を陳腐化させ、旧個別深度を復活させない
+        // =========================================================================
+        public static void PendingPasteKeepsPastedDepthP103()
+        {
+            var a0 = new FakeBone("A_0");
+            var a1 = new FakeBone("A_1");
+            var a2 = new FakeBone("A_2");
+            var descriptors = new List<SkirtLiveInstanceDescriptor<FakeBone>>
+            {
+                new SkirtLiveInstanceDescriptor<FakeBone>
+                {
+                    SlotKey = "A", OriginSlotKey = "A", SlotKeys = new[] { "A" },
+                    PhysicsGroupId = "skirt", AllowGrab = true,
+                    OriginalChainRoots = new[] { a0, a1, a2 }
+                }
+            };
+            var view = MakeRingView("A", "A", new[] { "A" }, "skirt", true, true, new double[] { 0, 120, 240 });
+
+            // 採取: 原根 3 本、代表 A、現鎖 = Pick 鎖 = 1、個別深度 0.85
+            var slot = new SkirtLiveGrabSlotState
+            {
+                TargetGroupId = "skirt",
+                ChainIndex = 1,
+                PickChainIndex = 1,
+                PickOriginSlotKey = "A",
+                DepthRatio = 0.85f,
+                PickDepthRatio = 0.85f
+            };
+            slot.Anchors.Add(new SkirtGrabAnchorView { SlotKey = "A", ChainIndex = 1, DepthRatio = 0.85f });
+
+            var snap = SkirtGrabMath.CaptureLiveGrabSlotSnapshot(slot, descriptors);
+            bool capturedOk = snap.HasValidSnapshot &&
+                !SkirtGrabMath.IsLiveGrabSnapshotInputStale(slot, snap) &&
+                ReferenceEquals(snap.CurrentChainBone, a1) &&
+                ReferenceEquals(snap.PickOriginBone, a1) &&
+                Math.Abs(snap.AnchorDepths[0] - 0.85f) < 1e-6f;
+
+            // 待機中に [P] 貼付: 同じキーで現深度・Pick 深度・個別深度を 0.30 へ置換
+            slot.DepthRatio = 0.30f;
+            slot.PickDepthRatio = 0.30f;
+            slot.Anchors[0] = new SkirtGrabAnchorView { SlotKey = "A", ChainIndex = 1, DepthRatio = 0.30f };
+
+            // 陳腐化を検出して保留スナップショットを失効させる（原根同定の失敗ではない）。
+            bool staleDetected = SkirtGrabMath.IsLiveGrabSnapshotInputStale(slot, snap);
+
+            // 失効させなかった場合に旧深度が復活する経路（陳腐化ゲートが必要な理由）。
+            var wouldResurrect = new SkirtLiveGrabSlotState
+            {
+                TargetGroupId = slot.TargetGroupId,
+                ChainIndex = slot.ChainIndex,
+                PickChainIndex = slot.PickChainIndex,
+                PickOriginSlotKey = slot.PickOriginSlotKey,
+                DepthRatio = slot.DepthRatio,
+                PickDepthRatio = slot.PickDepthRatio
+            };
+            wouldResurrect.Anchors.Add(new SkirtGrabAnchorView { SlotKey = "A", ChainIndex = 1, DepthRatio = 0.30f });
+            bool remapWouldApply = SkirtGrabMath.RemapLiveGrabSlotAfterRebuild(wouldResurrect, snap, descriptors);
+            float resurrectedDepth = wouldResurrect.Anchors[0].DepthRatio;
+
+            // 失効後は再構築後も貼付値 0.30 がそのまま維持される。
+            var outC = new int[1];
+            var outD = new float[1];
+            string g; bool shouldCache; int rep; SkirtGrabUnresolvedReason r;
+            var ancArr = slot.Anchors.ToArray();
+            bool resolved = SkirtGrabMath.TryResolveManualGrabSlot(
+                slot.TargetGroupId, "", slot.ChainIndex, slot.PickChainIndex, slot.DepthRatio, slot.PickDepthRatio,
+                slot.PickOriginSlotKey, ancArr, ancArr.Length, new[] { view }, 1,
+                outC, outD, out g, out shouldCache, out rep, out r);
+
+            Check("ad4-p103-pending-paste-keeps-0.30-and-does-not-resurrect-0.85",
+                capturedOk && staleDetected && resolved &&
+                outC[0] == 1 && Math.Abs(outD[0] - 0.30f) < 1e-6f &&
+                Math.Abs(slot.Anchors[0].DepthRatio - 0.30f) < 1e-6f,
+                "captured=" + capturedOk + " staleDetected=" + staleDetected +
+                " keptDepth=" + outD[0] +
+                " (unguarded remap would resurrect " + resurrectedDepth + " via remap=" + remapWouldApply + ")");
+        }
+
+        // =========================================================================
+        // 11. P2-06: 保留中の鎖編集は原根同定失敗に固定せず、最新編集鎖で再採取して Seek 復帰できる
+        // =========================================================================
+        public static void PendingChainEditReCaptureAndSeekReturnP206()
+        {
+            var a0 = new FakeBone("A_0");
+            var a1 = new FakeBone("A_1");
+            var a2 = new FakeBone("A_2");
+            var descriptors = new List<SkirtLiveInstanceDescriptor<FakeBone>>
+            {
+                new SkirtLiveInstanceDescriptor<FakeBone>
+                {
+                    SlotKey = "A", OriginSlotKey = "A", SlotKeys = new[] { "A" },
+                    PhysicsGroupId = "skirt", AllowGrab = true,
+                    OriginalChainRoots = new[] { a0, a1, a2 }
+                }
+            };
+            var view = MakeRingView("A", "A", new[] { "A" }, "skirt", true, true, new double[] { 0, 120, 240 });
+
+            var slot = new SkirtLiveGrabSlotState
+            {
+                TargetGroupId = "skirt",
+                ChainIndex = 1,
+                PickChainIndex = 1,
+                PickOriginSlotKey = "A",
+                DepthRatio = 0.85f,
+                PickDepthRatio = 0.85f
+            };
+            slot.Anchors.Add(new SkirtGrabAnchorView { SlotKey = "A", ChainIndex = 1, DepthRatio = 0.85f });
+
+            var snapAt1 = SkirtGrabMath.CaptureLiveGrabSlotSnapshot(slot, descriptors);
+            bool baselineOk = snapAt1.HasValidSnapshot &&
+                ReferenceEquals(snapAt1.CurrentChainBone, a1) &&
+                ReferenceEquals(snapAt1.PickOriginBone, a1);
+
+            // 保留中に Timeline / GCT / UI から 1 -> 2 へ編集
+            slot.ChainIndex = 2;
+            bool staleAfterEdit = SkirtGrabMath.IsLiveGrabSnapshotInputStale(slot, snapAt1);
+
+            // 旧実体が生存中なので最新編集鎖で再採取する（MergedOrSplitRePickRequired に固定しない）。
+            var snapAt2 = SkirtGrabMath.CaptureLiveGrabSlotSnapshot(slot, descriptors);
+            bool reCapturedOk = snapAt2.HasValidSnapshot &&
+                !SkirtGrabMath.IsLiveGrabSnapshotInputStale(slot, snapAt2) &&
+                ReferenceEquals(snapAt2.CurrentChainBone, a2) &&
+                ReferenceEquals(snapAt2.PickOriginBone, a1);
+
+            // Seek で 2 -> 1 へ戻す
+            slot.ChainIndex = 1;
+            var snapBackAt1 = SkirtGrabMath.CaptureLiveGrabSlotSnapshot(slot, descriptors);
+            bool seekReturnOk = snapBackAt1.HasValidSnapshot &&
+                !SkirtGrabMath.IsLiveGrabSnapshotInputStale(slot, snapBackAt1) &&
+                ReferenceEquals(snapBackAt1.CurrentChainBone, a1) &&
+                ReferenceEquals(snapBackAt1.PickOriginBone, a1);
+
+            // 再構築後も同じ実骨へ戻る。
+            var remapState = new SkirtLiveGrabSlotState
+            {
+                TargetGroupId = slot.TargetGroupId,
+                ChainIndex = slot.ChainIndex,
+                PickChainIndex = slot.PickChainIndex,
+                PickOriginSlotKey = slot.PickOriginSlotKey,
+                DepthRatio = slot.DepthRatio,
+                PickDepthRatio = slot.PickDepthRatio
+            };
+            remapState.Anchors.Add(new SkirtGrabAnchorView { SlotKey = "A", ChainIndex = 1, DepthRatio = 0.85f });
+            bool remapped = SkirtGrabMath.RemapLiveGrabSlotAfterRebuild(remapState, snapBackAt1, descriptors);
+
+            var outC = new int[1];
+            var outD = new float[1];
+            string g; bool shouldCache; int rep; SkirtGrabUnresolvedReason r;
+            var ancArr = remapState.Anchors.ToArray();
+            bool resolved = SkirtGrabMath.TryResolveManualGrabSlot(
+                remapState.TargetGroupId, "", remapState.ChainIndex, remapState.PickChainIndex,
+                remapState.DepthRatio, remapState.PickDepthRatio, remapState.PickOriginSlotKey,
+                ancArr, ancArr.Length, new[] { view }, 1,
+                outC, outD, out g, out shouldCache, out rep, out r);
+            FakeBone resolvedBone = resolved && outC[0] >= 0
+                ? descriptors[0].OriginalChainRoots[outC[0]]
+                : null;
+
+            Check("ad4-p206-pending-chain-edit-recapture-and-seek-return",
+                baselineOk && staleAfterEdit && reCapturedOk && seekReturnOk && remapped && resolved &&
+                ReferenceEquals(resolvedBone, a1) &&
+                r == SkirtGrabUnresolvedReason.None,
+                "baseline=" + baselineOk + " staleAfterEdit=" + staleAfterEdit +
+                " reCapturedAt2=" + reCapturedOk + " seekReturn=" + seekReturnOk +
+                " remapped=" + remapped + " bone=" + resolvedBone + " reason=" + r);
         }
     }
 }

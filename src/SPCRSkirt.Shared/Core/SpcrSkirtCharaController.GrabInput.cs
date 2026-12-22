@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using SPCRSkirt.Config;
@@ -39,6 +40,29 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
+        /// P1-03: [P] 貼付 / [R] リセットでスロット設定を置換した際、対象スロットの保留中対応を失効させる。
+        /// 旧個別深度が貼付値を上書き復活させるのを防ぐ（保護対象外の通常解決へ流す）。
+        /// </summary>
+        public void InvalidatePendingLiveGrabForAllSlots()
+        {
+            _pendingLiveGrabSnapshots = null;
+            Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
+            Array.Clear(_grabUnresolvedReasons, 0, MaxGrabSlots);
+        }
+
+        /// <summary>
+        /// P2-06: 保留中に鎖番号が編集されたとき、旧実体が生存中なら最新編集鎖で再採取し、
+        /// 破棄済みなら保留スナップショットを失効させる。
+        /// </summary>
+        private void RefreshPendingLiveGrabSnapshotsAfterChainEdit()
+        {
+            if (_pendingLiveGrabSnapshots == null) return;
+            _pendingLiveGrabSnapshots = _instances.Count > 0
+                ? CaptureLiveGrabSnapshotsFromCurrentInstances()
+                : null;
+        }
+
+        /// <summary>
         /// R05: Timeline ApplyInt・GCT・UI 入力/貼付の全入口で [-1, 63] クランプ前に元値を検査する共通適用関数。
         /// 範囲外・構築鎖数以上・可動点なしの場合は 64-&gt;63 や -2-&gt;-1(Auto) へ化けさせず、既存アンカーを温存したまま旧ピンを即クリアする。
         /// </summary>
@@ -72,6 +96,7 @@ namespace SPCRSkirt.Core
             {
                 slot.ChainIndex = nextValue;
                 if (markModified) _hasModifiedData = true;
+                RefreshPendingLiveGrabSnapshotsAfterChainEdit();
             }
 
             // 構築前は保存域のみ検査。代表を特定できない編集値は保持し、ピンは解除する。

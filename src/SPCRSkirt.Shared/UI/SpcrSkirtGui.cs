@@ -2281,6 +2281,8 @@ namespace SPCRSkirt.UI
 
             // ペースト／リセットで外部ターゲット設定が一括変化した全スロットのロック・解決グループ・キャッシュを即時リセット。
             target.ResetAllGrabRuntimeCaches();
+            // P1-03: 保留中の原根対応と再 Pick 固定を失効させ、旧個別深度が貼付値を上書き復活させるのを防ぐ。
+            target.InvalidatePendingLiveGrabForAllSlots();
         }
 
         /// <summary>Studio 内で target キャラ自身が持つ現行シーン dicKey（OCIChar.objectInfo.dicKey）を O(n) で引く。

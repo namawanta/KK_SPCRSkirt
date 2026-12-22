@@ -156,6 +156,9 @@ namespace SPCRSkirt.Core
         private SkirtLiveGrabSlotSnapshot<Transform>[] _pendingLiveGrabSnapshots;
         private bool _suppressLiveGrabRemapOnNextRebuild;
 
+        /// <summary>FK 解除由来の新規 Build か（待機中も保持し、Build 時に残時間を 0 へリセットする）。</summary>
+        private bool _pendingFkResumeBuild;
+
         /// <summary>キャラ単位の共有コライダープール（最大 23 部位・固定インデックス順）。</summary>
         private CharacterColliderPool _colliderPool;
 
@@ -471,6 +474,18 @@ namespace SPCRSkirt.Core
         {
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
 
+            // P1-01: FK 中の再停止は「今回実際に復元した管理対象 DB」だけに限定する。
+            // 保護 DB・未所有 DB へは一切書き込まない（プラグインからの setter 呼出 0 回）。
+            HashSet<DynamicBone> restoredManagedDbs = null;
+            if (restoreDynamicBones && IsStudioSkirtFkActive && StudioAPI.InsideStudio)
+            {
+                restoredManagedDbs = new HashSet<DynamicBone>();
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    _instances[i].CollectOwnedDynamicBones(restoredManagedDbs);
+                }
+            }
+
             // ライフタイム契約（B2 反映）:
             // 「全 SkirtSpcrInstance.Teardown() → CharacterColliderPool.Dispose()」の順を厳守する。
             // 逆順にするとインスタンスの Teardown が破棄済みプロキシを参照する。
@@ -481,9 +496,9 @@ namespace SPCRSkirt.Core
             }
             _instances.Clear();
             if (!restoreDynamicBones) _dbLeaseRegistry.ClearWithoutRestore();
-            else if (IsStudioSkirtFkActive && StudioAPI.InsideStudio)
+            else if (restoredManagedDbs != null)
             {
-                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl);
+                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl, restoredManagedDbs);
             }
             _hasBuiltIncludeFlags = false;
             ClearBoneWatchers();
@@ -844,6 +859,7 @@ namespace SPCRSkirt.Core
             if (!currentFlags.HasExclusionChangeFrom(_builtIncludeFlags)) return;
 
             bool releasedAny = false;
+            var restoredManagedDbs = new HashSet<DynamicBone>();
             for (int i = _instances.Count - 1; i >= 0; i--)
             {
                 var inst = _instances[i];
@@ -858,6 +874,7 @@ namespace SPCRSkirt.Core
                     continue;
                 }
 
+                inst.CollectOwnedDynamicBones(restoredManagedDbs);
                 inst.DisposeDeformers();
                 inst.Teardown(restoreDynamicBones: true);
                 _instances.RemoveAt(i);
@@ -867,9 +884,9 @@ namespace SPCRSkirt.Core
             if (!releasedAny) return;
 
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
-            if (IsStudioSkirtFkActive && StudioAPI.InsideStudio)
+            if (restoredManagedDbs.Count > 0 && IsStudioSkirtFkActive && StudioAPI.InsideStudio)
             {
-                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl);
+                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl, restoredManagedDbs);
             }
 
             ResetGrabLocks();
@@ -904,6 +921,7 @@ namespace SPCRSkirt.Core
                 _rebuildDeferredUntilVisible = false;
                 _accessoryReadyWaitActive = false;
                 _pendingLiveGrabSnapshots = null;
+                _pendingFkResumeBuild = false;
                 _suppressLiveGrabRemapOnNextRebuild = false;
                 bool offOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
@@ -920,6 +938,7 @@ namespace SPCRSkirt.Core
             if (!IsCharaHierarchyReadyForScan())
             {
                 _accessoryReadyWaitActive = false;
+                _pendingFkResumeBuild = false;
                 if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
                     !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
                 {
@@ -987,6 +1006,11 @@ namespace SPCRSkirt.Core
             _pendingLiveGrabSnapshots = null;
 
             ReleaseAllSafe(true);
+            _fkLifecycle.ConsumePendingFullBuild();
+
+            // P2-07: FK 解除由来の Build であることを Build へ渡し、AutoSettleOnInit に依存せず残時間を 0 にする。
+            bool resetRestDeltaTimeOnBuild = _pendingFkResumeBuild;
+            _pendingFkResumeBuild = false;
 
             // ON 経路: BuildCatalog はこの 1 回だけ。ApplyDetectedCatalog と Detect(..., catalog) で同じ catalog を共有し、
             // 従来の RefreshDetectedSlots() 内 BuildCatalog と Detect() 内 BuildCatalog の二重実行（2 回→1 回）を解消する。
@@ -999,15 +1023,16 @@ namespace SPCRSkirt.Core
 
             ApplyOutfitGrabRearmIfNeeded(outfitRearm);
 
+            // P2-08: 腰基準探索は Detect より前に置く。Detect 返却後（複製済み）に例外すると
+            // 未移管の複製と SMR 張替えが残るため、複製が存在しない区間で解決する。
+            Transform sharedWaistBone = SkirtDetector.ResolveWaistRootBone(ChaControl);
+
             var groups = SkirtDetector.Detect(ChaControl, Config, catalog);
             if (groups.Count == 0)
             {
                 InitializeBoneWatchers();
                 return;
             }
-
-            // C1: Build ごとにキャラ共通の腰基準 W を全インスタンスで共有する。
-            Transform sharedWaistBone = SkirtDetector.ResolveWaistRootBone(ChaControl);
 
             // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
             using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
@@ -1042,7 +1067,7 @@ namespace SPCRSkirt.Core
                         inst.AdoptDetachedHandle(g.DetachedHandle);
                         transferScope.MarkTransferred(g.DetachedHandle);
                     }
-                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry, sharedWaistBone: sharedWaistBone))
+                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry, sharedWaistBone: sharedWaistBone, resetRestDeltaTime: resetRestDeltaTimeOnBuild))
                     {
                         inst.Teardown(true);
                         _instances.Remove(inst);
@@ -1087,6 +1112,14 @@ namespace SPCRSkirt.Core
             public bool IsCharaHierarchyReadyForScan => _owner.IsCharaHierarchyReadyForScan();
             public bool IsRebuildDeferredUntilVisible => _owner._rebuildDeferredUntilVisible;
             public int InstanceCount => _owner._instances.Count;
+
+            public bool IsFullBuildDeferredByAccessoryWait =>
+                _owner._rebuildPending && _owner._accessoryReadyWaitActive;
+
+            public void LogError(string message)
+            {
+                SpcrSkirtPlugin.Log?.LogError(message);
+            }
 
             public bool HasAnyFkPausedInstance()
             {
@@ -1150,6 +1183,8 @@ namespace SPCRSkirt.Core
             public void ExecuteSingleFullBuild()
             {
                 _owner._rebuildDeferredUntilVisible = false;
+                // P2-07: FK 解除由来の Build フラグは待機中も保持し、Build 実行時に消費する。
+                _owner._pendingFkResumeBuild = true;
                 _owner.RebuildNow();
             }
 
@@ -2725,6 +2760,12 @@ namespace SPCRSkirt.Core
                 if (snap == null || !snap.HasValidSnapshot || slot == null) continue;
 
                 var state = ToLiveGrabSlotState(slot);
+                if (SkirtGrabMath.IsLiveGrabSnapshotInputStale(state, snap))
+                {
+                    // P1-03 / P2-06: 貼付・リセット・鎖編集による入力の陳腐化。
+                    // 原根同定の失敗ではないため再 Pick 固定せず、保留スナップショットを失効させて通常解決へ流す。
+                    continue;
+                }
                 if (!SkirtGrabMath.RemapLiveGrabSlotAfterRebuild(state, snap, newDescriptors))
                 {
                     _liveGrabNeedsPick[s] = true;

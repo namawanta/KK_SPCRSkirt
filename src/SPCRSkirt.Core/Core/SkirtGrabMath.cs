@@ -145,9 +145,12 @@ namespace SPCRSkirt.Core
         public int CapturedPickIndex;
         public string CapturedOriginKey;
         public string CapturedTargetGroup;
+        public float CapturedDepthRatio;
+        public float CapturedPickDepthRatio;
         public readonly List<TBone> AnchorBones = new List<TBone>();
         public readonly List<float> AnchorDepths = new List<float>();
         public readonly List<string> AnchorSlotKeys = new List<string>();
+        public readonly List<int> AnchorChainIndices = new List<int>();
     }
 
     public static class SkirtGrabMath
@@ -1498,6 +1501,8 @@ namespace SPCRSkirt.Core
             snap.CapturedPickIndex = slot.PickChainIndex;
             snap.CapturedOriginKey = slot.PickOriginSlotKey;
             snap.CapturedTargetGroup = slot.TargetGroupId;
+            snap.CapturedDepthRatio = slot.DepthRatio;
+            snap.CapturedPickDepthRatio = slot.PickDepthRatio;
             var roots = oldInstances[repIdx].OriginalChainRoots;
             if (IsValidManualChainDomain(slot.PickChainIndex) && slot.PickChainIndex < roots.Length)
                 snap.PickOriginBone = roots[slot.PickChainIndex];
@@ -1521,6 +1526,7 @@ namespace SPCRSkirt.Core
                         snap.AnchorBones.Add(bone);
                         snap.AnchorDepths.Add(anc.DepthRatio);
                         snap.AnchorSlotKeys.Add(anc.SlotKey);
+                        snap.AnchorChainIndices.Add(anc.ChainIndex);
                     }
                 }
             }
@@ -1600,6 +1606,37 @@ namespace SPCRSkirt.Core
                 });
             }
             return true;
+        }
+
+        /// <summary>
+        /// P1-03 / P2-06: 採取後にスロット設定が置換・編集されたか（入力の陳腐化）を判定する。
+        /// true の場合は原根同定の失敗ではないため、保留スナップショットを失効させて通常解決へ流す。
+        /// </summary>
+        public static bool IsLiveGrabSnapshotInputStale<TBone>(
+            SkirtLiveGrabSlotState slot,
+            SkirtLiveGrabSlotSnapshot<TBone> snapshot)
+            where TBone : class
+        {
+            if (slot == null || snapshot == null || !snapshot.HasValidSnapshot) return true;
+            if (slot.TargetGroupId != snapshot.CapturedTargetGroup ||
+                slot.ChainIndex != snapshot.CapturedChainIndex ||
+                slot.PickChainIndex != snapshot.CapturedPickIndex ||
+                slot.PickOriginSlotKey != snapshot.CapturedOriginKey)
+            {
+                return true;
+            }
+            if (Math.Abs(slot.DepthRatio - snapshot.CapturedDepthRatio) > PickDepthEpsilon) return true;
+            if (Math.Abs(slot.PickDepthRatio - snapshot.CapturedPickDepthRatio) > PickDepthEpsilon) return true;
+            if (slot.Anchors.Count != snapshot.AnchorChainIndices.Count) return true;
+
+            for (int i = 0; i < slot.Anchors.Count; i++)
+            {
+                var anchor = slot.Anchors[i];
+                if (anchor.ChainIndex != snapshot.AnchorChainIndices[i]) return true;
+                if (!string.Equals(anchor.SlotKey, snapshot.AnchorSlotKeys[i], StringComparison.Ordinal)) return true;
+                if (Math.Abs(anchor.DepthRatio - snapshot.AnchorDepths[i]) > PickDepthEpsilon) return true;
+            }
+            return false;
         }
 
         private static bool TryFindBoneInInstances<TBone>(

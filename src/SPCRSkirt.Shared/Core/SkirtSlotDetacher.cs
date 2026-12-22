@@ -348,9 +348,12 @@ namespace SPCRSkirt.Core
                 if (!needed.Contains(origChild)) continue;
 
                 string cloneName = $"spcr_sk_{sanitizedKey}_{origChild.name}";
-                var go = new GameObject(cloneName);
+                // P2-08: 生成直後から親付け成立まで局所所有し、途中例外で未登録かつ親なしの孤児を即時破棄する。
+                var go = SkirtDetectionMergeLogic.CreateChildWithLocalOwnership(
+                    () => new GameObject(cloneName),
+                    node => node.transform.SetParent(cloneParent, false),
+                    node => UnityEngine.Object.Destroy(node));
                 var cloneTr = go.transform;
-                cloneTr.SetParent(cloneParent, false);
                 CopyChildLocalTransform(origChild, cloneTr, bindPoses);
 
                 origToClone[origChild] = cloneTr;

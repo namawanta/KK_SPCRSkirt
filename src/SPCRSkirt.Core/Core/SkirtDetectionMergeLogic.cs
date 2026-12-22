@@ -686,6 +686,31 @@ namespace SPCRSkirt.Core
     /// </summary>
     public static class SkirtDetectionMergeLogic
     {
+        /// <summary>
+        /// P2-08: 複製子 GO の親付け前区間の局所所有。
+        /// 生成直後から親付け成立までを一時的に所有し、途中例外で未登録かつ親なしとなった孤児を即時破棄する。
+        /// </summary>
+        public static TNode CreateChildWithLocalOwnership<TNode>(
+            Func<TNode> create,
+            Action<TNode> attachToParent,
+            Action<TNode> destroyOrphan)
+            where TNode : class
+        {
+            if (create == null || attachToParent == null) throw new ArgumentNullException("create");
+            TNode node = create();
+            bool attached = false;
+            try
+            {
+                attachToParent(node);
+                attached = true;
+            }
+            finally
+            {
+                if (!attached && destroyOrphan != null) destroyOrphan(node);
+            }
+            return node;
+        }
+
         /// <summary>SlotKey 文字列（Cloth:N / Acc:N / Mod:Cloth:N:... / Mod:Acc:N:...）から所有者を復元する。</summary>
         public static bool TryParseSlotKeyOwner(string slotKey, out SkirtSlotOwner owner)
         {

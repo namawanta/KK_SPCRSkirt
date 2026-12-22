@@ -422,6 +422,10 @@ namespace SPCRSkirt.Core
         bool HasAnyFkPausedInstance();
         bool HasAnyPendingWeightCleanup();
 
+        /// <summary>新規 Build を選択済みだが MoreAccessories 待機中で、まだ一度も Build していないか。</summary>
+        bool IsFullBuildDeferredByAccessoryWait { get; }
+        void LogError(string message);
+
         void ResetGrabLocksAndClearAllSlots();
         void EnterFkPauseAllInstances();
         void RefreshFkPauseIdempotent();
@@ -514,6 +518,12 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>保留していた新規 Build が実際に実行された時点で選択を消費する。</summary>
+        public void ConsumePendingFullBuild()
+        {
+            PendingFullBuild = false;
+        }
+
         /// <summary>
         /// <c>ApplyParametersInPlace()</c> 先頭で FK 中ならデフォーマ破棄・Cleanup・構造変更・L2 ON を保留する（R07）。
         /// </summary>
@@ -559,10 +569,16 @@ namespace SPCRSkirt.Core
     {
         public const string RebuildFailedLogPrefix = "[Rebuild] Rebuild failed: ";
         public const string WeightCleanupApplyFailedLogPrefix = "[WeightCleanup] Apply failed: ";
+        public const string FkResumeFailedLogPrefix = "[FK] Resume reconnect failed: ";
 
         public static string FormatRebuildFailedMessage(Exception ex)
         {
             return RebuildFailedLogPrefix + ex;
+        }
+
+        public static string FormatFkResumeFailedMessage(Exception ex)
+        {
+            return FkResumeFailedLogPrefix + ex;
         }
 
         /// <summary>
@@ -655,49 +671,82 @@ namespace SPCRSkirt.Core
                 return SkirtFkNotificationDecision.ExitFkDeferUntilVisible;
             }
 
-            // 単一経路①：新規 Build（1 回）
+            // 単一経路①：新規 Build（1 回）。MoreAccessories 待機中は選択を維持し、
+            // 待機中に届いた同値 false で旧実体を再接続・初期化・Push しない（P1-02）。
+            if (host.IsFullBuildDeferredByAccessoryWait)
+            {
+                state.PendingFullBuild = true;
+                return SkirtFkNotificationDecision.ExitFkFullBuild;
+            }
+
             if (needFullBuild)
             {
+                // 待機へ入った場合に備えて、Build が実際に走るまで選択を保持する。
+                state.PendingFullBuild = true;
                 state.ResumeFullBuildCount++;
                 host.ExecuteSingleFullBuild();
+                if (!host.IsFullBuildDeferredByAccessoryWait) state.PendingFullBuild = false;
                 return SkirtFkNotificationDecision.ExitFkFullBuild;
             }
 
             // 単一経路②：既存実体の再接続（厳密 6 段階・1 回）
             state.ResumeReconnectCount++;
             int count = host.InstanceCount;
+            bool resumeAborted = false;
 
-            // 1. 複製再接続（DetachedSlotHandle）
-            for (int i = 0; i < count; i++)
+            try
             {
-                host.Step1ReconnectDetachedBones(i);
-            }
-
-            // 2. 保留していた接続更新（非稼働時の ImmediateParameterReflection / InitializeAll を呼ばず設定・接続だけ反映）
-            for (int i = 0; i < count; i++)
-            {
-                host.Step2ApplyConfigWithoutInit(i, applyInPlaceConfig);
-            }
-
-            // 3. 所有 DB 再停止（B2 保護対象外のみ）
-            for (int i = 0; i < count; i++)
-            {
-                host.Step3ReapplyOwnedDynamicBonesDisable(i);
-            }
-
-            // 4. 1 回限りの冪等起動成功（初期化・Push 各 1・_RestDeltaTime = 0f）
-            bool anyFailed = false;
-            for (int i = 0; i < count; i++)
-            {
-                if (!host.Step4TryActivateControllerOnce(i))
+                // 1. 複製再接続（DetachedSlotHandle）
+                for (int i = 0; i < count; i++)
                 {
-                    anyFailed = true;
+                    host.Step1ReconnectDetachedBones(i);
+                }
+
+                // 2. 保留していた接続更新（非稼働時の ImmediateParameterReflection / InitializeAll を呼ばず設定・接続だけ反映）
+                for (int i = 0; i < count; i++)
+                {
+                    host.Step2ApplyConfigWithoutInit(i, applyInPlaceConfig);
+                }
+
+                // 3. 所有 DB 再停止（B2 保護対象外のみ）
+                for (int i = 0; i < count; i++)
+                {
+                    host.Step3ReapplyOwnedDynamicBonesDisable(i);
+                }
+
+                // 4. 1 回限りの冪等起動成功（初期化・Push 各 1・_RestDeltaTime = 0f）
+                bool anyFailed = false;
+                for (int i = 0; i < count; i++)
+                {
+                    if (!host.Step4TryActivateControllerOnce(i))
+                    {
+                        anyFailed = true;
+                    }
+                }
+
+                if (anyFailed)
+                {
+                    for (int i = count - 1; i >= 0; i--)
+                    {
+                        if (!host.IsInstanceActiveAfterFkResume(i))
+                        {
+                            host.RollbackFailedInstanceOnFkResume(i);
+                        }
+                    }
+                    state.ResumeFailureFallbackBuildCount++;
+                    host.ScheduleFallbackRebuildAfterResumeFailure();
+                    if (host.InstanceCount == 0)
+                    {
+                        return SkirtFkNotificationDecision.ExitFkReconnectExisting;
+                    }
                 }
             }
-
-            if (anyFailed)
+            catch (Exception ex)
             {
-                for (int i = count - 1; i >= 0; i--)
+                // P1-04: 初期化例外で後続実体・Teardown・再構築予約へ到達しなくなるのを防ぐ。
+                // 例外詳細を残し、未復帰実体の SMR・DB・L2 をロールバックして再試行を 1 回予約する。
+                host.LogError(FormatFkResumeFailedMessage(ex));
+                for (int i = host.InstanceCount - 1; i >= 0; i--)
                 {
                     if (!host.IsInstanceActiveAfterFkResume(i))
                     {
@@ -706,10 +755,12 @@ namespace SPCRSkirt.Core
                 }
                 state.ResumeFailureFallbackBuildCount++;
                 host.ScheduleFallbackRebuildAfterResumeFailure();
-                if (host.InstanceCount == 0)
-                {
-                    return SkirtFkNotificationDecision.ExitFkReconnectExisting;
-                }
+                resumeAborted = true;
+            }
+
+            if (resumeAborted || host.InstanceCount == 0)
+            {
+                return SkirtFkNotificationDecision.ExitFkReconnectExisting;
             }
 
             // 5. キャラ全体の Cleanup 優先順適用（3 -> 2 -> 1）

@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using SPCRSkirt.Core;
@@ -245,9 +246,14 @@ namespace SPCRSkirt.Hooks
             return false;
         }
 
-        public static void ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl cha)
+        /// <summary>
+        /// P1-01: FK 中の再停止を「今回実際に復元した管理対象 DB」だけに限定する。
+        /// 保護 DB・未所有 DB・既に false の DB へはプラグインから一切書き込まない。
+        /// </summary>
+        public static void ReapplyStudioSkirtDynamicDisableIfFkActive(
+            ChaControl cha, ICollection<DynamicBone> restoredManagedDbs)
         {
-            if (cha == null || !Studio.Studio.IsInstance()) return;
+            if (cha == null || !Studio.Studio.IsInstance() || restoredManagedDbs == null) return;
             foreach (var obj in Studio.Studio.Instance.dicObjectCtrl.Values)
             {
                 if (obj is OCIChar oci && oci.charInfo == cha)
@@ -256,7 +262,9 @@ namespace SPCRSkirt.Hooks
                     {
                         for (int i = 0; i < oci.skirtDynamic.Length; i++)
                         {
-                            if (oci.skirtDynamic[i] != null) oci.skirtDynamic[i].enabled = false;
+                            var db = oci.skirtDynamic[i];
+                            if (db == null || !restoredManagedDbs.Contains(db) || !db.enabled) continue;
+                            db.enabled = false;
                         }
                     }
                     return;

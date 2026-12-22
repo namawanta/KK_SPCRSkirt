@@ -15,6 +15,10 @@ internal static partial class Program
         Ad5.InvalidPointsAndInitFailureRollbackRetryAndDestroy();
         Ad5.NormalActiveIntentionalReinitVsInactiveNoInit();
         Ad5.RebuildNowWideCatchLogPrefixLog1();
+        Ad5.ProtectedDbMixedInStudioSkirtDynamicP101();
+        Ad5.AccessoryWaitDuplicateFalseKeepsSingleNewBuildP102();
+        Ad5.FkResumeMixedFalseAndExceptionRollbackP104();
+        Ad5.FkReleaseBuildZeroesRestDeltaTimeP207();
     }
 
     private static class Ad5
@@ -50,6 +54,10 @@ internal static partial class Program
             public bool Enabled;
             public int DisableWriteCount;
             public int EnableWriteCount;
+            public int PluginDisableWriteCount;
+            public int PluginEnableWriteCount;
+            public int StudioDisableWriteCount;
+            public int StudioEnableWriteCount;
 
             public SimVanillaDb(string name, bool enabled = true)
             {
@@ -59,8 +67,25 @@ internal static partial class Program
 
             public void SetEnabled(bool value)
             {
-                if (value) EnableWriteCount++;
-                else DisableWriteCount++;
+                Record(value, ref DisableWriteCount, ref EnableWriteCount);
+            }
+
+            public void SetEnabledFromPlugin(bool value)
+            {
+                Record(value, ref DisableWriteCount, ref EnableWriteCount);
+                Record(value, ref PluginDisableWriteCount, ref PluginEnableWriteCount);
+            }
+
+            public void SetEnabledFromStudio(bool value)
+            {
+                Record(value, ref DisableWriteCount, ref EnableWriteCount);
+                Record(value, ref StudioDisableWriteCount, ref StudioEnableWriteCount);
+            }
+
+            private void Record(bool value, ref int disable, ref int enable)
+            {
+                if (value) enable++;
+                else disable++;
                 Enabled = value;
             }
         }
@@ -155,6 +180,7 @@ internal static partial class Program
             public bool IsJobInitialized = false;
             public bool AwaitingEarlyUpdate = false;
             public float RestDeltaTime = 0f;
+            public int InitialRestDeltaTimeAccumulateCount = 0;
             public float FrameDeltaTime = 1f / 60f;
             public float TimeScale = 1f;
             public float FixedSubStep = 1f / 120f;
@@ -260,6 +286,7 @@ internal static partial class Program
 
                 public void AccumulateInitialRestDeltaTime()
                 {
+                    Owner.InitialRestDeltaTimeAccumulateCount++;
                     Owner.RestDeltaTime += Owner.FrameDeltaTime * Owner.TimeScale;
                 }
 
@@ -440,6 +467,8 @@ internal static partial class Program
             public bool TornDown;
             public bool PausedForFk;
             public bool HasPendingFkConfig;
+            public bool ThrowOnFkResumeActivate;
+            public bool AutoSettleOnInit = true;
 
             public bool DetachedSmrBoundToClone;
             public int DetachedSmrSwapCount;
@@ -484,7 +513,7 @@ internal static partial class Program
                 }
             }
 
-            public bool Build(bool loop, bool horizontal, float cleanupStrength, bool enableL2, bool failJobInit = false)
+            public bool Build(bool loop, bool horizontal, float cleanupStrength, bool enableL2, bool failJobInit = false, bool resetRestDeltaTime = false)
             {
                 for (int i = 0; i < OwnedDbs.Count; i++)
                 {
@@ -499,7 +528,8 @@ internal static partial class Program
 
                 Controller.UpdateJointConnection(loop, horizontal);
                 Controller.FailNextJobInitialize = failJobInit;
-                Controller.ActivateRuntime(resetRestDeltaTime: false);
+                // P2-07: FK 解除由来の Build のみ残時間を 0 にする（通常の初回起動は加算）。
+                Controller.ActivateRuntime(resetRestDeltaTime: resetRestDeltaTime);
                 if (!Controller.IsJobInitialized || !Controller.State.IsActive)
                 {
                     Teardown(true);
@@ -507,8 +537,11 @@ internal static partial class Program
                 }
 
                 // SettlePhysics on init resets _RestDeltaTime = 0f and writes settled pose once.
-                Controller.RestDeltaTime = 0f;
-                Controller.BonePoseWriteCount++;
+                if (AutoSettleOnInit)
+                {
+                    Controller.RestDeltaTime = 0f;
+                    Controller.BonePoseWriteCount++;
+                }
 
                 ApplyWeightCleanup(cleanupStrength);
                 if (enableL2)
@@ -516,6 +549,15 @@ internal static partial class Program
                     RebuildDeformers();
                 }
                 return true;
+            }
+
+            public void CollectOwnedDbs(HashSet<SimVanillaDb> target)
+            {
+                if (target == null) return;
+                for (int i = 0; i < OwnedDbs.Count; i++)
+                {
+                    if (OwnedDbs[i] != null) target.Add(OwnedDbs[i]);
+                }
             }
 
             public void ApplyWeightCleanup(float strength)
@@ -622,6 +664,12 @@ internal static partial class Program
             {
                 if (TornDown || !Controller.HasValidPoints || !Controller.HasRootTransform)
                     return false;
+                // P1-04: Step 4 の Job 初期化例外を注入する（1 回限り）。
+                if (ThrowOnFkResumeActivate)
+                {
+                    ThrowOnFkResumeActivate = false;
+                    throw new InvalidOperationException("simulated Step 4 initialization failure on " + GroupId);
+                }
                 bool ok = Controller.ResumeRuntimeFromFk();
                 if (!ok || !Controller.IsJobInitialized || !Controller.State.IsActive)
                     return false;
@@ -710,7 +758,7 @@ internal static partial class Program
                 new SkirtSharedDbLeaseRegistry<SimVanillaDb>(
                     db => db != null,
                     db => db.Enabled,
-                    (db, en) => db.SetEnabled(en));
+                    (db, en) => db.SetEnabledFromPlugin(en));
 
             public readonly List<SimInstance> Instances = new List<SimInstance>();
             public readonly List<string> StepTrace = new List<string>();
@@ -737,6 +785,19 @@ internal static partial class Program
             public bool ThrowInRebuildNowCore = false;
             public bool FailNextBuildJobInit = false;
 
+            // P1-02: MoreAccessories 待機モデル
+            public const float AccessoryReadyTimeout = 2f;
+            public const int AccessoryRetryDelayFrames = 3;
+            public bool HasUnreadyAccessorySlots = false;
+            public bool AccessoryReadyWaitActive = false;
+            public float AccessoryWaitStartTime = 0f;
+            public float RealTime = 0f;
+
+            // P2-07: FK 解除由来の Build フラグ（待機中も保持）
+            public bool PendingFkResumeBuild = false;
+            public bool BuildResetRestDeltaTime = false;
+            public bool AutoSettleOnInit = true;
+
             public Func<bool> StudioFkQuerySource;
             public Action<SimCharaHarness> BuildTemplate;
             public SimVanillaDb[] StudioSkirtDynamicDbs = new SimVanillaDb[0];
@@ -759,6 +820,16 @@ internal static partial class Program
                 public bool IsCharaHierarchyReadyForScan { get { return Owner.IsVisibleAndActive; } }
                 public bool IsRebuildDeferredUntilVisible { get { return Owner.RebuildDeferredUntilVisible; } }
                 public int InstanceCount { get { return Owner.Instances.Count; } }
+
+                public bool IsFullBuildDeferredByAccessoryWait
+                {
+                    get { return Owner.RebuildPending && Owner.AccessoryReadyWaitActive; }
+                }
+
+                public void LogError(string message)
+                {
+                    Owner.ErrorLogs.Add(message);
+                }
 
                 public bool HasAnyFkPausedInstance()
                 {
@@ -821,6 +892,8 @@ internal static partial class Program
                 {
                     Owner.StepTrace.Add("ExecuteSingleFullBuild");
                     Owner.RebuildDeferredUntilVisible = false;
+                    // P2-07: FK 解除由来の Build フラグは待機中も保持し、Build 実行時に消費する。
+                    Owner.PendingFkResumeBuild = true;
                     Owner.RebuildNow();
                 }
 
@@ -979,19 +1052,34 @@ internal static partial class Program
                 ReleaseAllCount++;
                 LastReleaseRestoreDbArg = restoreDynamicBones;
                 FkState.OnImmediateRelease(invalidatePendingFullBuild: false);
+
+                // P1-01: FK 中の再停止は「今回実際に復元した管理対象 DB」だけに限定する。
+                HashSet<SimVanillaDb> restoredManagedDbs = null;
+                if (restoreDynamicBones && IsStudioSkirtFkActive)
+                {
+                    restoredManagedDbs = new HashSet<SimVanillaDb>();
+                    for (int i = 0; i < Instances.Count; i++) Instances[i].CollectOwnedDbs(restoredManagedDbs);
+                }
+
                 for (int i = 0; i < Instances.Count; i++) Instances[i].DisposeDeformers();
                 for (int i = Instances.Count - 1; i >= 0; i--) Instances[i].Teardown(restoreDynamicBones);
                 Instances.Clear();
                 if (!restoreDynamicBones) DbLeaseRegistry.ClearWithoutRestore();
-                else if (IsStudioSkirtFkActive && StudioSkirtDynamicDbs != null)
-                {
-                    for (int i = 0; i < StudioSkirtDynamicDbs.Length; i++)
-                    {
-                        if (StudioSkirtDynamicDbs[i] != null) StudioSkirtDynamicDbs[i].SetEnabled(false);
-                    }
-                }
+                else if (restoredManagedDbs != null) ReapplyStudioSkirtDynamicDisableIfFkActive(restoredManagedDbs);
                 _hasBuiltIncludeFlags = false;
                 ResetGrabLocks();
+            }
+
+            /// <summary>P1-01: 管理対象 DB のうち、まだ true のものだけを再停止する（保護 DB・未所有 DB は 0 回）。</summary>
+            private void ReapplyStudioSkirtDynamicDisableIfFkActive(HashSet<SimVanillaDb> restoredManagedDbs)
+            {
+                if (StudioSkirtDynamicDbs == null) return;
+                for (int i = 0; i < StudioSkirtDynamicDbs.Length; i++)
+                {
+                    var db = StudioSkirtDynamicDbs[i];
+                    if (db == null || !restoredManagedDbs.Contains(db) || !db.Enabled) continue;
+                    db.SetEnabledFromPlugin(false);
+                }
             }
 
             public void OnOutfitWillChange(bool restoreDynamicBones)
@@ -1006,6 +1094,7 @@ internal static partial class Program
                 if (!currentFlags.HasExclusionChangeFrom(_builtIncludeFlags)) return;
 
                 bool releasedAny = false;
+                var restoredManagedDbs = new HashSet<SimVanillaDb>();
                 for (int i = Instances.Count - 1; i >= 0; i--)
                 {
                     var inst = Instances[i];
@@ -1018,6 +1107,7 @@ internal static partial class Program
                     {
                         continue;
                     }
+                    inst.CollectOwnedDbs(restoredManagedDbs);
                     inst.DisposeDeformers();
                     inst.Teardown(true);
                     Instances.RemoveAt(i);
@@ -1026,12 +1116,9 @@ internal static partial class Program
 
                 if (!releasedAny) return;
                 FkState.OnImmediateRelease(invalidatePendingFullBuild: false);
-                if (IsStudioSkirtFkActive && StudioSkirtDynamicDbs != null)
+                if (restoredManagedDbs.Count > 0 && IsStudioSkirtFkActive)
                 {
-                    for (int i = 0; i < StudioSkirtDynamicDbs.Length; i++)
-                    {
-                        if (StudioSkirtDynamicDbs[i] != null) StudioSkirtDynamicDbs[i].SetEnabled(false);
-                    }
+                    ReapplyStudioSkirtDynamicDisableIfFkActive(restoredManagedDbs);
                 }
                 ResetGrabLocks();
                 _builtIncludeFlags = currentFlags;
@@ -1057,6 +1144,7 @@ internal static partial class Program
                 if (!ConfigEnabled)
                 {
                     RebuildDeferredUntilVisible = false;
+                    PendingFkResumeBuild = false;
                     FkState.OnImmediateRelease(invalidatePendingFullBuild: true);
                     ReleaseAllSafe(true);
                     return;
@@ -1064,6 +1152,7 @@ internal static partial class Program
 
                 if (!IsVisibleAndActive)
                 {
+                    PendingFkResumeBuild = false;
                     FkState.OnImmediateRelease(invalidatePendingFullBuild: false);
                     ReleaseAllSafe(true);
                     RebuildDeferredUntilVisible = true;
@@ -1081,7 +1170,28 @@ internal static partial class Program
                     return;
                 }
 
+                // P1-02: MoreAccessories 待機。待機中は新規 Build の選択を維持したまま何も解放しない。
+                if (HasUnreadyAccessorySlots)
+                {
+                    if (!AccessoryReadyWaitActive)
+                    {
+                        AccessoryReadyWaitActive = true;
+                        AccessoryWaitStartTime = RealTime;
+                    }
+                    if (RealTime - AccessoryWaitStartTime < AccessoryReadyTimeout)
+                    {
+                        RebuildPending = true;
+                        RebuildDelayFrames = AccessoryRetryDelayFrames;
+                        StepTrace.Add("AccessoryWaitDeferred");
+                        return;
+                    }
+                }
+                AccessoryReadyWaitActive = false;
+
                 ReleaseAllSafe(true);
+                FkState.ConsumePendingFullBuild();
+                BuildResetRestDeltaTime = PendingFkResumeBuild;
+                PendingFkResumeBuild = false;
                 FullBuildExecutionCount++;
                 StepTrace.Add("FullBuildExecuted");
 
@@ -1167,6 +1277,7 @@ internal static partial class Program
 
             public void TickFrame(float dt = 1f / 60f)
             {
+                RealTime += dt;
                 JobManager.RunEarlyUpdate();
 
                 if (RebuildPending)
@@ -1257,7 +1368,7 @@ internal static partial class Program
                     {
                         for (int d = 0; d < SkirtDynamic.Length; d++)
                         {
-                            if (SkirtDynamic[d] != null) SkirtDynamic[d].SetEnabled(!active);
+                            if (SkirtDynamic[d] != null) SkirtDynamic[d].SetEnabledFromStudio(!active);
                         }
                     }
                 }
@@ -1318,7 +1429,7 @@ internal static partial class Program
             chara.BuildTemplate = h =>
             {
                 var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb);
-                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, h.FailNextBuildJobInit))
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, h.FailNextBuildJobInit, h.BuildResetRestDeltaTime))
                 {
                     h.Instances.Add(inst);
                 }
@@ -1523,7 +1634,7 @@ internal static partial class Program
             preFkChara.BuildTemplate = h =>
             {
                 var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb);
-                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(inst);
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(inst);
             };
             preFkChara.RebuildNow();
 
@@ -1630,9 +1741,9 @@ internal static partial class Program
                 var i1 = new SimInstance("acc_mod", "Mod:Acc:0", false, false, 1, h.JobManager, h.DbLeaseRegistry, dbC);
                 var i3 = new SimInstance("bot_det", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, dbA);
                 var i2 = new SimInstance("top_shr", "Cloth:0", true, false, 2, h.JobManager, h.DbLeaseRegistry, dbB);
-                if (i1.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(i1);
-                if (i3.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(i3);
-                if (i2.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(i2);
+                if (i1.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(i1);
+                if (i3.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(i3);
+                if (i2.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(i2);
             };
 
             chara.RebuildNow();
@@ -1799,14 +1910,14 @@ internal static partial class Program
                 if (h.IncludeBot)
                 {
                     var std = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, dbStd);
-                    if (std.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(std);
+                    if (std.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(std);
                     var modBot = new SimInstance("mod_bot", "Mod:Cloth:1", false, false, 1, h.JobManager, h.DbLeaseRegistry, dbModBot);
-                    if (modBot.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(modBot);
+                    if (modBot.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(modBot);
                 }
                 if (h.IncludeAcc)
                 {
                     var acc = new SimInstance("acc", "Mod:Acc:0", false, false, 1, h.JobManager, h.DbLeaseRegistry, dbAcc);
-                    if (acc.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(acc);
+                    if (acc.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(acc);
                 }
             };
 
@@ -2002,7 +2113,7 @@ internal static partial class Program
             chara.BuildTemplate = h =>
             {
                 var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb);
-                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, h.FailNextBuildJobInit))
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, h.FailNextBuildJobInit, h.BuildResetRestDeltaTime))
                 {
                     h.Instances.Add(inst);
                 }
@@ -2129,7 +2240,7 @@ internal static partial class Program
             chara.BuildTemplate = h =>
             {
                 var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb);
-                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(inst);
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime)) h.Instances.Add(inst);
             };
             chara.RebuildNow();
 
@@ -2155,6 +2266,325 @@ internal static partial class Program
                 prefixExact && releasedSafely,
                 "log=" + (logged.Length > 72 ? logged.Substring(0, 72) + "..." : logged) +
                 " released=" + releasedSafely);
+        }
+
+        // =========================================================================
+        // 9. P1-01: FK 中の解放で保護 DB・未所有 DB へプラグインから 0 回も書き込まない
+        // =========================================================================
+        public static void ProtectedDbMixedInStudioSkirtDynamicP101()
+        {
+            var ownedDb = new SimVanillaDb("db_owned_bot", enabled: true);
+            var unownedAlreadyFalseDb = new SimVanillaDb("db_unowned_already_false", enabled: false);
+            var protectedDb = new SimVanillaDb("db_protected_top_off", enabled: true);
+            var foreignDb = new SimVanillaDb("db_foreign_other_slot", enabled: true);
+
+            var chara = new SimCharaHarness
+            {
+                StudioSkirtDynamicDbs = new[] { ownedDb, unownedAlreadyFalseDb, protectedDb, foreignDb }
+            };
+            chara.StudioFkQuerySource = () => chara.IsStudioSkirtFkActive;
+            chara.BuildTemplate = h =>
+            {
+                var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb);
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(inst);
+            };
+
+            chara.RebuildNow();
+
+            // FK ON のまま Include 除外・全解放・同値 false を通す。
+            chara.OnStudioSkirtFkChanged(true);
+
+            int protPluginWritesAtFk = protectedDb.PluginDisableWriteCount + protectedDb.PluginEnableWriteCount;
+            int foreignPluginWritesAtFk = foreignDb.PluginDisableWriteCount + foreignDb.PluginEnableWriteCount;
+            int alreadyFalsePluginWritesAtFk =
+                unownedAlreadyFalseDb.PluginDisableWriteCount + unownedAlreadyFalseDb.PluginEnableWriteCount;
+
+            // (9a) 実体数 0 での ReleaseAllSafe(true)
+            chara.ReleaseAllSafe(true);
+
+            bool finalValuesOk =
+                !ownedDb.Enabled &&                 // 復元された管理対象は FK 中のため再停止
+                !unownedAlreadyFalseDb.Enabled &&   // 未所有かつ既に false は元のまま
+                protectedDb.Enabled &&              // 保護 DB は元のまま
+                foreignDb.Enabled;                  // 未所有 DB は元のまま
+
+            bool setterCountsOk =
+                (protectedDb.PluginDisableWriteCount + protectedDb.PluginEnableWriteCount) == protPluginWritesAtFk &&
+                (foreignDb.PluginDisableWriteCount + foreignDb.PluginEnableWriteCount) == foreignPluginWritesAtFk &&
+                (unownedAlreadyFalseDb.PluginDisableWriteCount + unownedAlreadyFalseDb.PluginEnableWriteCount)
+                    == alreadyFalsePluginWritesAtFk;
+
+            Check("ad5-p101-release-all-safe-protected-db-zero-plugin-writes",
+                chara.Instances.Count == 0 && finalValuesOk && setterCountsOk,
+                "final(owned=" + ownedDb.Enabled + " unownedFalse=" + unownedAlreadyFalseDb.Enabled +
+                " protected=" + protectedDb.Enabled + " foreign=" + foreignDb.Enabled + ")" +
+                " pluginWriteDelta(protected=" +
+                (protectedDb.PluginDisableWriteCount + protectedDb.PluginEnableWriteCount - protPluginWritesAtFk) +
+                " foreign=" +
+                (foreignDb.PluginDisableWriteCount + foreignDb.PluginEnableWriteCount - foreignPluginWritesAtFk) +
+                " unownedFalse=" +
+                (unownedAlreadyFalseDb.PluginDisableWriteCount + unownedAlreadyFalseDb.PluginEnableWriteCount
+                    - alreadyFalsePluginWritesAtFk) + ")");
+
+            // (9b) B5 Include 除外: 解放した実体の管理対象だけを再停止し、残存実体の DB には書かない。
+            var b5OwnedDb = new SimVanillaDb("db_b5_owned", enabled: true);
+            var b5KeptDb = new SimVanillaDb("db_b5_kept", enabled: true);
+            var b5ProtectedDb = new SimVanillaDb("db_b5_protected", enabled: true);
+            var b5Chara = new SimCharaHarness
+            {
+                StudioSkirtDynamicDbs = new[] { b5OwnedDb, b5KeptDb, b5ProtectedDb }
+            };
+            b5Chara.StudioFkQuerySource = () => b5Chara.IsStudioSkirtFkActive;
+            b5Chara.BuildTemplate = h =>
+            {
+                if (h.IncludeAcc)
+                {
+                    var acc = new SimInstance("acc", "Mod:Acc:0", false, false, 1, h.JobManager, h.DbLeaseRegistry, b5OwnedDb);
+                    if (acc.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(acc);
+                }
+                var modBot = new SimInstance("mod_bot", "Mod:Cloth:1", false, false, 2, h.JobManager, h.DbLeaseRegistry, b5KeptDb);
+                if (modBot.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(modBot);
+            };
+
+            b5Chara.RebuildNow();
+            b5Chara.OnStudioSkirtFkChanged(true);
+
+            int keptPluginWritesAtFk = b5KeptDb.PluginDisableWriteCount + b5KeptDb.PluginEnableWriteCount;
+            int b5ProtPluginWritesAtFk = b5ProtectedDb.PluginDisableWriteCount + b5ProtectedDb.PluginEnableWriteCount;
+
+            b5Chara.IncludeAcc = false;
+            b5Chara.RebuildNow(); // B5: 除外実体だけを即時解放（待機前）
+
+            Check("ad5-p101-b5-exclusion-only-restored-managed-dbs",
+                b5Chara.Instances.Count == 1 &&
+                b5Chara.Instances[0].SlotKey == "Mod:Cloth:1" &&
+                !b5OwnedDb.Enabled &&
+                !b5KeptDb.Enabled &&
+                b5ProtectedDb.Enabled &&
+                (b5KeptDb.PluginDisableWriteCount + b5KeptDb.PluginEnableWriteCount) == keptPluginWritesAtFk &&
+                (b5ProtectedDb.PluginDisableWriteCount + b5ProtectedDb.PluginEnableWriteCount) == b5ProtPluginWritesAtFk,
+                "keptPluginWriteDelta=" +
+                (b5KeptDb.PluginDisableWriteCount + b5KeptDb.PluginEnableWriteCount - keptPluginWritesAtFk) +
+                " protectedPluginWriteDelta=" +
+                (b5ProtectedDb.PluginDisableWriteCount + b5ProtectedDb.PluginEnableWriteCount - b5ProtPluginWritesAtFk) +
+                " owned=" + b5OwnedDb.Enabled + " kept=" + b5KeptDb.Enabled);
+        }
+
+        // =========================================================================
+        // 10. P1-02: アクセサリー待機中の重複 false で旧実体を再起動しない（準備後に新規 Build 1 回のみ）
+        // =========================================================================
+        public static void AccessoryWaitDuplicateFalseKeepsSingleNewBuildP102()
+        {
+            var ownedDb = new SimVanillaDb("db_acc_wait", enabled: true);
+            var chara = new SimCharaHarness
+            {
+                EnableL2 = true,
+                StudioSkirtDynamicDbs = new[] { ownedDb }
+            };
+            chara.StudioFkQuerySource = () => chara.IsStudioSkirtFkActive;
+            chara.BuildTemplate = h =>
+            {
+                var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb);
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime))
+                {
+                    h.Instances.Add(inst);
+                }
+            };
+
+            chara.RebuildNow();
+            chara.TickFrame();
+
+            // FK ON で実体を残したまま最大深度を変更 -> 新規 Build が保留される。
+            chara.OnStudioSkirtFkChanged(true);
+            chara.RebuildNow();
+
+            var oldInst = chara.Instances[0];
+            var oldCtrl = oldInst.Controller;
+            int initAtFk = oldCtrl.State.InitializeSuccessCount;
+            int pushAtFk = oldCtrl.State.PushCount;
+            int restResetAtFk = oldCtrl.State.RestDeltaTimeResetCount;
+            int addAtFk = chara.JobManager.AddCount;
+            int remAtFk = chara.JobManager.RemoveCount;
+
+            // アクセサリー未準備のまま FK 解除 -> 1 回目の false は新規 Build を選び待機へ入る。
+            chara.HasUnreadyAccessorySlots = true;
+            var firstFalse = chara.OnStudioSkirtFkChanged(false);
+
+            bool firstFalseWaitOk =
+                firstFalse == SkirtFkNotificationDecision.ExitFkFullBuild &&
+                chara.FullBuildExecutionCount == 1 &&
+                chara.FkState.ResumeFullBuildCount == 1 &&
+                chara.FkState.ResumeReconnectCount == 0 &&
+                chara.FkState.PendingFullBuild &&
+                chara.AccessoryReadyWaitActive &&
+                chara.RebuildPending &&
+                chara.Instances.Count == 1 &&
+                ReferenceEquals(chara.Instances[0], oldInst);
+
+            // 待機中に届いた同値 false（内外両 postfix の 2 回目）。
+            var secondFalse = chara.OnStudioSkirtFkChanged(false);
+
+            bool duplicateFalseNoReconnect =
+                secondFalse == SkirtFkNotificationDecision.ExitFkFullBuild &&
+                chara.FkState.ResumeReconnectCount == 0 &&
+                chara.FkState.ResumeFullBuildCount == 1 &&
+                chara.FullBuildExecutionCount == 1 &&
+                ReferenceEquals(chara.Instances[0], oldInst) &&
+                oldCtrl.State.InitializeSuccessCount == initAtFk &&
+                oldCtrl.State.PushCount == pushAtFk &&
+                oldCtrl.State.RestDeltaTimeResetCount == restResetAtFk &&
+                chara.JobManager.AddCount == addAtFk &&
+                chara.JobManager.RemoveCount == remAtFk &&
+                oldInst.PausedForFk;
+
+            // 準備完了後の新規 Build は 1 回だけ。
+            chara.HasUnreadyAccessorySlots = false;
+            chara.TickFrame();
+            chara.TickFrame();
+            chara.TickFrame();
+            chara.TickFrame();
+
+            Check("ad5-p102-accessory-wait-duplicate-false-keeps-single-new-build",
+                firstFalseWaitOk && duplicateFalseNoReconnect &&
+                chara.FullBuildExecutionCount == 2 &&
+                chara.FkState.ResumeFullBuildCount == 1 &&
+                chara.FkState.ResumeReconnectCount == 0 &&
+                !chara.FkState.PendingFullBuild &&
+                chara.Instances.Count == 1 &&
+                !ReferenceEquals(chara.Instances[0], oldInst),
+                "firstWait=" + firstFalseWaitOk + " dupNoReconnect=" + duplicateFalseNoReconnect +
+                " fullBuilds=" + chara.FullBuildExecutionCount +
+                " reconnects=" + chara.FkState.ResumeReconnectCount);
+        }
+
+        // =========================================================================
+        // 11. P1-04: 複数実体の途中で false と例外を別々に注入 -> ロールバック＋再試行 1 回
+        // =========================================================================
+        public static void FkResumeMixedFalseAndExceptionRollbackP104()
+        {
+            var dbP3 = new SimVanillaDb("db_mix_p3", enabled: true);
+            var dbP2 = new SimVanillaDb("db_mix_p2", enabled: true);
+            var dbP1 = new SimVanillaDb("db_mix_p1", enabled: true);
+
+            var chara = new SimCharaHarness
+            {
+                EnableL2 = true,
+                StudioSkirtDynamicDbs = new[] { dbP3, dbP2, dbP1 }
+            };
+            chara.StudioFkQuerySource = () => chara.IsStudioSkirtFkActive;
+            chara.BuildTemplate = h =>
+            {
+                var i0 = new SimInstance("bot_det", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, dbP3);
+                var i1 = new SimInstance("top_shr", "Cloth:0", true, true, 2, h.JobManager, h.DbLeaseRegistry, dbP2);
+                var i2 = new SimInstance("acc_mod", "Mod:Acc:0", false, true, 1, h.JobManager, h.DbLeaseRegistry, dbP1);
+                if (i0.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(i0);
+                if (i1.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(i1);
+                if (i2.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2)) h.Instances.Add(i2);
+            };
+
+            chara.RebuildNow();
+            chara.TickFrame();
+            chara.OnStudioSkirtFkChanged(true);
+
+            var okInst = chara.Instances[0];
+            var falseInst = chara.Instances[1];
+            var throwInst = chara.Instances[2];
+            falseInst.Controller.FailNextJobInitialize = true;  // Step 4 が false を返す
+            throwInst.ThrowOnFkResumeActivate = true;           // Step 4 が例外を投げる
+            chara.ErrorLogs.Clear();
+
+            bool propagated = false;
+            SkirtFkNotificationDecision decision = SkirtFkNotificationDecision.IgnoredPluginDisabled;
+            try
+            {
+                decision = chara.OnStudioSkirtFkChanged(false);
+            }
+            catch (Exception)
+            {
+                propagated = true;
+            }
+
+            string logged = chara.ErrorLogs.Count == 1 ? chara.ErrorLogs[0] : string.Empty;
+            bool logOk =
+                chara.ErrorLogs.Count == 1 &&
+                logged.StartsWith(SkirtFkLifecycleState.FkResumeFailedLogPrefix, StringComparison.Ordinal) &&
+                logged.IndexOf("simulated Step 4 initialization failure", StringComparison.Ordinal) >= 0;
+
+            bool rolledBack =
+                !propagated &&
+                decision == SkirtFkNotificationDecision.ExitFkReconnectExisting &&
+                chara.FkState.ResumeFailureFallbackBuildCount == 1 &&
+                chara.RebuildPending &&
+                chara.Instances.Count == 1 &&
+                ReferenceEquals(chara.Instances[0], okInst) &&
+                !okInst.PausedForFk &&
+                falseInst.TornDown && falseInst.DetachedDisposed && !falseInst.DetachedSmrBoundToClone && !falseInst.DeformersBuilt &&
+                throwInst.TornDown && throwInst.DetachedDisposed && !throwInst.DetachedSmrBoundToClone && !throwInst.DeformersBuilt &&
+                !dbP3.Enabled && dbP2.Enabled && dbP1.Enabled;
+
+            chara.TickFrame();
+            chara.TickFrame();
+
+            Check("ad5-p104-mixed-false-and-exception-rollback-and-single-retry",
+                rolledBack && logOk &&
+                chara.Instances.Count == 3 &&
+                chara.FullBuildExecutionCount == 2 &&
+                !chara.RebuildPending,
+                "propagated=" + propagated + " logOk=" + logOk + " rolledBack=" + rolledBack +
+                " recovered=" + chara.Instances.Count + " fullBuilds=" + chara.FullBuildExecutionCount);
+        }
+
+        // =========================================================================
+        // 12. P2-07: FK 解除由来の Build は AutoSettleOnInit OFF でも残時間を 0 にする
+        // =========================================================================
+        public static void FkReleaseBuildZeroesRestDeltaTimeP207()
+        {
+            var ownedDb = new SimVanillaDb("db_rest_dt", enabled: true);
+            var chara = new SimCharaHarness
+            {
+                AutoSettleOnInit = false,
+                StudioSkirtDynamicDbs = new[] { ownedDb }
+            };
+            chara.StudioFkQuerySource = () => chara.IsStudioSkirtFkActive;
+            chara.BuildTemplate = h =>
+            {
+                var inst = new SimInstance("skirt", "Cloth:1", true, true, 3, h.JobManager, h.DbLeaseRegistry, ownedDb)
+                {
+                    AutoSettleOnInit = h.AutoSettleOnInit
+                };
+                if (inst.Build(h.Loop, h.Horizontal, h.CleanupStrength, h.EnableL2, false, h.BuildResetRestDeltaTime))
+                {
+                    h.Instances.Add(inst);
+                }
+            };
+
+            // (12a) 通常の初回起動: 初期時間を加算し、ゼロ化しない。
+            chara.RebuildNow();
+            var firstCtrl = chara.Instances[0].Controller;
+            float firstRest = firstCtrl.RestDeltaTime;
+            bool normalFirstStartOk =
+                Math.Abs(firstRest - (1f / 60f)) < 1e-6f &&
+                firstCtrl.InitialRestDeltaTimeAccumulateCount == 1 &&
+                firstCtrl.State.RestDeltaTimeResetCount == 0;
+
+            // (12b) FK 解除由来の新規 Build: AutoSettleOnInit OFF でも残時間を 0 にする。
+            chara.OnStudioSkirtFkChanged(true);
+            chara.RebuildNow(); // FK 中は保留
+            var exitDecision = chara.OnStudioSkirtFkChanged(false);
+            var resumeCtrl = chara.Instances[0].Controller;
+
+            Check("ad5-p207-fk-release-build-zeroes-rest-delta-time",
+                normalFirstStartOk &&
+                exitDecision == SkirtFkNotificationDecision.ExitFkFullBuild &&
+                !chara.BuildResetRestDeltaTime == false &&
+                resumeCtrl.RestDeltaTime == 0f &&
+                resumeCtrl.State.RestDeltaTimeResetCount == 1 &&
+                resumeCtrl.InitialRestDeltaTimeAccumulateCount == 0 &&
+                !ReferenceEquals(resumeCtrl, firstCtrl),
+                "normalFirstRest=" + firstRest +
+                " normalAccumulates=" + firstCtrl.InitialRestDeltaTimeAccumulateCount +
+                " fkReleaseRest=" + resumeCtrl.RestDeltaTime +
+                " fkReleaseResets=" + resumeCtrl.State.RestDeltaTimeResetCount);
         }
     }
 }
