@@ -248,6 +248,7 @@ namespace SPCR
             public NativeArray<int> SurfaceConstraints;
             public NativeArray<ColliderR> CollidersR;
             public NativeArray<ColliderRW> CollidersRW;
+            public NativeArray<int> ActiveColliders;
             public NativeArray<Plane> FlatPlanes;
             public NativeArray<GrabberR> GrabbersR;
             public NativeArray<GrabberRW> GrabbersRW;
@@ -943,6 +944,7 @@ namespace SPCR
             DisposeOne(ref p.SurfaceConstraints);
             DisposeOne(ref p.CollidersR);
             DisposeOne(ref p.CollidersRW);
+            DisposeOne(ref p.ActiveColliders);
             DisposeOne(ref p.FlatPlanes);
             DisposeOne(ref p.GrabbersR);
             DisposeOne(ref p.GrabbersRW);
@@ -977,6 +979,7 @@ namespace SPCR
             p.SurfaceConstraints = Allocate<int>(p.SurfaceCount);
             p.CollidersR = Allocate<ColliderR>(p.ColliderCount);
             p.CollidersRW = Allocate<ColliderRW>(p.ColliderCount);
+            p.ActiveColliders = Allocate<int>(checked(2 * p.ColliderCount));
             p.FlatPlanes = Allocate<Plane>(p.PlaneCount);
             p.GrabbersR = Allocate<GrabberR>(p.GrabberCount);
             p.GrabbersRW = Allocate<GrabberRW>(p.GrabberCount);
@@ -1489,6 +1492,7 @@ namespace SPCR
             job.SurfaceConstraints = _owned.SurfaceConstraints;
             job.CollidersR = _owned.CollidersR;
             job.CollidersRW = _owned.CollidersRW;
+            job.ActiveColliders = _owned.ActiveColliders;
             job.FlatPlanes = _owned.FlatPlanes;
             job.GrabbersR = _owned.GrabbersR;
             job.GrabbersRW = _owned.GrabbersRW;
@@ -1723,6 +1727,7 @@ namespace SPCR
 
             public NativeArray<ColliderRW> CollidersRW;
             [ReadOnly] public NativeArray<ColliderR> CollidersR;
+            public NativeArray<int> ActiveColliders;
             [ReadOnly] public float CollisionScale;
 
             public NativeArray<Vector3> PointsP2T;
@@ -1772,6 +1777,19 @@ namespace SPCR
             public NativeArray<PinWork> Pins;
             public NativeArray<Residual> Residuals;
             int _winnerCount;
+            int _pointColliderCount;
+            int _edgeSurfaceColliderCount;
+
+            struct ColliderCompactAdapter : IColliderCompactSource
+            {
+                public NativeArray<ColliderR> CollidersR;
+                public NativeArray<ColliderRW> CollidersRW;
+                public NativeArray<int> ActiveColliders;
+                public bool IsEnabled(int index) => CollidersRW[index].Enabled != 0;
+                public bool IsSelfHand(int index) => CollidersR[index].SelfHand != 0;
+                public bool IsInverse(int index) => CollidersR[index].IsInverseCollider;
+                public void Write(int offset, int colliderIndex) => ActiveColliders[offset] = colliderIndex;
+            }
 
             public int Parent(int i) => PointsR[i].Weight > 0 ? PointsR[i].Parent : -1;
             public int RootId(int i) => PointRootIds[i];
@@ -1802,9 +1820,23 @@ namespace SPCR
             {
                 long start = Trace ? Timestamp() : 0;
                 float seconds = StepTime;
+                _pointColliderCount = 0;
+                _edgeSurfaceColliderCount = 0;
                 if (IsPaused)
                 {
                     SubSteps = 1;
+                }
+                else if (UseCompactColliders)
+                {
+                    var compactSource = new ColliderCompactAdapter
+                    {
+                        CollidersR = CollidersR,
+                        CollidersRW = CollidersRW,
+                        ActiveColliders = ActiveColliders
+                    };
+                    SkirtColliderCompactLogic.Compact(
+                        ref compactSource, ColliderCount,
+                        out _pointColliderCount, out _edgeSurfaceColliderCount);
                 }
 
                 var FakeWaveFreq = FakeWaveCounter;
@@ -2860,95 +2892,117 @@ namespace SPCR
 
             void JobSurfaceCollision()
             {
-                for (int index = 0; index < SurfaceCount; index += 6)
+                if (UseCompactColliders)
                 {
-                    for (int i = 0; i < ColliderCount; i++)
+                    int surfEnd = ColliderCount + _edgeSurfaceColliderCount;
+                    for (int index = 0; index < SurfaceCount; index += 6)
                     {
-                        var colR = CollidersR[i];
-                        var colRW = CollidersRW[i];
-
-                        if (colRW.Enabled == 0 || colR.IsInverseCollider)
-                            continue;
-
-                        bool isCapsule = colR.Height > EPSILON;
-                        Vector3 capHead = colRW.Position_Current;
-                        Vector3 capDir = colRW.Direction_Current;
-                        float capLenSqr = capDir.sqrMagnitude;
-
-                        for (int j = 0; j < 6; j += 3)
+                        for (int k = ColliderCount; k < surfEnd; ++k)
                         {
-                            var indexA = SurfaceConstraints[index + j + 0];
-                            var indexB = SurfaceConstraints[index + j + 1];
-                            var indexC = SurfaceConstraints[index + j + 2];
-
-                            var RWPtA = PointsRW[indexA];
-                            var RWPtB = PointsRW[indexB];
-                            var RWPtC = PointsRW[indexC];
-
-                            Vector3 triMin = Vector3.Min(RWPtA.Position_Current, Vector3.Min(RWPtB.Position_Current, RWPtC.Position_Current));
-                            Vector3 triMax = Vector3.Max(RWPtA.Position_Current, Vector3.Max(RWPtB.Position_Current, RWPtC.Position_Current));
-                            if (!OverlapsAABB(triMin, triMax, colRW.WorldBoundsMin, colRW.WorldBoundsMax))
-                                continue;
-
-                            Vector3 a = RWPtA.Position_Current;
-                            Vector3 b = RWPtB.Position_Current;
-                            Vector3 c = RWPtC.Position_Current;
-                            float triRadius = (PointsR[indexA].PointRadius + PointsR[indexB].PointRadius + PointsR[indexC].PointRadius) / 3.0f;
-
-                            Vector3 pointOnCollider = capHead;
-                            Vector3 pointOnTri;
-                            Vector3 bary;
-                            float effRadius = colRW.Radius + triRadius;
-
-                            if (isCapsule && capLenSqr > 1e-8f)
-                            {
-                                Vector3 triCenter = CenterOfTheTriangle(a, b, c);
-                                float capT = Mathf.Clamp01(Vector3.Dot(triCenter - capHead, capDir) / capLenSqr);
-                                pointOnCollider = capHead + capDir * capT;
-                                pointOnTri = ClosestPointOnTriangle(pointOnCollider, a, b, c, out bary);
-                                capT = Mathf.Clamp01(Vector3.Dot(pointOnTri - capHead, capDir) / capLenSqr);
-                                pointOnCollider = capHead + capDir * capT;
-                                pointOnTri = ClosestPointOnTriangle(pointOnCollider, a, b, c, out bary);
-                                effRadius = colRW.Radius * Mathf.Lerp(1.0f, colR.RadiusTailScale, capT) + triRadius;
-                            }
-                            else
-                            {
-                                pointOnTri = ClosestPointOnTriangle(pointOnCollider, a, b, c, out bary);
-                            }
-
-                            Vector3 push = pointOnTri - pointOnCollider;
-                            float dist = push.magnitude;
-                            if (dist >= effRadius) continue;
-
-                            Vector3 dir;
-                            if (dist > 1e-6f)
-                            {
-                                dir = push / dist;
-                            }
-                            else
-                            {
-                                dir = Vector3.Cross(b - a, c - a);
-                                float nMag = dir.magnitude;
-                                dir = nMag > 1e-6f ? (dir / nMag) : Vector3.up;
-                            }
-
-                            if (isCapsule && colR.ForceType != SPCRJointDynamicsCollider.ColliderForce.Off && capLenSqr > 1e-8f && dist < effRadius * 0.35f)
-                            {
-                                Vector3 axisDir = capDir / Mathf.Sqrt(capLenSqr);
-                                dir = (colR.ForceType == SPCRJointDynamicsCollider.ColliderForce.Push) ? -axisDir : axisDir;
-                            }
-
-                            float pen = effRadius - dist;
-                            float wa = ContactWeight(indexA, i), wb = ContactWeight(indexB, i), wc = ContactWeight(indexC, i);
-                            float scale = ContactScale(pen, wa, bary.x, wb, bary.y, wc, bary.z);
-                            Push(indexA, ref RWPtA, dir, scale * wa * bary.x);
-                            Push(indexB, ref RWPtB, dir, scale * wb * bary.y);
-                            Push(indexC, ref RWPtC, dir, scale * wc * bary.z);
-                            PointsRW[indexA] = RWPtA;
-                            PointsRW[indexB] = RWPtB;
-                            PointsRW[indexC] = RWPtC;
+                            int i = ActiveColliders[k];
+                            var colR = CollidersR[i];
+                            var colRW = CollidersRW[i];
+                            ApplySurfaceCollider(index, i, ref colR, ref colRW);
                         }
                     }
+                }
+                else
+                {
+                    for (int index = 0; index < SurfaceCount; index += 6)
+                    {
+                        for (int i = 0; i < ColliderCount; i++)
+                        {
+                            var colR = CollidersR[i];
+                            var colRW = CollidersRW[i];
+
+                            if (colRW.Enabled == 0 || colR.IsInverseCollider)
+                                continue;
+
+                            ApplySurfaceCollider(index, i, ref colR, ref colRW);
+                        }
+                    }
+                }
+            }
+
+            void ApplySurfaceCollider(int index, int i, ref ColliderR colR, ref ColliderRW colRW)
+            {
+                bool isCapsule = colR.Height > EPSILON;
+                Vector3 capHead = colRW.Position_Current;
+                Vector3 capDir = colRW.Direction_Current;
+                float capLenSqr = capDir.sqrMagnitude;
+
+                for (int j = 0; j < 6; j += 3)
+                {
+                    var indexA = SurfaceConstraints[index + j + 0];
+                    var indexB = SurfaceConstraints[index + j + 1];
+                    var indexC = SurfaceConstraints[index + j + 2];
+
+                    var RWPtA = PointsRW[indexA];
+                    var RWPtB = PointsRW[indexB];
+                    var RWPtC = PointsRW[indexC];
+
+                    Vector3 triMin = Vector3.Min(RWPtA.Position_Current, Vector3.Min(RWPtB.Position_Current, RWPtC.Position_Current));
+                    Vector3 triMax = Vector3.Max(RWPtA.Position_Current, Vector3.Max(RWPtB.Position_Current, RWPtC.Position_Current));
+                    if (!OverlapsAABB(triMin, triMax, colRW.WorldBoundsMin, colRW.WorldBoundsMax))
+                        continue;
+
+                    Vector3 a = RWPtA.Position_Current;
+                    Vector3 b = RWPtB.Position_Current;
+                    Vector3 c = RWPtC.Position_Current;
+                    float triRadius = (PointsR[indexA].PointRadius + PointsR[indexB].PointRadius + PointsR[indexC].PointRadius) / 3.0f;
+
+                    Vector3 pointOnCollider = capHead;
+                    Vector3 pointOnTri;
+                    Vector3 bary;
+                    float effRadius = colRW.Radius + triRadius;
+
+                    if (isCapsule && capLenSqr > 1e-8f)
+                    {
+                        Vector3 triCenter = CenterOfTheTriangle(a, b, c);
+                        float capT = Mathf.Clamp01(Vector3.Dot(triCenter - capHead, capDir) / capLenSqr);
+                        pointOnCollider = capHead + capDir * capT;
+                        pointOnTri = ClosestPointOnTriangle(pointOnCollider, a, b, c, out bary);
+                        capT = Mathf.Clamp01(Vector3.Dot(pointOnTri - capHead, capDir) / capLenSqr);
+                        pointOnCollider = capHead + capDir * capT;
+                        pointOnTri = ClosestPointOnTriangle(pointOnCollider, a, b, c, out bary);
+                        effRadius = colRW.Radius * Mathf.Lerp(1.0f, colR.RadiusTailScale, capT) + triRadius;
+                    }
+                    else
+                    {
+                        pointOnTri = ClosestPointOnTriangle(pointOnCollider, a, b, c, out bary);
+                    }
+
+                    Vector3 push = pointOnTri - pointOnCollider;
+                    float dist = push.magnitude;
+                    if (dist >= effRadius) continue;
+
+                    Vector3 dir;
+                    if (dist > 1e-6f)
+                    {
+                        dir = push / dist;
+                    }
+                    else
+                    {
+                        dir = Vector3.Cross(b - a, c - a);
+                        float nMag = dir.magnitude;
+                        dir = nMag > 1e-6f ? (dir / nMag) : Vector3.up;
+                    }
+
+                    if (isCapsule && colR.ForceType != SPCRJointDynamicsCollider.ColliderForce.Off && capLenSqr > 1e-8f && dist < effRadius * 0.35f)
+                    {
+                        Vector3 axisDir = capDir / Mathf.Sqrt(capLenSqr);
+                        dir = (colR.ForceType == SPCRJointDynamicsCollider.ColliderForce.Push) ? -axisDir : axisDir;
+                    }
+
+                    float pen = effRadius - dist;
+                    float wa = ContactWeight(indexA, i), wb = ContactWeight(indexB, i), wc = ContactWeight(indexC, i);
+                    float scale = ContactScale(pen, wa, bary.x, wb, bary.y, wc, bary.z);
+                    Push(indexA, ref RWPtA, dir, scale * wa * bary.x);
+                    Push(indexB, ref RWPtB, dir, scale * wb * bary.y);
+                    Push(indexC, ref RWPtC, dir, scale * wc * bary.z);
+                    PointsRW[indexA] = RWPtA;
+                    PointsRW[indexB] = RWPtB;
+                    PointsRW[indexC] = RWPtC;
                 }
             }
 
@@ -2958,30 +3012,47 @@ namespace SPCR
                 {
                     if (PointsR[i].Weight <= 0) continue;
                     var point = PointsRW[i];
-                    // Test hands first, leaving the final projection to the body.
-                    for (int pass = 0; pass < 2; ++pass)
-                    for (int c = 0; c < ColliderCount; ++c)
+                    if (UseCompactColliders)
                     {
-                        if ((CollidersR[c].SelfHand == 0) != (pass == 1) || Excluded(i, c) ||
-                            (!final && CollidersRW[c].ActiveBroadphase == 0)) continue;
-                        var before = point.Position_Current;
-                        if (!ProjectContact(i, c, ref point.Position_Current, Work[i].Normal0, out Vector3 normal)) continue;
-                        CompensateContact(i, point.Position_Current - before, normal);
-                        if (States[i].PinWeight >= 1f)
+                        for (int k = 0; k < _pointColliderCount; ++k)
                         {
-                            int slot = Work[i].Slot;
-                            var pin = Pins[slot];
-                            pin.Target = point.Position_Current;
-                            if (Trace) TraceContact(slot, pin.Target);
-                            pin.Clamped = 1;
-                            pin.Normal = normal;
-                            pin.NormalCollider = c + 1;
-                            Pins[slot] = pin;
+                            int c = ActiveColliders[k];
+                            if (Excluded(i, c) || (!final && CollidersRW[c].ActiveBroadphase == 0)) continue;
+                            ApplyPointColliderContact(i, c, ref point);
                         }
-                        point.Friction = Mathf.Max(point.Friction, CollidersR[c].Friction * 0.25f);
+                    }
+                    else
+                    {
+                        // Test hands first, leaving the final projection to the body.
+                        for (int pass = 0; pass < 2; ++pass)
+                        for (int c = 0; c < ColliderCount; ++c)
+                        {
+                            if ((CollidersR[c].SelfHand == 0) != (pass == 1) || Excluded(i, c) ||
+                                (!final && CollidersRW[c].ActiveBroadphase == 0)) continue;
+                            ApplyPointColliderContact(i, c, ref point);
+                        }
                     }
                     PointsRW[i] = point;
                 }
+            }
+
+            void ApplyPointColliderContact(int i, int c, ref PointRW point)
+            {
+                var before = point.Position_Current;
+                if (!ProjectContact(i, c, ref point.Position_Current, Work[i].Normal0, out Vector3 normal)) return;
+                CompensateContact(i, point.Position_Current - before, normal);
+                if (States[i].PinWeight >= 1f)
+                {
+                    int slot = Work[i].Slot;
+                    var pin = Pins[slot];
+                    pin.Target = point.Position_Current;
+                    if (Trace) TraceContact(slot, pin.Target);
+                    pin.Clamped = 1;
+                    pin.Normal = normal;
+                    pin.NormalCollider = c + 1;
+                    Pins[slot] = pin;
+                }
+                point.Friction = Mathf.Max(point.Friction, CollidersR[c].Friction * 0.25f);
             }
 
 
@@ -3049,57 +3120,78 @@ namespace SPCR
                         Vector3 segMax = Vector3.Max(RWptA.Position_Current, RWptB.Position_Current);
 
                         float edgeRadius = 0.5f * (ptRA.PointRadius + ptRB.PointRadius);
-                        for (int i = 0; i < ColliderCount; ++i)
+                        if (UseCompactColliders)
                         {
-                            var colRW = CollidersRW[i];
-                            if (colRW.Enabled == 0 || colRW.ActiveBroadphase == 0)
-                                continue;
-                            var colR = CollidersR[i];
-                            if (colR.IsInverseCollider)
-                                continue;
-                            if (!OverlapsAABB(segMin, segMax, colRW.WorldBoundsMin, colRW.WorldBoundsMax))
-                                continue;
-
-                            float Radius;
-                            Vector3 pointOnLine, pointOnCollider;
-                            float segT;
-                            if (Collision.CollisionDetection(ref colR, ref colRW, RWptA.Position_Current, RWptB.Position_Current, out pointOnLine, out pointOnCollider, out Radius, out segT, edgeRadius))
+                            int edgeEnd = ColliderCount + _edgeSurfaceColliderCount;
+                            for (int k = ColliderCount; k < edgeEnd; ++k)
                             {
-                                var Pushout = pointOnLine - pointOnCollider;
-                                var PushoutDistance = Pushout.magnitude;
-                                Vector3 pushDir;
-                                if (PushoutDistance > 1e-6f)
-                                {
-                                    pushDir = Pushout / PushoutDistance;
-                                }
-                                else
-                                {
-                                    Vector3 prevMid = (RWptA.Position_Previous + RWptB.Position_Previous) * 0.5f - pointOnCollider;
-                                    float prevMag = prevMid.magnitude;
-                                    pushDir = prevMag > 1e-6f ? (prevMid / prevMag) : Vector3.up;
-                                    PushoutDistance = 0.0f;
-                                }
-
-                                float pen = Mathf.Max(Radius - PushoutDistance, 0.0f);
-                                if (pen > 0.0f)
-                                {
-                                    float bA = 1.0f - segT;
-                                    float bB = segT;
-                                    float ma = ContactWeight(a, i), mb = ContactWeight(b, i);
-                                    float scale = ContactScale(pen, ma, bA, mb, bB);
-                                    Push(a, ref RWptA, pushDir, scale * ma * bA);
-                                    Push(b, ref RWptB, pushDir, scale * mb * bB);
-                                    float friction = colR.Friction * Mathf.Clamp01(Vector3.Dot(Vector3.up, pushDir));
-                                    if (ma > 0) RWptA.Friction = Mathf.Max(friction, RWptA.Friction);
-                                    if (mb > 0) RWptB.Friction = Mathf.Max(friction, RWptB.Friction);
-                                }
+                                int i = ActiveColliders[k];
+                                var colRW = CollidersRW[i];
+                                if (colRW.ActiveBroadphase == 0)
+                                    continue;
+                                if (!OverlapsAABB(segMin, segMax, colRW.WorldBoundsMin, colRW.WorldBoundsMax))
+                                    continue;
+                                var colR = CollidersR[i];
+                                ApplyEdgeColliderContact(a, b, ref RWptA, ref RWptB, i, ref colR, ref colRW, edgeRadius);
                             }
                         }
-
+                        else
+                        {
+                            for (int i = 0; i < ColliderCount; ++i)
+                            {
+                                var colRW = CollidersRW[i];
+                                if (colRW.Enabled == 0 || colRW.ActiveBroadphase == 0)
+                                    continue;
+                                var colR = CollidersR[i];
+                                if (colR.IsInverseCollider)
+                                    continue;
+                                if (!OverlapsAABB(segMin, segMax, colRW.WorldBoundsMin, colRW.WorldBoundsMax))
+                                    continue;
+                                ApplyEdgeColliderContact(a, b, ref RWptA, ref RWptB, i, ref colR, ref colRW, edgeRadius);
+                            }
+                        }
                     }
 
                     PointsRW[constraint.IndexA] = RWptA;
                     PointsRW[constraint.IndexB] = RWptB;
+                }
+            }
+
+            void ApplyEdgeColliderContact(int a, int b, ref PointRW RWptA, ref PointRW RWptB, int i, ref ColliderR colR, ref ColliderRW colRW, float edgeRadius)
+            {
+                float Radius;
+                Vector3 pointOnLine, pointOnCollider;
+                float segT;
+                if (Collision.CollisionDetection(ref colR, ref colRW, RWptA.Position_Current, RWptB.Position_Current, out pointOnLine, out pointOnCollider, out Radius, out segT, edgeRadius))
+                {
+                    var Pushout = pointOnLine - pointOnCollider;
+                    var PushoutDistance = Pushout.magnitude;
+                    Vector3 pushDir;
+                    if (PushoutDistance > 1e-6f)
+                    {
+                        pushDir = Pushout / PushoutDistance;
+                    }
+                    else
+                    {
+                        Vector3 prevMid = (RWptA.Position_Previous + RWptB.Position_Previous) * 0.5f - pointOnCollider;
+                        float prevMag = prevMid.magnitude;
+                        pushDir = prevMag > 1e-6f ? (prevMid / prevMag) : Vector3.up;
+                        PushoutDistance = 0.0f;
+                    }
+
+                    float pen = Mathf.Max(Radius - PushoutDistance, 0.0f);
+                    if (pen > 0.0f)
+                    {
+                        float bA = 1.0f - segT;
+                        float bB = segT;
+                        float ma = ContactWeight(a, i), mb = ContactWeight(b, i);
+                        float scale = ContactScale(pen, ma, bA, mb, bB);
+                        Push(a, ref RWptA, pushDir, scale * ma * bA);
+                        Push(b, ref RWptB, pushDir, scale * mb * bB);
+                        float friction = colR.Friction * Mathf.Clamp01(Vector3.Dot(Vector3.up, pushDir));
+                        if (ma > 0) RWptA.Friction = Mathf.Max(friction, RWptA.Friction);
+                        if (mb > 0) RWptB.Friction = Mathf.Max(friction, RWptB.Friction);
+                    }
                 }
             }
 

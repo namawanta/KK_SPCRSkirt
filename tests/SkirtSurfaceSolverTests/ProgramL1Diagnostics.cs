@@ -12,6 +12,7 @@ internal static partial class Program
         Ad6.ClockAndGate();
         Ad6.BranchesAndStretch();
         Ad6.Allocations();
+        TestColliderCompactAndRealJobAd6();
     }
 
     private static class Ad6

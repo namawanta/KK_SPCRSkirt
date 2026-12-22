@@ -17,13 +17,21 @@
   </Target>
 
   <ItemGroup>
+    <ProjectReference Include="..\SkirtJobOfflineTests\SkirtJobOfflineTests.csproj">
+      <Aliases>JobOffline</Aliases>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Include="Program.cs" />
     <Compile Include="ProgramPersistence.cs" />
     <Compile Include="ProgramDetectionMerge.cs" />
     <Compile Include="ProgramGrabMapping.cs" />
     <Compile Include="ProgramFkLifecycle.cs" />
     <Compile Include="ProgramL1Diagnostics.cs" />
+    <Compile Include="ProgramJobOffline.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />
     <Compile Include="GrabInputTestAdapters.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.GrabInput.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Timeline\SpcrSkirtTimeline.Int.cs" />

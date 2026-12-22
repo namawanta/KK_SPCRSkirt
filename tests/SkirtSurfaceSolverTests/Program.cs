@@ -19,8 +19,10 @@ internal static partial class Program
         if (!ok) _failures++;
     }
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (TryRunNegativeProbeArg(args)) return;
+
         Console.WriteLine("== (a) Zero-thickness two-sided normal coherence ==");
         TestZeroThicknessNormals();
 
