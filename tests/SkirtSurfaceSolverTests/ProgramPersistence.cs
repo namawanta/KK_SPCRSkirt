@@ -471,7 +471,8 @@ internal static partial class Program
                 Assert("custom-priority", PresetManager.Resolve(group, fallback) == group.CustomPhysics);
                 File.WriteAllText(PathFor("other"), Beta);
                 Assert("manual-load-error", PresetManager.Reload("other") == null &&
-                    PresetManager.Label("other").Contains("UnsupportedFuture"));
+                    PresetManager.Label("other").Contains("UnsupportedFuture") &&
+                    PresetManager.ShortLabel("other") == "other [v15]");
                 Assert("manual-save-protected", !PresetManager.SavePreset("other", fallback) &&
                     File.ReadAllText(PathFor("other")) == Beta);
                 Assert("restore-failure", !PresetManager.ResetDefaultPresets());

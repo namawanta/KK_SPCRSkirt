@@ -285,6 +285,15 @@ internal static partial class Program
             Assert("ui-ondemand-off-path",
                 eval == UiSlotRefreshDecision.RefreshNow && !uiRefresh.SlotsDirty,
                 "UI on-demand OFF path scans once and obeys Include UI gate");
+
+            // Unassigned SharedBodySkirt (top/bot, ChainCount == 0) must stay in Other Cloth/Accessory, never Single-Chain Accessories.
+            Assert("ui-single-chain-classification",
+                !SkirtDetectionMergeLogic.IsSingleChainUiSlot(isIndependent: false, chainCount: 0) &&
+                !SkirtDetectionMergeLogic.IsSingleChainUiSlot(isIndependent: false, chainCount: 1) &&
+                !SkirtDetectionMergeLogic.IsSingleChainUiSlot(isIndependent: true, chainCount: 0) &&
+                SkirtDetectionMergeLogic.IsSingleChainUiSlot(isIndependent: true, chainCount: 1) &&
+                !SkirtDetectionMergeLogic.IsSingleChainUiSlot(isIndependent: true, chainCount: 2),
+                "SharedBodySkirt (top/bot) never classified as Single-Chain; only independent 1ch slots are");
         }
 
         internal static void NestedAndAmbiguousOwners()

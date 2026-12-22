@@ -121,7 +121,7 @@ namespace SPCRSkirt.UI
                 {
                     _selectedPresetIndex = (_selectedPresetIndex - 1 + presets.Count) % presets.Count;
                 }
-                GUILayout.Label(PresetManager.Label(presets[_selectedPresetIndex]), _theme.PresetReadoutStyle, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                GUILayout.Label(PresetManager.ShortLabel(presets[_selectedPresetIndex]), _theme.PresetReadoutStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
                 if (GUILayout.Button(">", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
                 {
                     _selectedPresetIndex = (_selectedPresetIndex + 1) % presets.Count;
@@ -156,7 +156,7 @@ namespace SPCRSkirt.UI
                 : string.IsNullOrEmpty(active?.PresetName) ? Loc.T("left.physicsBase", "Character physics")
                 : PresetManager.Reason(active.PresetName) == null ? active.PresetName
                 : Loc.T("left.physicsBase", "Character physics") + " / " + PresetManager.Label(active.PresetName);
-            GUILayout.Label(Loc.F("left.physicsSource", "Using {0}", source), _theme.SmallMutedStyle);
+            GUILayout.Label(Loc.F("left.physicsSource", "Using {0}", source), _theme.SmallMutedStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
 
             GUILayout.Space(4f);
             _theme.DrawDivider();
@@ -679,7 +679,7 @@ namespace SPCRSkirt.UI
 
         private static bool IsSingleChainSlot(SkirtSlotInfo slot)
         {
-            return slot != null && slot.ChainCount <= 1;
+            return slot != null && SkirtDetectionMergeLogic.IsSingleChainUiSlot(slot.IsIndependent, slot.ChainCount);
         }
 
         private static string BuildSlotBadges(SkirtSlotInfo slot)

@@ -837,6 +837,16 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
+        /// Assign タブで「一本鎖アクセサリ（Single-Chain Accessories）」折りたたみ欄へ分類すべきか。
+        /// 共用体側スカート（SharedBodySkirt、ChainCount == 0）は独立ボーンではないため除外し、
+        /// 独立ボーン系かつ 1 本鎖（ChainCount == 1）のみを単鎖カテゴリへ分類する。
+        /// </summary>
+        public static bool IsSingleChainUiSlot(bool isIndependent, int chainCount)
+        {
+            return isIndependent && chainCount == 1;
+        }
+
+        /// <summary>
         /// B5: Include の除外方向変更時に、MoreAccessories 待機前にこの既存実体を解放すべきか判定する。
         /// 除外対象キーを 1 つでも含む実体、または共有体側成分（他スロットと cf_j_sk_* を共有し得るため）を解放対象とする。
         /// </summary>

@@ -97,6 +97,7 @@ namespace SPCRSkirt.Config
         {
             internal SPCRSkirtConfig Config;
             internal string Reason;
+            internal string ShortTag;
         }
 
         private static readonly Dictionary<string, Entry> Cache = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
@@ -128,7 +129,7 @@ namespace SPCRSkirt.Config
         {
             if (!reload && name != null && Cache.TryGetValue(name, out var hit)) return hit;
             if (!IsSafePresetName(name, out var key) || string.IsNullOrEmpty(PresetsDirectory))
-                return new Entry { Reason = "Invalid name" };
+                return new Entry { Reason = "Invalid name", ShortTag = "Invalid" };
             if (Cache.TryGetValue(key, out var cached) && !reload) return cached;
             var result = new Entry();
             try
@@ -139,9 +140,19 @@ namespace SPCRSkirt.Config
                     cfg.PresetName = key;
                     result.Config = cfg;
                 }
-                else result.Reason = status + (version != 0 ? " v" + version : "") + " " + detail;
+                else
+                {
+                    result.Reason = status + (version != 0 ? " v" + version : "") + " " + detail;
+                    result.ShortTag = (status == XmlReadStatus.UnsupportedLegacy || status == XmlReadStatus.UnsupportedFuture) && version != 0
+                        ? "v" + version
+                        : status.ToString();
+                }
             }
-            catch (Exception ex) { result.Reason = ex.Message; }
+            catch (Exception ex)
+            {
+                result.Reason = ex.Message;
+                result.ShortTag = "Error";
+            }
             if (result.Reason != null && cached?.Reason != result.Reason)
                 SpcrSkirtPlugin.Log?.LogWarning($"[Preset] {key}: {result.Reason}. Using character physics unless overridden.");
             Cache[key] = result;
@@ -155,6 +166,14 @@ namespace SPCRSkirt.Config
         {
             var issue = Reason(name);
             return issue == null ? name : name + " [" + issue + "]";
+        }
+
+        internal static string ShortLabel(string name)
+        {
+            var entry = Read(name);
+            if (entry.Reason == null) return name;
+            string tag = string.IsNullOrEmpty(entry.ShortTag) ? entry.Reason : entry.ShortTag;
+            return name + " [" + tag + "]";
         }
 
         // Cached instances are read-only. Only explicit Load reopens the file.
