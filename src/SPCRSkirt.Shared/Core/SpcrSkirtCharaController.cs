@@ -95,6 +95,8 @@ namespace SPCRSkirt.Core
         private bool _rebuildDeferredUntilVisible;
         // P1-1/P1-2/P2-2: UI オンデマンド同期・Grab 素体解決・Studio FK の遅延状態を値型で一元管理する。
         private SpcrSlotRefreshState _slotRefreshState = SpcrSlotRefreshState.CreateInitial();
+        private SkirtCharaFkLifecycleState _fkLifecycle;
+        internal SkirtCharaFkLifecycleState FkLifecycleState => _fkLifecycle;
         private bool _hasModifiedData;
         private int _sceneConfigAppliedFrame = -100;
         private int _sceneConfigSettleFrames;
@@ -316,6 +318,7 @@ namespace SPCRSkirt.Core
             {
                 _pendingLiveGrabSnapshots = null;
                 _suppressLiveGrabRemapOnNextRebuild = false;
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 if (_instances.Count > 0) ReleaseAllSafe(true);
                 return;
             }
@@ -371,6 +374,7 @@ namespace SPCRSkirt.Core
             // 既存 _detectedSkirtSlots と SlotsDirty 状態をそのまま保持し、インスタンス解放のみ行う。
             if (!Config.Enabled && !rescanSlotsWhenDisabled)
             {
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 if (_instances.Count > 0) ReleaseAllSafe(true);
                 return;
             }
@@ -389,7 +393,20 @@ namespace SPCRSkirt.Core
             if (!IsConfigEnabled)
             {
                 _rebuildDeferredUntilVisible = false;
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 ReleaseAllSafe(true);
+                return;
+            }
+
+            bool fkActive = EnsureStudioFkStateCurrent();
+            bool cleanupChanged = false;
+            for (int i = 0; i < _instances.Count; i++)
+                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(Config);
+
+            // R07 / FK2: FK 中は全デフォーマ破棄・Weight Cleanup 重み書換・構造変更（InitializeAll 姿勢書戻し）・
+            // 新規 L2 非休止登録へ進まずキャラ側先頭で保留し、FK 解除時に単一経路で反映する。
+            if (_fkLifecycle.TryDeferApplyInPlaceIfFkActive(fkActive, _instances.Count > 0, cleanupChanged))
+            {
                 return;
             }
 
@@ -399,9 +416,6 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            bool cleanupChanged = false;
-            for (int i = 0; i < _instances.Count; i++)
-                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(Config);
             if (cleanupChanged)
             {
                 try
@@ -455,6 +469,8 @@ namespace SPCRSkirt.Core
 
         public void ReleaseAllSafe(bool restoreDynamicBones = false, bool disposeColliderPool = false)
         {
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
+
             // ライフタイム契約（B2 反映）:
             // 「全 SkirtSpcrInstance.Teardown() → CharacterColliderPool.Dispose()」の順を厳守する。
             // 逆順にするとインスタンスの Teardown が破棄済みプロキシを参照する。
@@ -465,6 +481,10 @@ namespace SPCRSkirt.Core
             }
             _instances.Clear();
             if (!restoreDynamicBones) _dbLeaseRegistry.ClearWithoutRestore();
+            else if (IsStudioSkirtFkActive && StudioAPI.InsideStudio)
+            {
+                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl);
+            }
             _hasBuiltIncludeFlags = false;
             ClearBoneWatchers();
             // P2-1: OFF トグル・衣装変更でインスタンスを全解放した直後の _grabActive / _grabLocked /
@@ -482,6 +502,7 @@ namespace SPCRSkirt.Core
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
             Outfit.Change();
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             _pendingLiveGrabSnapshots = null;
             Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             bool settling = IsSceneConfigSettling();
@@ -643,6 +664,17 @@ namespace SPCRSkirt.Core
                 && (ChaControl.fileStatus == null || ChaControl.fileStatus.visibleBodyAlways);
         }
 
+        private bool EnsureStudioFkStateCurrent(bool forceQueryInStudio = false)
+        {
+            if (StudioAPI.InsideStudio && (forceQueryInStudio || _slotRefreshState.StudioFkDirty) && ChaControl != null)
+            {
+                IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
+                _slotRefreshState.StudioFkDirty = false;
+            }
+            _fkLifecycle.SyncQueriedFkState(IsStudioSkirtFkActive);
+            return IsStudioSkirtFkActive;
+        }
+
         /// <summary>
         /// UI 開口中のオンデマンド同期（P1-1/P1-2/P2-2）。
         /// SpcrSkirtPipelineRunner.LateUpdate（Order 20000：TickAllLateUpdate 直後・DebugDrawer.OnRenderObject 前）と
@@ -657,6 +689,7 @@ namespace SPCRSkirt.Core
             {
                 IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
                 _slotRefreshState.StudioFkDirty = false;
+                _fkLifecycle.SyncQueriedFkState(IsStudioSkirtFkActive);
             }
 
             EnsureGrabBonesResolvedIfNeeded();
@@ -762,17 +795,36 @@ namespace SPCRSkirt.Core
             }
         }
 
+        private struct CharaRebuildErrorHost : ISkirtRebuildErrorHost
+        {
+            private readonly SpcrSkirtCharaController _owner;
+
+            public CharaRebuildErrorHost(SpcrSkirtCharaController owner)
+            {
+                _owner = owner;
+            }
+
+            public void RebuildNowCore()
+            {
+                _owner.RebuildNowCore();
+            }
+
+            public void LogError(string message)
+            {
+                SpcrSkirtPlugin.Log?.LogError(message);
+            }
+
+            public void ReleaseAllSafe(bool restoreDynamicBones)
+            {
+                _owner.ReleaseAllSafe(restoreDynamicBones);
+            }
+        }
+
         public void RebuildNow()
         {
-            try
-            {
-                RebuildNowCore();
-            }
-            catch (Exception ex)
-            {
-                SpcrSkirtPlugin.Log?.LogError("[WeightCleanup] Rebuild failed: " + ex);
-                ReleaseAllSafe(true);
-            }
+            // LOG1: [Rebuild] Rebuild failed: (distinct from [WeightCleanup] Apply failed:)
+            var host = new CharaRebuildErrorHost(this);
+            SkirtFkLifecycleState.ExecuteRebuildWithCatch(ref host);
         }
 
         private static SkirtIncludeFlags CaptureIncludeFlags(SPCRSkirtConfig cfg)
@@ -814,6 +866,12 @@ namespace SPCRSkirt.Core
 
             if (!releasedAny) return;
 
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
+            if (IsStudioSkirtFkActive && StudioAPI.InsideStudio)
+            {
+                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl);
+            }
+
             ResetGrabLocks();
             if (_instances.Count > 0) InitializeBoneWatchers();
             else ClearBoneWatchers();
@@ -850,6 +908,7 @@ namespace SPCRSkirt.Core
                 bool offOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 ReleaseAllSafe(true);
                 _detectedSkirtSlots.Clear();
                 _slotRefreshState.MarkSlotsDirty();
@@ -869,6 +928,7 @@ namespace SPCRSkirt.Core
                 bool deferredOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
                 ReleaseAllSafe(true);
                 _detectedSkirtSlots.Clear();
                 _slotRefreshState.MarkSlotsDirty();
@@ -887,9 +947,17 @@ namespace SPCRSkirt.Core
                 _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
             }
 
-            // B5: Include の除外方向変化は、MoreAccessories の最大 2 秒リトライ待機に入る前に即座に安全解放する。
+            // B5: Include の除外方向変化は、MoreAccessories の最大 2 秒リトライ待機や FK 保留より前に即座に安全解放する。
             var currentIncludeFlags = CaptureIncludeFlags(Config);
             ReleaseExcludedInstancesBeforeAccessoryWait(currentIncludeFlags);
+
+            // R07 / FK2: FK 中は Detect の SMR 張替え・新規 Build（_pausedForFk=false 初期値での起動・Settle 姿勢書戻し）へは進まず、
+            // FK 解除（true -> false）時の単一「新規 Build（1 回）」として保留する。
+            if (_fkLifecycle.TryDeferFullBuildIfFkActive(EnsureStudioFkStateCurrent(forceQueryInStudio: true)))
+            {
+                _accessoryReadyWaitActive = false;
+                return;
+            }
 
             // MoreAccessories builds accessory slots asynchronously. Retry for up to 2 seconds before tearing anything down.
             if (HasUnreadyAccessorySlots())
@@ -930,12 +998,6 @@ namespace SPCRSkirt.Core
             Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
 
             ApplyOutfitGrabRearmIfNeeded(outfitRearm);
-
-            if (StudioAPI.InsideStudio)
-            {
-                IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
-                _slotRefreshState.StudioFkDirty = false;
-            }
 
             var groups = SkirtDetector.Detect(ChaControl, Config, catalog);
             if (groups.Count == 0)
@@ -1012,31 +1074,181 @@ namespace SPCRSkirt.Core
             InitializeBoneWatchers();
         }
 
+        private struct CharaFkHost : ISkirtCharaFkHost
+        {
+            private readonly SpcrSkirtCharaController _owner;
+
+            public CharaFkHost(SpcrSkirtCharaController owner)
+            {
+                _owner = owner;
+            }
+
+            public bool IsConfigEnabled => _owner.IsConfigEnabled;
+            public bool IsCharaHierarchyReadyForScan => _owner.IsCharaHierarchyReadyForScan();
+            public bool IsRebuildDeferredUntilVisible => _owner._rebuildDeferredUntilVisible;
+            public int InstanceCount => _owner._instances.Count;
+
+            public bool HasAnyFkPausedInstance()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    var inst = _owner._instances[i];
+                    if (inst != null && inst.IsPausedForFk) return true;
+                }
+                return false;
+            }
+
+            public bool HasAnyPendingWeightCleanup()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    var inst = _owner._instances[i];
+                    if (inst != null && inst.HasPendingWeightCleanupChange(_owner.Config)) return true;
+                }
+                return false;
+            }
+
+            public void ResetGrabLocksAndClearAllSlots()
+            {
+                _owner.ResetGrabLocks();
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.ClearAllGrabSlots();
+                }
+            }
+
+            public void EnterFkPauseAllInstances()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.EnterFkPause();
+                }
+            }
+
+            public void RefreshFkPauseIdempotent()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.RefreshFkPauseIdempotent();
+                }
+            }
+
+            public void ReapplyOwnedDynamicBonesDisableAll()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.ReapplyOwnedDynamicBonesDisable();
+                }
+            }
+
+            public void DeferResumeUntilVisible()
+            {
+                _owner.ReleaseAllSafe(true);
+                _owner._rebuildDeferredUntilVisible = true;
+            }
+
+            public void ExecuteSingleFullBuild()
+            {
+                _owner._rebuildDeferredUntilVisible = false;
+                _owner.RebuildNow();
+            }
+
+            public void Step1ReconnectDetachedBones(int instanceIndex)
+            {
+                _owner._instances[instanceIndex]?.ReconnectDetachedBonesForFkResume();
+            }
+
+            public void Step2ApplyConfigWithoutInit(int instanceIndex, bool forceRefreshConfig)
+            {
+                _owner._instances[instanceIndex]?.ApplyConfigWithoutInitBeforeFkResume(_owner.Config, forceRefreshConfig);
+            }
+
+            public void Step3ReapplyOwnedDynamicBonesDisable(int instanceIndex)
+            {
+                _owner._instances[instanceIndex]?.ReapplyOwnedDynamicBonesDisable();
+            }
+
+            public bool Step4TryActivateControllerOnce(int instanceIndex)
+            {
+                var inst = _owner._instances[instanceIndex];
+                return inst != null && inst.TryActivateControllerForFkResume(_owner.Config);
+            }
+
+            public bool IsInstanceActiveAfterFkResume(int instanceIndex)
+            {
+                var inst = _owner._instances[instanceIndex];
+                return inst != null
+                    && !inst.IsPausedForFk
+                    && inst.Controller != null
+                    && inst.Controller.IsRuntimeActive
+                    && inst.Controller.IsJobInitialized;
+            }
+
+            public void RollbackFailedInstanceOnFkResume(int instanceIndex)
+            {
+                var inst = _owner._instances[instanceIndex];
+                if (inst != null)
+                {
+                    inst.DisposeDeformers();
+                    inst.Teardown(true);
+                }
+                _owner._instances.RemoveAt(instanceIndex);
+            }
+
+            public void ScheduleFallbackRebuildAfterResumeFailure()
+            {
+                _owner.ResetGrabLocks();
+                if (_owner._instances.Count > 0) _owner.InitializeBoneWatchers();
+                else _owner.ClearBoneWatchers();
+                _owner.ScheduleRebuild(1);
+            }
+
+            public void Step5ApplyCharacterWeightCleanupByPriority()
+            {
+                try
+                {
+                    for (int i = 0; i < _owner._instances.Count; i++)
+                    {
+                        _owner._instances[i]?.DisposeDeformers();
+                    }
+                    _owner.ApplyAllWeightCleanup();
+                }
+                catch (Exception ex)
+                {
+                    SpcrSkirtPlugin.Log?.LogError(SkirtFkLifecycleState.WeightCleanupApplyFailedLogPrefix + ex);
+                    _owner.ReleaseAllSafe(true);
+                }
+            }
+
+            public void Step6ResumeOrRebuildLayer2ByPriority(bool forceRebuildDeformers)
+            {
+                for (int priority = 3; priority >= 1; priority--)
+                {
+                    for (int i = 0; i < _owner._instances.Count; i++)
+                    {
+                        var inst = _owner._instances[i];
+                        if (inst != null && inst.DeformerPriority == priority)
+                        {
+                            inst.CompleteDeformersAfterFkResume(_owner.Config, forceRebuildDeformers);
+                        }
+                    }
+                }
+            }
+        }
+
         public void OnStudioSkirtFkChanged(bool active)
         {
             IsStudioSkirtFkActive = active;
             // イベントが最新値を直接通知するため、オンデマンド同期側の再クエリは不要（P1-1/FK 初期状態）。
             _slotRefreshState.StudioFkDirty = false;
 
-            if (active)
-            {
-                ResetGrabLocks();
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    _instances[i].ClearAllGrabSlots();
-                }
-            }
-
-            if (!Config.Enabled) return;
-
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                _instances[i].SetPausedForFk(active);
-            }
+            var host = new CharaFkHost(this);
+            SkirtFkLifecycleState.HandleStudioSkirtFkNotification(ref _fkLifecycle, ref host, active);
         }
 
         public void WarpAll()
         {
+            if (EnsureStudioFkStateCurrent()) return;
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].Warp();
@@ -1045,6 +1257,7 @@ namespace SPCRSkirt.Core
 
         public void SettleAll()
         {
+            if (EnsureStudioFkStateCurrent()) return;
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].SettlePhysics(Config);
@@ -1053,6 +1266,7 @@ namespace SPCRSkirt.Core
 
         public void ResetAllPhysics()
         {
+            if (EnsureStudioFkStateCurrent()) return;
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].ResetPhysics(Config);
@@ -2624,7 +2838,11 @@ namespace SPCRSkirt.Core
                 else if (!_rebuildPending && IsCharaHierarchyReadyForScan())
                 {
                     _rebuildDeferredUntilVisible = false;
-                    RebuildNow();
+                    // R07 / FK2: FK 中の再表示では Detect 張替え・新規 Build へ進まず FK 解除時の新規 Build 1 回へ保留する。
+                    if (!_fkLifecycle.TryDeferFullBuildIfFkActive(EnsureStudioFkStateCurrent()))
+                    {
+                        RebuildNow();
+                    }
                 }
             }
 
@@ -2837,7 +3055,11 @@ namespace SPCRSkirt.Core
                 $" activeInHierarchy={ChaControl.gameObject.activeInHierarchy}" +
                 $" slotsDirty={dirtyBefore}->{_slotRefreshState.SlotsDirty}" +
                 $" rebuildPending={_rebuildPending}(delay={_rebuildDelayFrames})" +
-                $" deferredUntilVisible={_rebuildDeferredUntilVisible} fkActive={IsStudioSkirtFkActive}");
+                $" deferredUntilVisible={_rebuildDeferredUntilVisible} fkActive={IsStudioSkirtFkActive}" +
+                $" fkNotif={_fkLifecycle.NotificationTrueCount}/{_fkLifecycle.NotificationFalseCount}" +
+                $" fkSame={_fkLifecycle.SameValueTrueCount}/{_fkLifecycle.SameValueFalseCount}" +
+                $" fkPending=B:{(_fkLifecycle.PendingFullBuild ? 1 : 0)}/I:{(_fkLifecycle.PendingInPlaceConfig ? 1 : 0)}/C:{(_fkLifecycle.PendingWeightCleanup ? 1 : 0)}" +
+                $" fkResume=build:{_fkLifecycle.ResumeFullBuildCount}/reconn:{_fkLifecycle.ResumeReconnectCount}/fail:{_fkLifecycle.ResumeFailureFallbackBuildCount}");
 
             for (int slot = 0; slot <= 1; slot++)
             {
@@ -2882,7 +3104,7 @@ namespace SPCRSkirt.Core
             }
 
             var jm = SPCRJointDynamicsJobManager.Instance;
-            sb.AppendLine($"JobManager: UpdateTicks={jm.UpdateTickCount} LateUpdateTicks={jm.LateUpdateTickCount} LastFrameMs={jm.LastFrameMs:F3} AvgFrameMs={jm.AvgFrameMs:F3} ForceMainThread={SPCRJointDynamicsJob.ForceMainThread}");
+            sb.AppendLine($"JobManager: UpdateTicks={jm.UpdateTickCount} LateUpdateTicks={jm.LateUpdateTickCount} LastFrameMs={jm.LastFrameMs:F3} AvgFrameMs={jm.AvgFrameMs:F3} Push={jm.TotalPushCount} Pop={jm.TotalPopCount} DupPushIgnored={jm.DuplicatePushIgnoredCount} ForceMainThread={SPCRJointDynamicsJob.ForceMainThread}");
             SpcrSkirtPipelineRunner.AppendDiagnostics(sb, ChaControl);
 
             Camera targetCam = SPCRSkirt.UI.DebugDrawer.ResolveTargetCamera();
@@ -2929,6 +3151,8 @@ namespace SPCRSkirt.Core
                 {
                     sb.AppendLine($"    Telemetry: {inst.Controller.GetJobDebugTelemetry()}");
                     var c = inst.Controller;
+                    var rl = c.RuntimeLifecycleState;
+                    sb.AppendLine($"    RuntimeLifecycle: phase={rl.Phase} restDt={c.RestDeltaTime:F5} req={rl.ActivationRequestCount} initOk={rl.InitializeSuccessCount} initFail={rl.InitializeFailureCount} push={rl.PushCount} pop={rl.PopCount} reentryBlocked={rl.ReentryBlockedCount} restReset={rl.RestDeltaTimeResetCount} forceReinit={rl.ForceReinitCount}");
                     sb.AppendLine($"    XPBD HorizontalTension={c._HorizontalTension:F3} HorizontalCompression={c._HorizontalCompression:F3}" +
                         $" ShearStiffness={c._ShearStiffness:F3} VerticalStiffness={c._VerticalStiffness:F3}" +
                         $" BendingHorizontal={c._BendingHorizontal:F3} BendingVertical={c._BendingVertical:F3}" +
@@ -3095,6 +3319,7 @@ namespace SPCRSkirt.Core
         protected override void OnDestroy()
         {
             Outfit.Change();
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
             _initialBonePoseCache.Clear();

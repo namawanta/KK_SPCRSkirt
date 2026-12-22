@@ -100,6 +100,9 @@ namespace SPCRSkirt.Core
         private PhysicsGroupConfig _groupConfig;
         private bool _tornDown = false;
         private bool _pausedForFk = false;
+        private bool _hasPendingFkConfig = false;
+        public bool IsPausedForFk => _pausedForFk;
+        public bool IsTornDown => _tornDown;
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
         private bool _deformersBuiltForCurrentConfig;
@@ -201,6 +204,7 @@ namespace SPCRSkirt.Core
             _dbLeaseRegistry = dbLeaseRegistry;
             if (group != null && group.DetachedHandle != null) _detachedHandle = group.DetachedHandle;
             _pausedForFk = false;
+            _hasPendingFkConfig = false;
             _pointNormalizedDepths.Clear();
             _movableBoneDepths.Clear();
             _movableBones.Clear();
@@ -535,11 +539,9 @@ namespace SPCRSkirt.Core
                 }
             }
             BuildGrabChainMap(sharedWaistBone);
-            _controllerGo.SetActive(true);
-            Controller.enabled = true;
             Controller.ActivateRuntime();
 
-            if (!Controller.IsJobInitialized || !Controller.isActiveAndEnabled)
+            if (!Controller.IsJobInitialized || !Controller.IsRuntimeActive || !Controller.isActiveAndEnabled)
             {
                 Teardown(true);
                 return false;
@@ -746,6 +748,10 @@ namespace SPCRSkirt.Core
                     {
                         skipped++;
                         continue;
+                    }
+                    if (_pausedForFk)
+                    {
+                        deformer.SetPaused(true);
                     }
                     var registration = SkirtSurfaceDeformManager.Register(
                         deformer, _colliderBridge, Controller, config, chaControl, GetDeformerPriority(group));
@@ -1892,13 +1898,16 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public void ApplyConfigInPlace(SPCRSkirtConfig config)
+        private void ApplyConfigToControllerCore(
+            SPCRSkirtConfig config,
+            out SPCRSkirtConfig resolvedCfg,
+            out bool topologyChanged)
         {
-            if (_tornDown || Controller == null || config == null) return;
             _groupConfig = config.FindGroup(PhysicsGroupId);
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
             _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
             var cfg = _effectiveConfig;
+            resolvedCfg = cfg;
 
             // 1 本鎖は横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints を常に強制 OFF する。
             // 判定は純 C# コア（SkirtGroupLogic.ResolveChainConstraintFlags）へ委譲する。
@@ -1921,7 +1930,7 @@ namespace SPCRSkirt.Core
             }
 
             bool resolvedLoop = singleChain ? false : cfg.ResolveIsLoop(AutoIsLoop);
-            bool topologyChanged =
+            topologyChanged =
                 Controller._IsLoopRootPoints != resolvedLoop ||
                 Controller._IsComputeStructuralVertical != cfg.IsComputeStructuralVertical ||
                 Controller._IsComputeStructuralHorizontal != cfg.IsComputeStructuralHorizontal ||
@@ -1930,6 +1939,22 @@ namespace SPCRSkirt.Core
                 Controller._IsComputeBendingHorizontal != cfg.IsComputeBendingHorizontal;
 
             cfg.ApplyTo(Controller, resolvedLoop, _groupConfig != null ? _groupConfig.MovableLimitRadius : -1f);
+            Controller.ExecutionOrder = _groupConfig != null && _groupConfig.ExecutionOrder == 1
+                ? SPCRJointDynamicsController.eExecutionOrder.AfterDefault
+                : SPCRJointDynamicsController.eExecutionOrder.Default;
+        }
+
+        public void ApplyConfigInPlace(SPCRSkirtConfig config)
+        {
+            if (_tornDown || Controller == null || config == null) return;
+            if (_pausedForFk)
+            {
+                // FK2 / R07: FK 中は接続再初期化（InitializeAll 姿勢書戻し）や新規 L2 非休止登録を行わず保留する。
+                _hasPendingFkConfig = true;
+                return;
+            }
+
+            ApplyConfigToControllerCore(config, out var cfg, out bool topologyChanged);
             if (topologyChanged)
             {
                 Controller.UpdateJointConnection();
@@ -1943,44 +1968,148 @@ namespace SPCRSkirt.Core
             SyncDeformerConfig(cfg);
         }
 
+        internal void EnterFkPause()
+        {
+            if (_tornDown) return;
+            _pausedForFk = true;
+            PauseDeformers();
+            if (Controller != null)
+            {
+                Controller.PauseRuntimeForFk();
+            }
+            _detachedHandle?.SetTemporarilyRestored(true);
+        }
+
+        internal void RefreshFkPauseIdempotent()
+        {
+            if (_tornDown) return;
+            if (!_pausedForFk)
+            {
+                EnterFkPause();
+                return;
+            }
+            PauseDeformers();
+            if (Controller != null && Controller.IsRuntimeActive)
+            {
+                Controller.PauseRuntimeForFk();
+            }
+            _detachedHandle?.SetTemporarilyRestored(true);
+        }
+
+        internal void ReconnectDetachedBonesForFkResume()
+        {
+            if (_tornDown) return;
+            _detachedHandle?.SetTemporarilyRestored(false);
+        }
+
+        internal void ApplyConfigWithoutInitBeforeFkResume(SPCRSkirtConfig config, bool forceRefreshConfig)
+        {
+            if (_tornDown || Controller == null || config == null) return;
+            if (!forceRefreshConfig && !_hasPendingFkConfig) return;
+            _hasPendingFkConfig = false;
+            if (!Controller.HasValidPoints()) return;
+
+            ApplyConfigToControllerCore(config, out _, out bool topologyChanged);
+            if (topologyChanged)
+            {
+                // R07 / FK2: 非稼働時の ImmediateParameterReflection() / InitializeAll() は呼ばず、接続のみ更新する。
+                Controller.UpdateJointConnection();
+            }
+        }
+
+        internal void ReapplyOwnedDynamicBonesDisable()
+        {
+            if (_tornDown) return;
+            // Keep owned vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
+            // (never touch B2 protected DBs that this instance does not own).
+            if (_dbLeaseRegistry != null)
+            {
+                for (int i = 0; i < _leasedDynamicBones.Count; i++)
+                {
+                    _dbLeaseRegistry.ReapplyDisableIfManaged(_leasedDynamicBones[i]);
+                }
+            }
+            for (int i = 0; i < _savedDynamicBones.Count; i++)
+            {
+                var db = _savedDynamicBones[i].Component;
+                if (db != null) db.enabled = false;
+            }
+        }
+
+        internal bool TryActivateControllerForFkResume(SPCRSkirtConfig config)
+        {
+            if (_tornDown || Controller == null || !Controller.HasValidPoints() || Controller._RootTransform == null)
+            {
+                return false;
+            }
+            bool activated = Controller.ResumeRuntimeFromFk();
+            if (!activated || !Controller.IsJobInitialized || !Controller.IsRuntimeActive)
+            {
+                return false;
+            }
+            _pausedForFk = false;
+            _hasPendingFkConfig = false;
+            if (config != null)
+            {
+                SyncColliders(config);
+            }
+            return true;
+        }
+
+        internal void CompleteDeformersAfterFkResume(SPCRSkirtConfig config, bool forceRebuildDeformers)
+        {
+            if (_tornDown) return;
+            var cfg = _effectiveConfig ?? config;
+            bool surfaceDeformEnabled = cfg != null && cfg.EnableSurfaceDeform;
+            if (!surfaceDeformEnabled)
+            {
+                DisposeDeformers();
+                return;
+            }
+            if (forceRebuildDeformers || !_deformersBuiltForCurrentConfig)
+            {
+                RebuildDeformers(_chaControl, _group, cfg);
+                ResetDeformerResiduals();
+                return;
+            }
+            for (int i = 0; i < _deformerRegistrations.Count; i++)
+            {
+                var registration = _deformerRegistrations[i];
+                if (registration != null) registration.Config = cfg;
+            }
+            ResumeDeformers();
+        }
+
         public void SetPausedForFk(bool fkActive)
         {
-            if (_tornDown || Controller == null || !Controller.HasValidPoints()) return;
-            _pausedForFk = fkActive;
-
+            if (_tornDown) return;
             if (fkActive)
             {
-                PauseDeformers();
-                Controller.DeactivateRuntime();
-                Controller.enabled = false;
-                _detachedHandle?.SetTemporarilyRestored(true);
+                if (_pausedForFk) RefreshFkPauseIdempotent();
+                else EnterFkPause();
+                return;
             }
-            else
+
+            if (!_pausedForFk)
             {
-                _detachedHandle?.SetTemporarilyRestored(false);
-                ResumeDeformers();
-                // Keep owned vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
-                // (never touch protected DBs that this instance does not own).
-                if (_dbLeaseRegistry != null)
-                {
-                    for (int i = 0; i < _leasedDynamicBones.Count; i++)
-                    {
-                        _dbLeaseRegistry.ReapplyDisableIfManaged(_leasedDynamicBones[i]);
-                    }
-                }
-                for (int i = 0; i < _savedDynamicBones.Count; i++)
-                {
-                    var db = _savedDynamicBones[i].Component;
-                    if (db != null) db.enabled = false;
-                }
-                Controller.enabled = true;
-                Controller.ActivateRuntime();
+                ReapplyOwnedDynamicBonesDisable();
+                return;
             }
+
+            ReconnectDetachedBonesForFkResume();
+            ApplyConfigWithoutInitBeforeFkResume(_effectiveConfig, forceRefreshConfig: false);
+            ReapplyOwnedDynamicBonesDisable();
+            if (!TryActivateControllerForFkResume(_effectiveConfig))
+            {
+                Teardown(true);
+                return;
+            }
+            CompleteDeformersAfterFkResume(_effectiveConfig, forceRebuildDeformers: false);
         }
 
         public void Warp()
         {
-            if (!_tornDown && Controller != null)
+            if (!_tornDown && !_pausedForFk && Controller != null)
             {
                 Controller.Warp();
                 ResetDeformerResiduals();
@@ -1989,7 +2118,7 @@ namespace SPCRSkirt.Core
 
         public void SettlePhysics(SPCRSkirtConfig config)
         {
-            if (!_tornDown && Controller != null)
+            if (!_tornDown && !_pausedForFk && Controller != null)
             {
                 if (config != null) SyncColliders(config);
                 Controller.SettlePhysics();
@@ -1999,7 +2128,7 @@ namespace SPCRSkirt.Core
 
         public void ResetPhysics(SPCRSkirtConfig config = null)
         {
-            if (!_tornDown && Controller != null)
+            if (!_tornDown && !_pausedForFk && Controller != null)
             {
                 if (config != null && config.AutoSettleOnInit)
                 {
@@ -2017,6 +2146,7 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown) return;
             _tornDown = true;
+            _hasPendingFkConfig = false;
 
             _grabChains = null;
             _initialChainAnglesRad = null;

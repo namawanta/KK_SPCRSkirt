@@ -12,6 +12,7 @@
 */
 
 using System;
+using SPCRSkirt.Core;
 using Xpbd = SPCRSkirt.Core.SkirtXpbdSolverLogic;
 using System.Linq;
 using System.Collections.Generic;
@@ -251,8 +252,7 @@ namespace SPCR
         public float _PoseSnapRootDistance = 0.25f;
         public float _PoseSnapRootAngleDeg = 50.0f;
         public float _PoseSnapColliderAngleDeg = 55.0f;
-        private bool _RuntimeActive = false;
-        private bool _hasActivatedOnce = false;
+        private SkirtControllerRuntimeState _runtimeLifecycle;
         private bool _awaitingEarlyUpdate = false;
         private bool _settledThisFrame = false;
 
@@ -260,6 +260,9 @@ namespace SPCR
         public int SettleGeneration { get; private set; }
         public int ActiveConstraintCount => _Job.ConstraintCount;
         public bool IsJobInitialized => _Job.IsInitialized;
+        public bool IsRuntimeActive => _runtimeLifecycle.IsActive;
+        public float RestDeltaTime => _RestDeltaTime;
+        public SkirtControllerRuntimeState RuntimeLifecycleState => _runtimeLifecycle;
         public string GetJobDebugTelemetry() => _Job.GetDebugTelemetry();
 
         public bool HasValidPoints()
@@ -277,45 +280,136 @@ namespace SPCR
             _Job.UpdateColliderParams(index, radius, height, friction, isInverse, forceType, enabled, radiusTailScale, selfHand);
         }
 
-        public void ActivateRuntime()
+        private struct ControllerRuntimeHost : ISkirtControllerRuntimeHost
         {
-            DeactivateRuntime();
-            if (!HasValidPoints() || _RootTransform == null) return;
+            private readonly SPCRJointDynamicsController _owner;
 
-            for (int i = 0; i < _PointTbl.Length; ++i)
+            public ControllerRuntimeHost(SPCRJointDynamicsController owner)
             {
-                var pt = _PointTbl[i];
-                if (pt != null && !pt._HasCapturedInitialLocal)
+                _owner = owner;
+            }
+
+            public bool HasValidPointsAndRoot()
+            {
+                return _owner.HasValidPoints() && _owner._RootTransform != null;
+            }
+
+            public void CaptureInitialPointLocalsIfNeeded()
+            {
+                var pts = _owner._PointTbl;
+                if (pts == null) return;
+                for (int i = 0; i < pts.Length; ++i)
                 {
-                    pt._LocalScale = pt.transform.localScale;
-                    pt._LocalPosition = pt.transform.localPosition;
-                    pt._LocalRotation = pt.transform.localRotation;
-                    pt._HasCapturedInitialLocal = true;
+                    var pt = pts[i];
+                    if (pt != null && !pt._HasCapturedInitialLocal)
+                    {
+                        pt._LocalScale = pt.transform.localScale;
+                        pt._LocalPosition = pt.transform.localPosition;
+                        pt._LocalRotation = pt.transform.localRotation;
+                        pt._HasCapturedInitialLocal = true;
+                    }
                 }
             }
-            if (!gameObject.activeSelf) gameObject.SetActive(true);
-            if (!enabled) enabled = true;
 
-            _DelayTime = _ResetDelaySeconds;
-            _awaitingEarlyUpdate = true;
-            _settledThisFrame = false;
-            InitializeAll();
-            if (_Job.IsInitialized)
+            public bool IsGameObjectActiveSelf => _owner.gameObject.activeSelf;
+            public bool IsActiveInHierarchy => _owner.gameObject.activeInHierarchy;
+            public bool IsComponentEnabled => _owner.enabled;
+
+            public void SetGameObjectActive(bool active)
             {
-                SPCRJointDynamicsJobManager.Push(this);
-                _RuntimeActive = true;
-                _hasActivatedOnce = true;
+                _owner.gameObject.SetActive(active);
             }
+
+            public void SetComponentEnabled(bool enabled)
+            {
+                _owner.enabled = enabled;
+            }
+
+            public bool TryInitializeJobCore()
+            {
+                return _owner.TryInitializeJobCore();
+            }
+
+            public void UninitializeJobCore()
+            {
+                _owner.UninitializeAll();
+            }
+
+            public void ResetRestDeltaTimeToZero()
+            {
+                _owner._RestDeltaTime = 0.0f;
+            }
+
+            public void AccumulateInitialRestDeltaTime()
+            {
+                _owner._RestDeltaTime += Time.deltaTime * _owner._TimeScale;
+            }
+
+            public void ResetActivationTimingState()
+            {
+                _owner.ResetActivationTimingState();
+            }
+
+            public void PushToJobManager()
+            {
+                SPCRJointDynamicsJobManager.Push(_owner);
+            }
+
+            public void PopFromJobManager()
+            {
+                SPCRJointDynamicsJobManager.Pop(_owner);
+            }
+        }
+
+        public void ActivateRuntime()
+        {
+            ActivateRuntime(resetRestDeltaTime: false);
+        }
+
+        public bool ActivateRuntime(bool resetRestDeltaTime)
+        {
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.TryStart(
+                ref host,
+                forceReinit: false,
+                resetRestDeltaTime: resetRestDeltaTime,
+                fromOnEnable: false,
+                deferAutoInitialize: _DeferAutoInitialize);
+            return _runtimeLifecycle.IsActive;
+        }
+
+        public bool ForceReinitializeRuntime()
+        {
+            var host = new ControllerRuntimeHost(this);
+            return _runtimeLifecycle.TryStart(
+                ref host,
+                forceReinit: true,
+                resetRestDeltaTime: false,
+                fromOnEnable: false,
+                deferAutoInitialize: _DeferAutoInitialize) == SkirtControllerStartResult.Activated;
+        }
+
+        public void PauseRuntimeForFk()
+        {
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.PauseForFk(ref host);
+            _awaitingEarlyUpdate = false;
+            _settledThisFrame = false;
+        }
+
+        public bool ResumeRuntimeFromFk()
+        {
+            var host = new ControllerRuntimeHost(this);
+            var res = _runtimeLifecycle.ResumeFromFk(ref host, _DeferAutoInitialize);
+            return res == SkirtControllerStartResult.Activated || _runtimeLifecycle.IsActive;
         }
 
         public void DeactivateRuntime()
         {
-            if (_RuntimeActive)
-            {
-                SPCRJointDynamicsJobManager.Pop(this);
-                _RuntimeActive = false;
-            }
-            UninitializeAll();
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.Deactivate(ref host);
+            _awaitingEarlyUpdate = false;
+            _settledThisFrame = false;
         }
 
         public bool RunValidityChecks()
@@ -618,21 +712,13 @@ namespace SPCR
 
         void OnEnable()
         {
-            if (_DeferAutoInitialize && !_hasActivatedOnce) return;
-            if (_RuntimeActive) return;
-
-            if (_hasActivatedOnce)
-            {
-                ActivateRuntime();
-                return;
-            }
-
-            _DelayTime = _ResetDelaySeconds;
-            InitializeAll();
-
-            SPCRJointDynamicsJobManager.Push(this);
-            _RuntimeActive = true;
-            _hasActivatedOnce = true;
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.TryStart(
+                ref host,
+                forceReinit: false,
+                resetRestDeltaTime: false,
+                fromOnEnable: true,
+                deferAutoInitialize: _DeferAutoInitialize);
         }
 
         void OnDisable()
@@ -1043,14 +1129,14 @@ namespace SPCR
             _Job.UpdateRuntimeParameters(points, GetAnglesConfig(), _ConstraintTable);
         }
 
-        void InitializeAll()
+        bool TryInitializeJobCore()
         {
-            if (!HasValidPoints() || _RootTransform == null) return;
+            if (!HasValidPoints() || _RootTransform == null) return false;
 
             for (int i = 0; i < _PointTbl.Length; ++i)
             {
                 var pt = _PointTbl[i];
-                if (pt == null) return;
+                if (pt == null) return false;
                 pt.transform.localPosition = pt._LocalPosition;
                 pt.transform.localRotation = pt._LocalRotation;
             }
@@ -1060,11 +1146,11 @@ namespace SPCR
             var MovableLimitTargets = new List<Transform>(_PointTbl.Length);
             var PointTransforms = new Transform[_PointTbl.Length];
             var Points = BuildPointDataArray(PointTransforms, MovableLimitTargets);
-            if (Points == null) return;
+            if (Points == null) return false;
 
             SetGrabGlobalTuning(_GrabMaxReachScale, _GrabSpreadHops);
 
-            if (!_Job.Initialize(
+            return _Job.Initialize(
                 _RootTransform,
                 Points,
                 PointTransforms,
@@ -1074,19 +1160,19 @@ namespace SPCR
                 _PointGrabberTbl,
                 _PlaneLimitterTbl,
                 SurfaceFacePoints,
-                GetAnglesConfig()))
-            {
-                enabled = false;
-            }
+                GetAnglesConfig()) && _Job.IsInitialized;
+        }
 
-            _RestDeltaTime += Time.deltaTime * _TimeScale;
-
+        void ResetActivationTimingState()
+        {
             _eFade = eFade.None;
             _FadeSec = 0.0f;
             _FadeSecLength = 0.0f;
             _FadeBlendRatio = 0.0f;
 
             _DelayTime = _ResetDelaySeconds;
+            _awaitingEarlyUpdate = true;
+            _settledThisFrame = false;
         }
 
         void UninitializeAll()
@@ -1561,16 +1647,8 @@ namespace SPCR
 
         public void ImmediateParameterReflection()
         {
-            if (!HasValidPoints()) return;
-            if (_RuntimeActive)
-            {
-                ActivateRuntime();
-            }
-            else
-            {
-                UninitializeAll();
-                InitializeAll();
-            }
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.ReflectParametersImmediate(ref host, _DeferAutoInitialize);
         }
 
         public void ResetPhysics(float Delay, bool RebuildParameter = false)

@@ -65,24 +65,74 @@ namespace SPCR
 
         static public void Push(SPCRJointDynamicsController ctrl)
         {
-            if (_bDestroyed) return;
+            if (_bDestroyed || ctrl == null) return;
 
-            Instance._Controllers[(int)ctrl.ExecutionOrder].Add(ctrl);
+            var inst = Instance;
+            if (inst == null || inst._Controllers == null) return;
 
-            Instance._DynamicsBoneCount += ctrl.PointTbl.Length;
-            Instance._DynamicsColliderCount += ctrl._ColliderTbl.Length;
+            if (inst.ContainsRegisteredController(ctrl))
+            {
+                inst.DuplicatePushIgnoredCount++;
+                return;
+            }
+
+            inst._Controllers[(int)ctrl.ExecutionOrder].Add(ctrl);
+            inst.TotalPushCount++;
+
+            inst._DynamicsBoneCount += ctrl.PointTbl != null ? ctrl.PointTbl.Length : 0;
+            inst._DynamicsColliderCount += ctrl._ColliderTbl != null ? ctrl._ColliderTbl.Length : 0;
         }
 
         static public void Pop(SPCRJointDynamicsController ctrl)
         {
             if (_bDestroyed || _Instance == null || _Instance._Controllers == null || ctrl == null) return;
 
-            var list = _Instance._Controllers[(int)ctrl.ExecutionOrder];
-            if (list != null && list.Remove(ctrl))
+            bool removed = false;
+            int preferredOrder = (int)ctrl.ExecutionOrder;
+            if (preferredOrder >= 0 && preferredOrder < _Instance._Controllers.Length)
             {
+                var preferredList = _Instance._Controllers[preferredOrder];
+                if (preferredList != null && preferredList.Remove(ctrl))
+                {
+                    removed = true;
+                }
+            }
+
+            if (!removed)
+            {
+                for (int i = 0; i < _Instance._Controllers.Length; ++i)
+                {
+                    if (i == preferredOrder) continue;
+                    var list = _Instance._Controllers[i];
+                    if (list != null && list.Remove(ctrl))
+                    {
+                        removed = true;
+                        break;
+                    }
+                }
+            }
+
+            if (removed)
+            {
+                _Instance.TotalPopCount++;
                 _Instance._DynamicsBoneCount -= ctrl.PointTbl != null ? ctrl.PointTbl.Length : 0;
                 _Instance._DynamicsColliderCount -= ctrl._ColliderTbl != null ? ctrl._ColliderTbl.Length : 0;
             }
+        }
+
+        private bool ContainsRegisteredController(SPCRJointDynamicsController ctrl)
+        {
+            if (_Controllers == null || ctrl == null) return false;
+            for (int i = 0; i < _OrderStepCount; ++i)
+            {
+                var list = _Controllers[i];
+                if (list == null) continue;
+                for (int j = 0; j < list.Count; ++j)
+                {
+                    if (ReferenceEquals(list[j], ctrl)) return true;
+                }
+            }
+            return false;
         }
 
         private void OnDestroy()
@@ -99,6 +149,9 @@ namespace SPCR
 
             _DynamicsBoneCount = 0;
             _DynamicsColliderCount = 0;
+            TotalPushCount = 0;
+            TotalPopCount = 0;
+            DuplicatePushIgnoredCount = 0;
 
             _Instance = null;
         }
@@ -298,5 +351,8 @@ namespace SPCR
 
         public int _DynamicsBoneCount;
         public int _DynamicsColliderCount;
+        public long TotalPushCount { get; private set; }
+        public long TotalPopCount { get; private set; }
+        public long DuplicatePushIgnoredCount { get; private set; }
     }
 }
