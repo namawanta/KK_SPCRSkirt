@@ -1,0 +1,102 @@
+using System;
+using System.Diagnostics;
+using System.Reflection;
+using System.Text;
+using HarmonyLib;
+using SPCR;
+
+namespace SPCRSkirt.Core
+{
+    // Main-thread wall times, deliberately independent of overlapping IJob execution times.
+    internal static class SkirtPipelineDiagnostics
+    {
+        internal static L1Capture Capture;
+        internal static bool Enabled => Capture.Enabled;
+        internal static int Session => Capture.Session;
+        internal static int Seek { get; private set; }
+        private static bool _seekHook;
+        private static Func<long> _allocated;
+        private static long _switchBytes, _switchTotal;
+        internal static Timing Early, Default, AfterDefault, Chara, Ui, Resolved, Layer2, DeformSwitch;
+
+        internal struct Timing
+        {
+            private long _start, _sum, _max;
+            private int _count;
+
+            internal void Start() { _start = Stopwatch.GetTimestamp(); }
+            internal void End()
+            {
+                long ticks = Stopwatch.GetTimestamp() - _start;
+                _sum += ticks;
+                _max = Math.Max(_max, ticks);
+                ++_count;
+            }
+
+            public override string ToString()
+            {
+                double ms = 1000.0 / Stopwatch.Frequency;
+                return $"{_count}/{_sum * ms:F3}/{_max * ms:F3}";
+            }
+        }
+
+        internal static void Configure(bool enabled)
+        {
+            if (!Capture.Configure(enabled) || !enabled) return;
+            Early = Default = AfterDefault = Chara = Ui = Resolved = Layer2 = DeformSwitch = default;
+            _switchTotal = 0;
+            var counter = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
+            if (counter != null) _allocated = (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), counter);
+            SPCRJointDynamicsJobManager.EnableTraces();
+            TryHookSeek();
+        }
+
+        internal static void TryHookSeek()
+        {
+            if (!Enabled || _seekHook || !Timeline.SpcrSkirtTimeline.IsAvailable) return;
+            try
+            {
+                var type = AccessTools.TypeByName("Timeline.Timeline");
+                if (type == null) return;
+                var harmony = new Harmony(SpcrSkirtPlugin.GUID);
+                foreach (var method in type.GetMethods(BindingFlags.Instance | BindingFlags.Static |
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+                {
+                    if (method.Name != "Seek" || method.IsAbstract || method.ContainsGenericParameters) continue;
+                    harmony.Patch(method, prefix: new HarmonyMethod(typeof(SkirtPipelineDiagnostics), nameof(OnSeek)));
+                    _seekHook = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[L1] Timeline Seek hook unavailable: " + ex.Message);
+            }
+        }
+
+        private static void OnSeek()
+        {
+            if (Enabled) ++Seek;
+        }
+
+        internal static void StartDeformSwitch()
+        {
+            _switchBytes = _allocated == null ? 0 : _allocated();
+            DeformSwitch.Start();
+        }
+
+        internal static void EndDeformSwitch()
+        {
+            DeformSwitch.End();
+            if (_allocated != null) _switchTotal += _allocated() - _switchBytes;
+        }
+
+        internal static void Append(StringBuilder sb)
+        {
+            sb.AppendLine($"L1 recording={Enabled} session={Session} Timeline.Seek hook={_seekHook}");
+            if (Session == 0) return;
+            sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
+            string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
+            sb.AppendLine($"  Timeline L2 switches (separate, includes config clone)={DeformSwitch} allocatedBytes={bytes}");
+        }
+    }
+}

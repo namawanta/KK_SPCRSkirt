@@ -75,6 +75,7 @@ namespace SPCRSkirt.Core
         public int ConstraintCount => Controller != null ? Controller.ActiveConstraintCount : 0;
         public int ColliderCount => _colliderBridge.BridgedCount;
         public int TrimmedBoneCount { get; private set; }
+        internal SkirtBranchCounts Branches { get; private set; }
         public int NotRollsSkippedCount { get; private set; }
         public string ChainDepthSummary { get; private set; } = string.Empty;
 
@@ -210,6 +211,7 @@ namespace SPCRSkirt.Core
             _movableBones.Clear();
             _fixedRootBones.Clear();
             TrimmedBoneCount = 0;
+            Branches = default;
             NotRollsSkippedCount = 0;
             ChainDepthSummary = string.Empty;
             GroupId = group.GroupId;
@@ -369,6 +371,7 @@ namespace SPCRSkirt.Core
             var visitedBones = new HashSet<Transform>();
             var actualPassThroughBones = new HashSet<Transform>();
             var stepsScratch = new List<SkirtBuiltPointStep<Transform>>(16);
+            var branches = new SkirtBranchCounts();
             var depthSummarySb = new StringBuilder(32);
             float clampedPointRadius = Mathf.Max(0f, _effectiveConfig.PointRadius);
             int trimmedCount = 0;
@@ -419,6 +422,7 @@ namespace SPCRSkirt.Core
                 for (int s = 0; s < stepsScratch.Count; s++)
                 {
                     var step = stepsScratch[s];
+                    branches.Add(step);
                     var bone = step.Node;
                     var pt = bone.GetComponent<SPCRJointDynamicsPoint>();
                     if (pt == null)
@@ -454,6 +458,7 @@ namespace SPCRSkirt.Core
                 if (builtPointDepth > maxBuiltDepth) maxBuiltDepth = builtPointDepth;
             }
             TrimmedBoneCount = trimmedCount;
+            Branches = branches;
             NotRollsSkippedCount = notRollsSkippedCount;
             ChainDepthSummary = depthSummarySb.ToString();
             MaxBuiltDepth = maxBuiltDepth;
@@ -550,7 +555,7 @@ namespace SPCRSkirt.Core
             _colliderBridge.SyncEveryFrame(Controller, _effectiveConfig, groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
             if (_effectiveConfig.AutoSettleOnInit)
             {
-                Controller.SettlePhysics();
+                Controller.SettlePhysics(-1, L1Reason.Initial);
             }
 
             BuildMovableDescendants();

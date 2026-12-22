@@ -31,7 +31,7 @@ using SPCR.KKCompat;
 
 namespace SPCR
 {
-    public class SPCRJointDynamicsJob
+    public partial class SPCRJointDynamicsJob
     {
         const float EPSILON = 0.001f;
         const float SQR_EPSILON = 1e-6f;
@@ -253,6 +253,8 @@ namespace SPCR
             public NativeArray<GrabberRW> GrabbersRW;
             public NativeArray<GrabPinR> GrabPins;
             public NativeArray<int> NanResetCounter;
+            public NativeArray<L1Execution> Execution;
+            public NativeArray<L1Pin> TracePins;
             public NativeArray<float> ConstraintLambdas;
             public NativeArray<int> HorizAdjStart;
             public NativeArray<int> HorizAdjIdx;
@@ -316,7 +318,8 @@ namespace SPCR
         public static bool ForceMainThread = false;
         private float _lastStepTime;
         private int _lastSubSteps;
-        private int _nanResetCount;
+        private L1NanResets _nanResets;
+        private bool _scheduled = false;
         private int _settleCount;
         private float _previousStepTime;
         private float _lastSettleTime = -10.0f;
@@ -340,6 +343,7 @@ namespace SPCR
 
         public string GetDebugTelemetry()
         {
+            if (_scheduled) return "Simulation pending";
             if (!_bInitialized || !_owned.PointsRW.IsCreated || _owned.PointCount == 0)
             {
                 return "Not initialized";
@@ -358,7 +362,7 @@ namespace SPCR
 
             return string.Format(
                 "StepTime={0:F4} Sub={1} NaNResets={2} Settles={11} | Root Rest={3:F3} Live={4:F3} | Tip[{5}] Rest={6:F3} Sim={7:F3} Applied={8:F3} Live={9:F3} |Sim-Rest|={10:F4} | G=({12:F1},{13:F1},{14:F1}) H={15:F4} Lim={16:F0} Cst={17} RootBone={18}",
-                _lastStepTime, _lastSubSteps, _nanResetCount,
+                _lastStepTime, _lastSubSteps, _nanResets.Total,
                 rootRW.Position_CurrentTransform, rootLive,
                 tipIdx, tipRW.Position_CurrentTransform, tipRW.Position_Current, tipRW.Position_ToTransform, tipLive, deltaTip, _settleCount,
                 tipR.Gravity.x, tipR.Gravity.y, tipR.Gravity.z, tipR.Hardness, _AngleLockConfig.angleLimit, cstCount, rootBoneName);
@@ -366,16 +370,29 @@ namespace SPCR
 
         public bool DetectPoseSnap(Transform rootTransform, float maxRootDist, float maxRootAngleDeg, float maxColliderAngleDeg)
         {
+            return DetectPoseSnap(rootTransform, maxRootDist, maxRootAngleDeg, maxColliderAngleDeg, out _);
+        }
+
+        internal bool DetectPoseSnap(Transform rootTransform, float maxRootDist, float maxRootAngleDeg,
+            float maxColliderAngleDeg, out L1Reason reason)
+        {
+            reason = L1Reason.None;
             if (!_bInitialized || rootTransform == null) return false;
-            if (Time.unscaledTime - _lastSettleTime < 0.35f) return false;
+            if (Time.unscaledTime - _lastSettleTime < 0.35f)
+            {
+                reason = L1Reason.Cooldown;
+                return false;
+            }
 
             if (maxRootDist > 0.0f && (rootTransform.position - _PreviousRootPosition).sqrMagnitude > maxRootDist * maxRootDist)
             {
+                reason = L1Reason.RootMove;
                 return true;
             }
 
             if (maxRootAngleDeg > 0.0f && Quaternion.Angle(rootTransform.rotation, _PreviousRootRotation) > maxRootAngleDeg)
             {
+                reason = L1Reason.RootRotation;
                 return true;
             }
 
@@ -393,6 +410,7 @@ namespace SPCR
                     if (axisAngle > 90.0f) axisAngle = 180.0f - axisAngle;
                     if (axisAngle > maxColliderAngleDeg)
                     {
+                        reason = L1Reason.ColliderRotation;
                         return true;
                     }
                 }
@@ -421,6 +439,7 @@ namespace SPCR
             _lastSettleTime = Time.unscaledTime;
             _previousStepTime = 0.0f;
             WaitJob();
+            if (_tracing) PrepareTrace();
             _publishedFrame = -1;
             for (int i = 0; i < MaxGrabPins; ++i) _owned.Pins[i] = default;
             for (int i = 0; i < _owned.PointCount; ++i) _owned.Work[i] = default;
@@ -737,8 +756,11 @@ namespace SPCR
             applyJob.PointsRW = _owned.PointsRW;
             applyJob.PointsP2T = _owned.PointsP2T;
             applyJob.BlendRatio = 0.0f;
+            long boneStart = _tracing ? Timestamp() : 0;
             JobSchedule(_PointTransforms, applyJob);
+            if (_tracing) _record.BoneTicks = Timestamp() - boneStart;
             Publish();
+            if (_tracing) CompleteTrace();
         }
 
         public bool IsInitialized => _bInitialized;
@@ -924,6 +946,8 @@ namespace SPCR
             DisposeOne(ref p.GrabbersRW);
             DisposeOne(ref p.GrabPins);
             DisposeOne(ref p.NanResetCounter);
+            DisposeOne(ref p.Execution);
+            DisposeOne(ref p.TracePins);
             DisposeOne(ref p.ConstraintLambdas);
             DisposeOne(ref p.HorizAdjStart);
             DisposeOne(ref p.HorizAdjIdx);
@@ -956,6 +980,8 @@ namespace SPCR
             p.GrabbersRW = Allocate<GrabberRW>(p.GrabberCount);
             p.GrabPins = Allocate<GrabPinR>(MaxGrabPins);
             p.NanResetCounter = Allocate<int>(1);
+            p.Execution = Allocate<L1Execution>(1);
+            p.TracePins = Allocate<L1Pin>(MaxGrabPins);
             p.Queue = Allocate<int>(n);
             p.States = Allocate<Xpbd.GrabState>(n);
             p.Work = Allocate<PointWork>(n);
@@ -1099,6 +1125,8 @@ namespace SPCR
 
         void SwapOwned(ref Owned pending)
         {
+            RetireTrace();
+            ++_generation;
             var old = _owned;
             _owned = pending;
             pending = old;
@@ -1280,6 +1308,7 @@ namespace SPCR
             _bInitialized = false;
             _publishedFrame = -1;
             WaitJob();
+            RetireTrace();
 
             try
             {
@@ -1310,6 +1339,7 @@ namespace SPCR
 #if ENABLE_JOBSYSTEM
             _hJob.Complete();
             _hJob = default;
+            _scheduled = false;
 #endif//ENABLE_JOBSYSTEM
         }
 
@@ -1462,6 +1492,9 @@ namespace SPCR
             job.GrabbersRW = _owned.GrabbersRW;
             job.GrabPins = _owned.GrabPins;
             job.NanResetCounter = _owned.NanResetCounter;
+            job.Trace = _tracing;
+            job.Execution = _owned.Execution;
+            job.TracePins = _owned.TracePins;
             job.ConstraintLambdas = _owned.ConstraintLambdas;
             job.HorizAdjStart = _owned.HorizAdjStart;
             job.HorizAdjIdx = _owned.HorizAdjIdx;
@@ -1544,6 +1577,7 @@ namespace SPCR
             _lastSimulationActive = !IsPaused;
             _pausedFrame = IsPaused ? Time.frameCount : -1;
             WaitJob();
+            if (_tracing) PrepareTrace();
             if (!IsPaused)
             {
                 _lastStepTime = StepTime;
@@ -1647,6 +1681,7 @@ namespace SPCR
                     else
                     {
                         _hJob = Job.Schedule(_hJob);
+                        _scheduled = true;
                     }
 #else//ENABLE_JOBSYSTEM
                     JobSchedule(Job);
@@ -1665,7 +1700,7 @@ namespace SPCR
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
-        struct JobExecuteSimulation
+        partial struct JobExecuteSimulation
 #if ENABLE_JOBSYSTEM
             : IJob, Job, Xpbd.IGrabBuffers
 #else//ENABLE_JOBSYSTEM
@@ -1714,6 +1749,9 @@ namespace SPCR
             [ReadOnly] public bool AllowAngleLimitInSettle;
             [ReadOnly] public float SettleDamping;
             [ReadOnly] public float PreviousStepTime;
+            [ReadOnly] public bool Trace;
+            public NativeArray<L1Execution> Execution;
+            public NativeArray<L1Pin> TracePins;
             public NativeArray<int> NanResetCounter;
             public int PointCount, ConstraintCount, NonVerticalCount, RootCount;
             public int ColliderCount, SurfaceCount, PlaneCount, GrabberCount;
@@ -1756,6 +1794,8 @@ namespace SPCR
             public void Execute()
 #endif//ENABLE_JOBSYSTEM
             {
+                long start = Trace ? Timestamp() : 0;
+                float seconds = StepTime;
                 if (IsPaused)
                 {
                     SubSteps = 1;
@@ -1867,6 +1907,7 @@ namespace SPCR
                         // Final contacts use individual AABBs, even outside the initial skirt bounds.
                         if (EnableSurfaceCollision) JobSurfaceCollision();
                         JobPointColliderUpdate(true);
+                        if (Trace) TraceStretch(true);
                         if (lastSub)
                         {
                             var residual = Residuals[0];
@@ -1874,9 +1915,17 @@ namespace SPCR
                             Residuals[0] = residual;
                         }
                         ApplyMovableLimitClamp();
+                        if (Trace) TraceStretch(false);
                         ReconstructVelocity(lastSub);
+                        if (Trace) TraceResolved();
                     }
                     JobPointUpdatePass2(StepDelta, FakeWaveFreq);
+                }
+                if (Trace)
+                {
+                    var execution = Execution[0];
+                    execution.FinishIteration(Timestamp() - start, IsPaused ? 0 : SubSteps, seconds);
+                    Execution[0] = execution;
                 }
             }
 
@@ -2142,6 +2191,14 @@ namespace SPCR
                     Vector3 provisional = pin.Target;
                     float previousWeight = pin.Weight;
                     pin.Target = anchor + unit * interval.Distance;
+                    if (Trace)
+                    {
+                        var sample = TracePins[slot];
+                        if ((pin.Target - pin.Raw).sqrMagnitude > 1e-12f) sample.Causes |= PinCause.Reach;
+                        sample.PeakReach = Mathf.Max(sample.PeakReach, (pin.Target - pin.Raw).magnitude);
+                        sample.Reach = ToCore(pin.Target);
+                        TracePins[slot] = sample;
+                    }
                     if (contacts)
                     {
                         for (int c = 0; c < ColliderCount; ++c)
@@ -2149,6 +2206,7 @@ namespace SPCR
                             if (Excluded(i, c)) continue;
                             Vector3 previous = pin.NormalCollider == c + 1 ? pin.Normal : Vector3.zero;
                             if (!ProjectContact(i, c, ref pin.Target, previous, out Vector3 normal)) continue;
+                            if (Trace) TraceContact(slot, pin.Target);
                             pin.Normal = normal;
                             pin.NormalCollider = c + 1;
                         }
@@ -2764,6 +2822,7 @@ namespace SPCR
                     int slot = Work[i].Slot;
                     var pin = Pins[slot];
                     pin.Target = point.Position_Current;
+                    if (Trace) TraceContact(slot, pin.Target);
                     pin.Clamped = 1;
                     Pins[slot] = pin;
                 }
@@ -2883,6 +2942,7 @@ namespace SPCR
                             int slot = Work[i].Slot;
                             var pin = Pins[slot];
                             pin.Target = point.Position_Current;
+                            if (Trace) TraceContact(slot, pin.Target);
                             pin.Clamped = 1;
                             pin.Normal = normal;
                             pin.NormalCollider = c + 1;
@@ -3325,9 +3385,17 @@ namespace SPCR
                 Job.PointsRW = _owned.PointsRW;
                 Job.PointsP2T = _owned.PointsP2T;
                 Job.BlendRatio = BlendRatio;
+                long waitStart = _tracing ? Timestamp() : 0;
                 WaitJob();
+                long boneStart = _tracing ? Timestamp() : 0;
                 JobSchedule(_PointTransforms, Job);
+                if (_tracing)
+                {
+                    _record.WaitTicks = boneStart - waitStart;
+                    _record.BoneTicks = Timestamp() - boneStart;
+                }
                 if (_lastSimulationActive) Publish();
+                if (_tracing) CompleteTrace();
             }
         }
 
@@ -3336,7 +3404,7 @@ namespace SPCR
             WaitJob();
             if (_owned.NanResetCounter.IsCreated)
             {
-                _nanResetCount = _owned.NanResetCounter[0];
+                _nanResets.Observe(_owned.NanResetCounter[0]);
             }
         }
 

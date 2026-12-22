@@ -14,6 +14,8 @@
   "cfg.ui.lightTheme.desc": "Switch UI theme between Dark (default) and Light.",
   "cfg.xml.exportDir.name": "Export Directory",
   "cfg.xml.exportDir.desc": "Default directory for XML export/import.",
+  "cfg.debug.l1.name": "Record L1 Diagnostics",
+  "cfg.debug.l1.desc": "Record L1 timings and pin quality for the diagnostics dump.",
   "cfg.debug.drawLines.name": "Draw Debug Lines",
   "cfg.debug.drawLines.desc": "Draw constraint and collider wireframes for the selected character.",
 

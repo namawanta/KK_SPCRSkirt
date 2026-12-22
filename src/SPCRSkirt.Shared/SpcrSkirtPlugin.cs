@@ -156,6 +156,17 @@ namespace SPCRSkirt
                         Order = 100
                     }));
 
+            var diagnostics = Config.Bind("Debug", "Record L1 Diagnostics", false,
+                new ConfigDescription(Loc.T("cfg.debug.l1.desc", "Record L1 timings and pin quality for the diagnostics dump."),
+                    null, new ConfigurationManagerAttributes
+                    {
+                        Category = catDebug,
+                        DispName = Loc.T("cfg.debug.l1.name", "Record L1 Diagnostics"),
+                        Order = 90
+                    }));
+            diagnostics.SettingChanged += (sender, args) => SkirtPipelineDiagnostics.Configure(diagnostics.Value);
+            SkirtPipelineDiagnostics.Configure(diagnostics.Value);
+
             PresetManager.Initialize();
             var _ = SPCR.SPCRJointDynamicsJobManager.Instance;
 
@@ -191,6 +202,7 @@ namespace SPCRSkirt
         private void Start()
         {
             SpcrSkirtTimeline.Initialize();
+            SkirtPipelineDiagnostics.TryHookSeek();
         }
 
         private void OnGameQuitting(object sender, EventArgs e)

@@ -83,7 +83,10 @@ namespace SPCRSkirt.Core
             LastLateUpdateFrame = Time.frameCount;
             LateUpdateTickCount++;
 
+            bool trace = SPCRJointDynamicsJobManager.HasTraceWork;
+            if (trace) SkirtPipelineDiagnostics.Chara.Start();
             int activeCharaTicks = SpcrSkirtCharaController.TickAllLateUpdate();
+            if (trace) SkirtPipelineDiagnostics.Chara.End();
             LastCharaControllerTickCount = activeCharaTicks;
 
             // P1-2 × P2-3: ChaControl.UpdateVisible() と OFF RebuildNow のデバウンス完了（TickAllLateUpdate）の確実な後、
@@ -92,12 +95,18 @@ namespace SPCRSkirt.Core
             var uiTarget = ActiveUiSyncTarget;
             if (uiTarget != null && uiTarget.isActiveAndEnabled)
             {
+                if (trace) SkirtPipelineDiagnostics.Ui.Start();
                 uiTarget.SyncUiOnDemandIfNeeded(allowSlotScan: true);
+                if (trace) SkirtPipelineDiagnostics.Ui.End();
             }
 
             SPCRJointDynamicsJobManager.TickLateUpdateIfAlive();
+            if (trace) SkirtPipelineDiagnostics.Resolved.Start();
             SpcrSkirtCharaController.SyncAllResolvedGrabs();
+            if (trace) SkirtPipelineDiagnostics.Resolved.End();
+            if (trace) SkirtPipelineDiagnostics.Layer2.Start();
             SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            if (trace) SkirtPipelineDiagnostics.Layer2.End();
 
             if (!_loggedFirstActiveFrame && activeCharaTicks > 0)
             {

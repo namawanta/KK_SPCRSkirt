@@ -17,6 +17,7 @@
 using UnityEngine;
 using System.Collections.Generic;
 using System.Diagnostics;
+using SPCRSkirt.Core;
 #if ENABLE_JOBSYSTEM
 using Unity.Jobs;
 #endif//ENABLE_JOBSYSTEM
@@ -76,6 +77,7 @@ namespace SPCR
                 return;
             }
 
+            if (SkirtPipelineDiagnostics.Enabled) ctrl.EnableTrace();
             inst._Controllers[(int)ctrl.ExecutionOrder].Add(ctrl);
             inst.TotalPushCount++;
 
@@ -164,6 +166,17 @@ namespace SPCR
             }
         }
 
+        internal static bool HasTraceWork => SkirtPipelineDiagnostics.Enabled && !_bDestroyed &&
+            _Instance != null && _Instance.HasAnyActiveController();
+
+        internal static void EnableTraces()
+        {
+            if (_bDestroyed || _Instance == null || _Instance._Controllers == null) return;
+            foreach (var list in _Instance._Controllers)
+                for (int i = 0; i < list.Count; ++i)
+                    if (list[i] != null) list[i].EnableTrace();
+        }
+
         public static void RunEarlyUpdateIfAlive()
         {
             if (_bDestroyed || _Instance == null) return;
@@ -174,8 +187,10 @@ namespace SPCR
                 _Instance._frameTicksAcc = 0;
                 return;
             }
+            if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.Early.Start();
             _Instance.Update_Step1();
             _Instance.Update_Step2();
+            if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.Early.End();
         }
 
         public static void TickLateUpdateIfAlive()
@@ -214,6 +229,7 @@ namespace SPCR
 
         internal void TickLateUpdate()
         {
+            if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.Default.Start();
             Step1();
             Step2();
             Step3();
@@ -330,6 +346,11 @@ namespace SPCR
                     if (ctrl != null) ctrl.WaitBoneTransformJobs();
                 }
             }
+            if (SkirtPipelineDiagnostics.Enabled)
+            {
+                SkirtPipelineDiagnostics.Default.End();
+                SkirtPipelineDiagnostics.AfterDefault.Start();
+            }
             {
                 var list = _Controllers[(int)SPCRJointDynamicsController.eExecutionOrder.AfterDefault];
                 for (int j = list.Count - 1; j >= 0; --j)
@@ -342,6 +363,7 @@ namespace SPCR
                     ctrl.WaitBoneTransformJobs();
                 }
             }
+            if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.AfterDefault.End();
             _frameStopwatch.Stop();
             _frameTicksAcc += _frameStopwatch.ElapsedTicks;
             LateUpdateTickCount++;

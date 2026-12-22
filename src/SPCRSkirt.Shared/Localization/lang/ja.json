@@ -14,6 +14,8 @@
   "cfg.ui.lightTheme.desc": "UIテーマをダーク（既定）とライトで切り替えます。",
   "cfg.xml.exportDir.name": "XML 保存先フォルダ",
   "cfg.xml.exportDir.desc": "XML エクスポート／インポート時の既定フォルダ。",
+  "cfg.debug.l1.name": "L1 診断を記録",
+  "cfg.debug.l1.desc": "診断ダンプ用に L1 の処理時間と掴みの精度を記録します。",
   "cfg.debug.drawLines.name": "デバッグ線を描画",
   "cfg.debug.drawLines.desc": "選択中キャラの拘束線とコライダーのワイヤーフレームを描画します。",
 

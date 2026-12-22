@@ -1594,7 +1594,12 @@ namespace SPCRSkirt.Core
                 if (!GctValueGate.BoolChanged(Config.EnableSurfaceDeform, value)) return;
                 Config.EnableSurfaceDeform = value;
                 _hasModifiedData = true;
-                if (Config.Enabled && _instances.Count > 0) ApplyParametersInPlace(false);
+                if (Config.Enabled && _instances.Count > 0)
+                {
+                    if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.StartDeformSwitch();
+                    ApplyParametersInPlace(false);
+                    if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.EndDeformSwitch();
+                }
             }
         }
 
@@ -3106,6 +3111,7 @@ namespace SPCRSkirt.Core
             var jm = SPCRJointDynamicsJobManager.Instance;
             sb.AppendLine($"JobManager: UpdateTicks={jm.UpdateTickCount} LateUpdateTicks={jm.LateUpdateTickCount} LastFrameMs={jm.LastFrameMs:F3} AvgFrameMs={jm.AvgFrameMs:F3} Push={jm.TotalPushCount} Pop={jm.TotalPopCount} DupPushIgnored={jm.DuplicatePushIgnoredCount} ForceMainThread={SPCRJointDynamicsJob.ForceMainThread}");
             SpcrSkirtPipelineRunner.AppendDiagnostics(sb, ChaControl);
+            SkirtPipelineDiagnostics.Append(sb);
 
             Camera targetCam = SPCRSkirt.UI.DebugDrawer.ResolveTargetCamera();
             Camera mainCam = Camera.main;
@@ -3143,6 +3149,8 @@ namespace SPCRSkirt.Core
                               $" detachedBones={inst.HasDetachedBones} customPhys={inst.UsesCustomSlotPhysics} std={inst.IsStandardSkirt}" +
                               $" autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} notRollsSkipped={inst.NotRollsSkippedCount} depths={inst.ChainDepthSummary} constraints={inst.ConstraintCount}" +
                               $" colliders={inst.ColliderCount} active={active} jobInit={jobInit}");
+                var branches = inst.Branches;
+                sb.AppendLine($"    Build: children(original/built)={branches.OriginalChildren}/{branches.BuiltChildren} branchingParents(original/built)={branches.OriginalBranches}/{branches.BuiltBranches}");
                 if (!string.IsNullOrEmpty(inst.RadialSortSummary))
                 {
                     sb.AppendLine($"    Chains: {inst.RadialSortSummary}");
@@ -3151,6 +3159,7 @@ namespace SPCRSkirt.Core
                 {
                     sb.AppendLine($"    Telemetry: {inst.Controller.GetJobDebugTelemetry()}");
                     var c = inst.Controller;
+                    c.AppendTrace(sb);
                     var rl = c.RuntimeLifecycleState;
                     sb.AppendLine($"    RuntimeLifecycle: phase={rl.Phase} restDt={c.RestDeltaTime:F5} req={rl.ActivationRequestCount} initOk={rl.InitializeSuccessCount} initFail={rl.InitializeFailureCount} push={rl.PushCount} pop={rl.PopCount} reentryBlocked={rl.ReentryBlockedCount} restReset={rl.RestDeltaTimeResetCount} forceReinit={rl.ForceReinitCount}");
                     sb.AppendLine($"    XPBD HorizontalTension={c._HorizontalTension:F3} HorizontalCompression={c._HorizontalCompression:F3}" +

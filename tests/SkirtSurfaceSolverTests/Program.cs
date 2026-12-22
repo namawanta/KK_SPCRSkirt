@@ -125,6 +125,8 @@ internal static partial class Program
         TestGrabMappingAd4();
         Console.WriteLine("== (ad5) FK lifecycle idempotent resume, character-level deferral, R07 single-path reconnect/build, LOG1 ==");
         TestFkLifecycleAd5();
+        Console.WriteLine("== (ad6) L1 diagnostics, Settle, no-integration and branch counts ==");
+        TestL1DiagnosticsAd6();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

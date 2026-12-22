@@ -233,6 +233,57 @@ namespace SPCR
         public AnimationCurve _FakeWaveFreqCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.0f), new Keyframe(1.0f, 2.0f) });
 
         float _RestDeltaTime;
+        private float _initialDelta;
+        private L1Time _clock;
+        private int _lastSeek;
+        private L1History _history;
+
+        internal void EnableTrace()
+        {
+            SkirtPipelineDiagnostics.Capture.Attach(ref _history);
+            _lastSeek = SkirtPipelineDiagnostics.Seek;
+        }
+
+        internal void AppendTrace(System.Text.StringBuilder sb) => _Job.AppendTrace(sb, _history);
+
+        private void BeginTrace(L1Kind kind)
+        {
+            if (_history == null || !_Job.IsInitialized) return;
+            var call = _history.Begin(Time.frameCount, GetInstanceID(), _Job.InitializationGeneration,
+                (int)ExecutionOrder, kind);
+            _Job.BeginTrace(_history, call, _clock);
+        }
+
+        private void StartClock()
+        {
+            _clock = new L1Time
+            {
+                Before = _RestDeltaTime, After = _RestDeltaTime, Initial = _initialDelta,
+                Input = Time.deltaTime, Scaled = Time.deltaTime * _TimeScale
+            };
+            _initialDelta = 0;
+            if (_RequireWarp) _clock.Reasons |= L1Reason.Warp;
+            if (_IsPaused) _clock.Reasons |= L1Reason.Paused;
+            if (_clock.Scaled <= 0) _clock.Reasons |= L1Reason.StoppedClock;
+            if (Time.captureFramerate > 0)
+            {
+                _clock.Reasons |= L1Reason.Recording;
+                if (_UseExactCaptureStep) _clock.Reasons |= L1Reason.ExactCapture;
+            }
+            if (_lastSeek != SkirtPipelineDiagnostics.Seek)
+            {
+                _clock.Reasons |= L1Reason.Seek;
+                _lastSeek = SkirtPipelineDiagnostics.Seek;
+            }
+        }
+
+        private void RecordSkip(L1Reason reason)
+        {
+            _clock.Reasons |= reason;
+            _clock.After = _RestDeltaTime;
+            BeginTrace(L1Kind.Normal);
+            _Job.SkipTrace(_grabPins);
+        }
         float _DelayTime;
         bool _RequireWarp = false;
         SPCRJointDynamicsJob _Job = new SPCRJointDynamicsJob();
@@ -338,11 +389,14 @@ namespace SPCR
             public void ResetRestDeltaTimeToZero()
             {
                 _owner._RestDeltaTime = 0.0f;
+                _owner._initialDelta = 0;
             }
 
             public void AccumulateInitialRestDeltaTime()
             {
-                _owner._RestDeltaTime += Time.deltaTime * _owner._TimeScale;
+                float delta = Time.deltaTime * _owner._TimeScale;
+                _owner._RestDeltaTime += delta;
+                if (SkirtPipelineDiagnostics.Enabled) _owner._initialDelta = delta;
             }
 
             public void ResetActivationTimingState()
@@ -673,7 +727,20 @@ namespace SPCR
 
         public void SettlePhysics(int overrideSteps = -1)
         {
+            SettlePhysics(overrideSteps, L1Reason.Explicit);
+        }
+
+        internal void SettlePhysics(int overrideSteps, L1Reason reason)
+        {
             if (!_Job.IsInitialized || _RootTransform == null) return;
+            if (SkirtPipelineDiagnostics.Enabled)
+            {
+                if (reason == L1Reason.Initial || reason == L1Reason.Explicit) StartClock();
+                _clock.Reasons |= reason;
+                _clock.After = _clock.Seconds = 0;
+                _clock.Steps = 0;
+                BeginTrace(L1Kind.Settle);
+            }
             if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
             _Job.SetGrabPins(_grabPins);
             _Job.DisableUnbury = _DisableSettleUnbury;
@@ -748,13 +815,20 @@ namespace SPCR
 
         public void GetCurrentBoneTransform()
         {
-            if (!isActiveAndEnabled || _awaitingEarlyUpdate) return;
+            if (!isActiveAndEnabled) return;
+            if (SkirtPipelineDiagnostics.Enabled) StartClock();
+            if (_awaitingEarlyUpdate)
+            {
+                if (SkirtPipelineDiagnostics.Enabled) RecordSkip(L1Reason.Early);
+                return;
+            }
 
             float DeltaTime = Time.deltaTime * _TimeScale;
             if (!_UseExactCaptureStep || Time.captureFramerate <= 0)
             {
                 DeltaTime = Mathf.Min(DeltaTime, Mathf.Max(0.01f, _MaxDeltaTime));
             }
+            if (SkirtPipelineDiagnostics.Enabled) _clock.Accept(_clock.Scaled, DeltaTime);
             _RestDeltaTime += DeltaTime;
 
             switch (_eFade)
@@ -789,6 +863,7 @@ namespace SPCR
                 }
                 else
                 {
+                    if (SkirtPipelineDiagnostics.Enabled) RecordSkip(L1Reason.Delay);
                     return;
                 }
             }
@@ -819,6 +894,8 @@ namespace SPCR
 
             int subStepCount;
             float procTime;
+            float available = _RestDeltaTime;
+            int requested = 0;
             if (_UseExactCaptureStep && Time.captureFramerate > 0)
             {
                 float frameDt = Time.deltaTime * _TimeScale;
@@ -830,13 +907,15 @@ namespace SPCR
                 }
                 else
                 {
-                    subStepCount = Mathf.Clamp(Mathf.RoundToInt(frameDt / fixedSubStep), 1, Mathf.Max(8, maxSubSteps));
+                    requested = Mathf.RoundToInt(frameDt / fixedSubStep);
+                    subStepCount = Mathf.Clamp(requested, 1, Mathf.Max(8, maxSubSteps));
                     procTime = frameDt;
                 }
             }
             else
             {
                 subStepCount = Mathf.FloorToInt(_RestDeltaTime / fixedSubStep);
+                requested = subStepCount;
                 if (subStepCount > maxSubSteps)
                 {
                     subStepCount = maxSubSteps;
@@ -856,6 +935,8 @@ namespace SPCR
             }
 
             bool isStepPaused = _IsPaused || procTime <= 0.0f;
+            if (SkirtPipelineDiagnostics.Enabled)
+                _clock.Process(requested, subStepCount, available, procTime, _RestDeltaTime);
 
             if (!isStepPaused)
             {
@@ -871,13 +952,20 @@ namespace SPCR
             }
             if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
 
-            if (!isStepPaused && _AutoSettleOnPoseSnap && (_RequireWarp || _Job.DetectPoseSnap(_RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg)))
+            L1Reason snap = L1Reason.Warp;
+            if (!isStepPaused && _AutoSettleOnPoseSnap && (_RequireWarp || _Job.DetectPoseSnap(
+                _RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg, out snap)))
             {
-                SettlePhysics();
+                SettlePhysics(-1, snap);
                 _settledThisFrame = true;
                 return;
             }
 
+            if (SkirtPipelineDiagnostics.Enabled)
+            {
+                if (snap == L1Reason.Cooldown) _clock.Reasons |= snap;
+                BeginTrace(L1Kind.Normal);
+            }
             _Job.Simulation(
                 _RootTransform,
                 _RequireWarp ? 0.0f : _RootSlideLimit * procTime,
