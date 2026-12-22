@@ -160,6 +160,15 @@ namespace SPCRSkirt.Core
             Steps += steps;
             Seconds += seconds;
         }
+
+        public void AddColliderStats(int active, int broadphasePassed, int pointContacts, int edgeContacts, int faceContacts)
+        {
+            ActiveColliders += active;
+            BroadphasePassed += broadphasePassed;
+            PointContacts += pointContacts;
+            EdgeContacts += edgeContacts;
+            FaceContacts += faceContacts;
+        }
     }
 
     internal struct L1Record

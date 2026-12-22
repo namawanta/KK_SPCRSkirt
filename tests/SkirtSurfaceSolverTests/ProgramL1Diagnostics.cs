@@ -244,18 +244,22 @@ internal static partial class Program
             var first = Call(h, 1);
             first.Job.Contact = stretch;
             first.Job.Limit = new L1Stretch { Vertical = .5f };
+            first.Job.AddColliderStats(9, 4, 12, 3, 2);
             first.Bone = new L1Stretch { Vertical = .25f };
             first.NanResets = counter.Observe(2);
             h.Commit(ref first);
             counter.Retire(3); // one more reset after the last completed sample
             var next = Call(h, 2, generation: 2);
+            next.Job.AddColliderStats(10, 5, 8, 1, 0);
             next.NanResets = counter.Observe(1);
             h.Commit(ref next);
             var s = h.Summarize();
             Check("ad6 stretch, zero length and reset across generations", s.Contact.Vertical == 1 &&
                 s.Contact.Ratio == 2 && s.Contact.Excess == 1.5f && s.Contact.ZeroLength == 1 &&
-                s.Limit.Vertical == .5f && s.Bone.Vertical == .25f && s.NanResets == 4 && counter.Observe(1) == 4,
-                $"ratio={s.Contact.Ratio} zero={s.Contact.ZeroLength} resets={s.NanResets}");
+                s.Limit.Vertical == .5f && s.Bone.Vertical == .25f && s.NanResets == 4 && counter.Observe(1) == 4 &&
+                s.ActiveColliders == 19 && s.BroadphasePassed == 9 &&
+                s.PointContacts == 20 && s.EdgeContacts == 4 && s.FaceContacts == 2,
+                $"ratio={s.Contact.Ratio} zero={s.Contact.ZeroLength} resets={s.NanResets} cols={s.ActiveColliders}/{s.BroadphasePassed} contacts={s.PointContacts}/{s.EdgeContacts}/{s.FaceContacts}");
         }
 
         public static void Allocations()

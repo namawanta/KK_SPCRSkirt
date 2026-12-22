@@ -1989,11 +1989,12 @@ namespace SPCR
                 {
                     var execution = Execution[0];
                     execution.FinishIteration(Timestamp() - start, IsPaused ? 0 : SubSteps, seconds);
-                    execution.ActiveColliders += _traceActiveColliders;
-                    execution.BroadphasePassed += _traceBroadphasePassed;
-                    execution.PointContacts += _tracePointContacts;
-                    execution.EdgeContacts += _traceEdgeContacts;
-                    execution.FaceContacts += _traceFaceContacts;
+                    execution.AddColliderStats(
+                        _traceActiveColliders,
+                        _traceBroadphasePassed,
+                        _tracePointContacts,
+                        _traceEdgeContacts,
+                        _traceFaceContacts);
                     Execution[0] = execution;
                 }
             }
