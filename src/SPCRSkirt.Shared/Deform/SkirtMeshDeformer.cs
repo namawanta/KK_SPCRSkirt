@@ -182,9 +182,85 @@ namespace SPCRSkirt.Deform
         private bool _boundsOwned;
         private bool _boundsForeign;
         private Vector3 _bodyCenter;
+        private bool _hasCharacterOwner;
+        private bool _isRegistered;
+        private string _cachedSmrName = string.Empty;
+        private string _suspendReason = string.Empty;
 
         public bool IsValid { get { return _displayState.IsValid; } }
         public DeformState State { get { return ToDeformState(_displayState.Phase); } }
+        public string CachedRendererName { get { return _cachedSmrName; } }
+        public string SuspendReason { get { return _suspendReason; } }
+        public bool HasActiveReservation { get { return _lease != null && _lease.IsActive; } }
+        internal bool IsRegistered { get { return _isRegistered; } }
+        internal void SetRegistered(bool registered) { _isRegistered = registered; }
+        public bool IsOperational { get { return IsOperationalFor(true); } }
+
+        public bool IsOperationalFor(bool effectiveLayer2Enabled)
+        {
+            bool smrAlive = _smr != null;
+            bool smrEnabled = smrAlive && _smr.enabled;
+            bool smrActive = smrEnabled && _smr.gameObject != null && _smr.gameObject.activeInHierarchy;
+            return SkirtLayer2Diagnostics.IsDeformerOperational(
+                effectiveLayer2Enabled,
+                _isRegistered,
+                HasActiveReservation,
+                _displayState.IsValid,
+                _displayState.IsPaused,
+                _displayState.Phase,
+                smrAlive,
+                smrEnabled,
+                smrActive,
+                IsOwnerVisible(),
+                HasAllUsedBonesAlive());
+        }
+
+        public bool HasAllUsedBonesAlive()
+        {
+            var bones = _bones;
+            var poses = _bindposes;
+            var used = _usedBones;
+            var matrices = _boneMatrices;
+            if (bones == null || poses == null || used == null || matrices == null) return false;
+            if (bones.Length != poses.Length || poses.Length != matrices.Length) return false;
+            for (int i = 0; i < used.Length; i++)
+            {
+                int b = used[i];
+                if ((uint)b >= (uint)bones.Length || bones[b] == null) return false;
+            }
+            return true;
+        }
+
+        internal string DescribeNonOperationalReason(bool effectiveLayer2Enabled)
+        {
+            bool smrAlive = _smr != null;
+            bool smrEnabled = smrAlive && _smr.enabled;
+            bool smrActive = smrEnabled && _smr.gameObject != null && _smr.gameObject.activeInHierarchy;
+            return SkirtLayer2Diagnostics.DescribeNonOperationalReason(
+                effectiveLayer2Enabled,
+                _isRegistered,
+                HasActiveReservation,
+                _displayState.IsValid,
+                _displayState.IsPaused,
+                _displayState.Phase,
+                smrAlive,
+                smrEnabled,
+                smrActive,
+                IsOwnerVisible(),
+                HasAllUsedBonesAlive(),
+                _suspendReason);
+        }
+
+        private bool IsOwnerVisible()
+        {
+            return !_hasCharacterOwner || (_chaControl != null && _chaControl.visibleAll);
+        }
+
+        private bool IsRendererAndOwnerVisible()
+        {
+            return _smr != null && _smr.enabled && _smr.gameObject != null &&
+                _smr.gameObject.activeInHierarchy && IsOwnerVisible();
+        }
         public int VertexCount { get { return _vertexCount; } }
         public int GroupCount { get { return _groupCount; } }
         public int ClusterCount { get { return _clusterBounds != null ? _clusterBounds.ClusterCount : 0; } }
@@ -237,6 +313,9 @@ namespace SPCRSkirt.Deform
             Dispose();
             _smr = smr;
             _chaControl = chaControl;
+            _hasCharacterOwner = !ReferenceEquals(chaControl, null) && chaControl != null;
+            _cachedSmrName = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
+            _suspendReason = string.Empty;
             var mesh = _originalMesh = snapshot.Mesh;
             var bones = snapshot.Bones;
             var bindposes = snapshot.Bindposes;
@@ -987,8 +1066,7 @@ namespace SPCRSkirt.Deform
         {
             if (cfg == null) return;
 
-            bool visible = _smr != null && _smr.enabled && _smr.gameObject.activeInHierarchy &&
-                (_chaControl == null || _chaControl.visibleAll);
+            bool visible = IsRendererAndOwnerVisible();
             // Identity check only in steady state; ownership and hidden reset run before visibility return.
             StepGateOutcome gate = _displayState.BeginStep(this, visible, forceResetResidual);
             if (gate != StepGateOutcome.Proceed && gate != StepGateOutcome.ProceedAfterPendingReset)
@@ -1007,7 +1085,7 @@ namespace SPCRSkirt.Deform
 
             if (!UpdateBoneMatrices())
             {
-                SuspendAndReleaseClone();
+                SuspendAndReleaseClone(HasAllUsedBonesAlive() ? "non-finite-bone-matrix" : "missing-used-bone");
                 return;
             }
             SyncGrabAnchors();
@@ -1970,15 +2048,18 @@ namespace SPCRSkirt.Deform
         public void ResyncBones()
         {
             if (!IsValid) return;
-            if (_lease == null || !_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
+            if (_lease == null || !_lease.CheckOwnership()) { SuspendAndReleaseClone("resync-ownership-lost"); return; }
             var snapshot = SkirtSmrSnapshot.ReadLayer2(_smr, _lease.OriginalMesh, _originalMesh, out _);
             if (snapshot == null || snapshot.Bones.Length != _boneCount)
             {
-                SuspendAndReleaseClone();
+                SuspendAndReleaseClone("resync-snapshot-mismatch");
                 return;
             }
             _bones = snapshot.Bones;
-            if (!UpdateBoneMatrices()) SuspendAndReleaseClone();
+            if (!UpdateBoneMatrices())
+            {
+                SuspendAndReleaseClone(HasAllUsedBonesAlive() ? "resync-non-finite-bone-matrix" : "resync-missing-used-bone");
+            }
         }
 
         public void SetPaused(bool paused)
@@ -2027,6 +2108,12 @@ namespace SPCRSkirt.Deform
 
         public void SuspendAndReleaseClone()
         {
+            _displayState.MarkSuspended(this);
+        }
+
+        internal void SuspendAndReleaseClone(string reason)
+        {
+            if (!string.IsNullOrEmpty(reason)) _suspendReason = reason;
             _displayState.MarkSuspended(this);
         }
 
@@ -2127,6 +2214,7 @@ namespace SPCRSkirt.Deform
 
         void ISkirtDeformDisplayHost.OnSuspendReleasePublication()
         {
+            if (string.IsNullOrEmpty(_suspendReason)) _suspendReason = "ownership-lost";
             ClearGrabInputs();
             ReleasePublication();
 
@@ -2145,6 +2233,9 @@ namespace SPCRSkirt.Deform
             ClearGrabInputs();
             ReleasePublication();
 
+            _isRegistered = false;
+            _hasCharacterOwner = false;
+            _suspendReason = string.Empty;
             _smr = null;
             _chaControl = null;
             _originalMesh = null;

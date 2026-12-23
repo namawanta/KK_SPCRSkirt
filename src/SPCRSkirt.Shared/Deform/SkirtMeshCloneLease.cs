@@ -19,6 +19,7 @@ namespace SPCRSkirt.Deform
         public int DeformerRefCount { get; private set; }
         public Mesh Source => WeightClone != null ? WeightClone : OriginalMesh;
         public bool IsActive => Slot >= 0 && !Retired;
+        public static bool HasFreeSlot => Pool.Active + Pool.Retired < MeshPublicationPool<SkinnedMeshRenderer, Mesh, SkirtMeshCloneLease>.Capacity;
 
         private SkirtMeshCloneLease(SkinnedMeshRenderer renderer, Mesh original, int generation)
         {

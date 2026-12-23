@@ -62,6 +62,7 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSmrValidationLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformDisplayState.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtClusterBoundsLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtLayer2Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SurfaceColliderInfo.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshDeformer.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtSmrSnapshot.cs" />
@@ -70,6 +71,7 @@
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshWeightCleaner.cs" />
     <Compile Include="ProgramLayer2OwnershipAndInit.cs" />
     <Compile Include="ProgramLayer2DisplayAndBounds.cs" />
+    <Compile Include="ProgramLayer2DiagnosticsAndPerf.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformParallel.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGroupLogic.cs" />

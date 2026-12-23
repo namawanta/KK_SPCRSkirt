@@ -166,6 +166,9 @@ namespace SPCRSkirt.Core
         /// <summary>共有コライダープール（診断描画・部位分類の参照用）。</summary>
         public CharacterColliderPool ColliderPool => _colliderPool;
 
+        /// <summary>現在稼働中の SPCR インスタンス数（他キャラ共有プール供給判定用）。</summary>
+        internal int ActiveInstanceCount => _instances.Count;
+
         public SkirtGrabUnresolvedReason GetGrabSlotUnresolvedReason(int slotIndex)
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return SkirtGrabUnresolvedReason.None;
@@ -435,6 +438,8 @@ namespace SPCRSkirt.Core
                             inst.ResetDeformerResiduals();
                             if (IsStudioSkirtFkActive) inst.SetPausedForFk(true);
                         }
+                    for (int i = 0; i < _instances.Count; i++) _instances[i].SyncColliders(Config);
+                    SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
                 }
                 catch (Exception ex)
                 {
@@ -443,10 +448,21 @@ namespace SPCRSkirt.Core
                 }
                 return;
             }
+            for (int priority = 3; priority >= 1; priority--)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    if (_instances[i].DeformerPriority == priority)
+                    {
+                        _instances[i].ApplyConfigInPlace(Config);
+                    }
+                }
+            }
             for (int i = 0; i < _instances.Count; i++)
             {
-                _instances[i].ApplyConfigInPlace(Config);
+                _instances[i].SyncColliders(Config);
             }
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
         private void ApplyAllWeightCleanup()
@@ -513,6 +529,7 @@ namespace SPCRSkirt.Core
                 _colliderPool.Dispose();
                 _colliderPool = null;
             }
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
         public void OnOutfitWillChange(bool restoreDynamicBones)
@@ -788,6 +805,7 @@ namespace SPCRSkirt.Core
         {
             base.Awake();
             if (!AllControllers.Contains(this)) AllControllers.Add(this);
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
             ResolveGrabBones();
             ResetGrabLocks();
         }
@@ -1069,7 +1087,7 @@ namespace SPCRSkirt.Core
                         inst.AdoptDetachedHandle(g.DetachedHandle);
                         transferScope.MarkTransferred(g.DetachedHandle);
                     }
-                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry, sharedWaistBone: sharedWaistBone, resetRestDeltaTime: resetRestDeltaTimeOnBuild))
+                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry, sharedWaistBone: sharedWaistBone, resetRestDeltaTime: resetRestDeltaTimeOnBuild, deferInitialSettle: true))
                     {
                         inst.Teardown(true);
                         _instances.Remove(inst);
@@ -1094,10 +1112,25 @@ namespace SPCRSkirt.Core
             ApplyAllWeightCleanup();
             for (int priority = 3; priority >= 1; priority--)
                 for (int i = 0; i < _instances.Count; i++)
-                    if (_instances[i].DeformerPriority == priority) _instances[i].RebuildDeformers();
+                    if (_instances[i].DeformerPriority == priority) _instances[i].RebuildDeformersCore();
             if (IsStudioSkirtFkActive)
                 for (int i = 0; i < _instances.Count; i++) _instances[i].SetPausedForFk(true);
 
+            // P1-9: 全優先度の L2 構築・予約確定後に最終コライダー同期を行い、
+            // その後 FK 非稼働かつ実効 AutoSettleOnInit == true の成功実体のみ Initial Settle を各 1 回実行する。
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                _instances[i].SyncColliders(Config);
+            }
+            if (!IsStudioSkirtFkActive)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    _instances[i].TryRunInitialSettle(false);
+                }
+            }
+
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
             InitializeBoneWatchers();
         }
 
@@ -1270,6 +1303,11 @@ namespace SPCRSkirt.Core
                         }
                     }
                 }
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.SyncColliders(_owner.Config);
+                }
+                SkirtSurfaceDeformManager.SyncCharacterSupplier(_owner);
             }
         }
 
@@ -2910,6 +2948,8 @@ namespace SPCRSkirt.Core
                     _colliderPool.TickGeometry(ChaControl, Config);
                 }
 
+                RetryPendingMeshReservationsIfSlotAvailable();
+
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     _instances[i].SyncColliders(Config);
@@ -2925,6 +2965,53 @@ namespace SPCRSkirt.Core
             if (_sceneConfigSettleFrames > 0)
             {
                 _sceneConfigSettleFrames--;
+            }
+        }
+
+        private void RetryPendingMeshReservationsIfSlotAvailable()
+        {
+            bool anyWeightRetry = false;
+            bool anyMeshRetry = false;
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                anyWeightRetry |= inst.HasPendingWeightReservationRetry;
+                anyMeshRetry |= inst.HasPendingMeshReservationRetry;
+            }
+            if ((!anyWeightRetry && !anyMeshRetry) || !SkirtMeshCloneLease.HasFreeSlot)
+            {
+                return;
+            }
+
+            if (anyWeightRetry)
+            {
+                for (int i = 0; i < _instances.Count; i++) _instances[i].DisposeDeformers();
+                ApplyAllWeightCleanup();
+                for (int priority = 3; priority >= 1; priority--)
+                {
+                    for (int i = 0; i < _instances.Count; i++)
+                    {
+                        if (_instances[i].DeformerPriority == priority)
+                        {
+                            _instances[i].RebuildDeformersCore();
+                        }
+                    }
+                }
+                return;
+            }
+
+            for (int priority = 3; priority >= 1; priority--)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    var inst = _instances[i];
+                    if (inst != null && inst.DeformerPriority == priority && inst.HasPendingMeshReservationRetry)
+                    {
+                        if (!SkirtMeshCloneLease.HasFreeSlot) return;
+                        inst.RebuildDeformersCore();
+                    }
+                }
             }
         }
 
@@ -3341,6 +3428,7 @@ namespace SPCRSkirt.Core
                 _colliderPool.Dispose();
                 _colliderPool = null;
             }
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
             if (SkirtPersistenceGuard.Outfit.ReloadDisplay(maintainState, IsSceneConfigSettling()))
             {
                 LoadConfigFromClothesExtData();
@@ -3374,6 +3462,7 @@ namespace SPCRSkirt.Core
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
+            SkirtSurfaceDeformManager.UnregisterCharacterSupplier(this);
             SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnDestroy");
             _initialBonePoseCache.Clear();
             _cachedGrabBodyBoneRoot = null;

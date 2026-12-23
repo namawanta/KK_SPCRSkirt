@@ -20,6 +20,15 @@ namespace SPCRSkirt.Core
         internal int OutfitGeneration { get; set; }
         private bool _retryMeshReservation;
         private bool _retryWeightReservation;
+        internal bool HasPendingMeshReservationRetry => !_tornDown && _retryMeshReservation;
+        internal bool HasPendingWeightReservationRetry => !_tornDown && _retryWeightReservation;
+        internal bool HasPendingReservationRetry => !_tornDown && (_retryMeshReservation || _retryWeightReservation);
+
+        private struct SkippedSmrDiagnostic
+        {
+            public string SmrName;
+            public string Reason;
+        }
         private static readonly MethodInfo DynamicBoneInitTransformsMethod =
             typeof(DynamicBone).GetMethod("InitTransforms", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo DynamicBoneParticlesField =
@@ -109,10 +118,13 @@ namespace SPCRSkirt.Core
         public bool IsTornDown => _tornDown;
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
+        private bool _baseEnableSurfaceDeform;
         private bool _deformersBuiltForCurrentConfig;
+        private bool _disposingAllDeformers;
         private readonly List<SkirtMeshDeformer> _deformers = new List<SkirtMeshDeformer>();
         private readonly List<SkirtSurfaceDeformManager.Registration> _deformerRegistrations =
             new List<SkirtSurfaceDeformManager.Registration>();
+        private readonly List<SkippedSmrDiagnostic> _skippedDeformerRecords = new List<SkippedSmrDiagnostic>();
         private int[][] _grabChains;
         private readonly Dictionary<Transform, int> _pointNormalizedDepths = new Dictionary<Transform, int>();
         private readonly Dictionary<Transform, int> _movableBoneDepths = new Dictionary<Transform, int>();
@@ -202,11 +214,13 @@ namespace SPCRSkirt.Core
             bool deferMeshLayer = false,
             SkirtSharedDbLeaseRegistry<DynamicBone> dbLeaseRegistry = null,
             Transform sharedWaistBone = null,
-            bool resetRestDeltaTime = false)
+            bool resetRestDeltaTime = false,
+            bool deferInitialSettle = false)
         {
             _chaControl = chaControl;
             _group = group;
             _dbLeaseRegistry = dbLeaseRegistry;
+            _baseEnableSurfaceDeform = config != null && config.EnableSurfaceDeform;
             if (group != null && group.DetachedHandle != null) _detachedHandle = group.DetachedHandle;
             _pausedForFk = false;
             _hasPendingFkConfig = false;
@@ -557,20 +571,50 @@ namespace SPCRSkirt.Core
                 return false;
             }
 
-            _colliderBridge.SyncEveryFrame(Controller, _effectiveConfig, groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
-            if (_effectiveConfig.AutoSettleOnInit)
-            {
-                Controller.SettlePhysics(-1, L1Reason.Initial);
-            }
-
             BuildMovableDescendants();
 
             if (deferMeshLayer)
             {
+                if (!deferInitialSettle)
+                {
+                    SyncColliders(_effectiveConfig);
+                    TryRunInitialSettle(_pausedForFk);
+                }
                 return true;
             }
 
-            RebuildDeformers(chaControl, group, _effectiveConfig);
+            CompleteInitialBuildAfterMeshLayer(_effectiveConfig, _pausedForFk, deferInitialSettle);
+            return true;
+        }
+
+        internal void CompleteInitialBuildAfterMeshLayer(
+            SPCRSkirtConfig config,
+            bool isFkActive,
+            bool deferInitialSettle = false)
+        {
+            if (_tornDown) return;
+            var cfg = _effectiveConfig ?? config;
+            RebuildDeformers(_chaControl, _group, cfg);
+            SyncColliders(config ?? cfg);
+            if (!deferInitialSettle)
+            {
+                TryRunInitialSettle(isFkActive);
+            }
+        }
+
+        internal bool TryRunInitialSettle(bool isFkActive)
+        {
+            bool autoSettle = _effectiveConfig != null && _effectiveConfig.AutoSettleOnInit;
+            if (!SkirtLayer2Diagnostics.ShouldRunInitialSettle(
+                    Controller != null && Controller.IsJobInitialized && Controller.IsRuntimeActive,
+                    _tornDown,
+                    isFkActive,
+                    _pausedForFk,
+                    autoSettle))
+            {
+                return false;
+            }
+            Controller.SettlePhysics(-1, L1Reason.Initial);
             return true;
         }
 
@@ -611,6 +655,13 @@ namespace SPCRSkirt.Core
         public int DeformerPriority => GetDeformerPriority(_group);
 
         public void RebuildDeformers()
+        {
+            if (_tornDown) return;
+            RebuildDeformers(_chaControl, _group, _effectiveConfig);
+            SyncColliders(_effectiveConfig);
+        }
+
+        internal void RebuildDeformersCore()
         {
             if (_tornDown) return;
             RebuildDeformers(_chaControl, _group, _effectiveConfig);
@@ -733,18 +784,22 @@ namespace SPCRSkirt.Core
         private void RebuildDeformers(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config)
         {
             DisposeDeformers();
+            _skippedDeformerRecords.Clear();
 
             // N5: 第 2 層ゲートはグループ単位の実効値を参照する
             //（ResolveEffectiveConfig で baseConfig.EnableSurfaceDeform && group.EnableSurfaceDeform に確定済み）。
             // グループ側で無効な場合はデフォーマを一切構築しない。
-            if (chaControl == null || group == null || config == null) return;
+            if (group == null || config == null) return;
             if (!(_effectiveConfig != null ? _effectiveConfig.EnableSurfaceDeform : config.EnableSurfaceDeform))
                 return;
-            if (Controller == null || Controller.PointTbl == null || Controller.PointTbl.Length == 0)
-                return;
 
+            // 実効 L2 ON で構築を試行した時点で「未確定」から「確定」へ遷移させる。
+            // 以降の早期終了は「確定 0 件（ConfirmedZero）」として L1 手復帰が確実に成立する。
             _deformersBuiltForCurrentConfig = true;
             _retryMeshReservation = false;
+
+            if (chaControl == null || Controller == null || Controller.PointTbl == null || Controller.PointTbl.Length == 0)
+                return;
 
             var drivenBones = new HashSet<Transform>();
             for (int i = 0; i < Controller.PointTbl.Length; i++)
@@ -763,24 +818,51 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < renderers.Count; i++)
             {
                 var smr = renderers[i];
+                string smrName = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
                 var deformer = new SkirtMeshDeformer();
                 SkirtSurfaceDeformManager.Registration registration = null;
                 bool retained = false;
+                string skipReason = "unknown";
                 try
                 {
-                    if (!SkirtMeshCloneLease.TrySource(smr, OutfitGeneration, out var lease, out var original, out var reason))
+                    if (smr == null)
+                    {
+                        skipReason = "null-smr";
                         continue;
+                    }
+                    if (!SkirtMeshCloneLease.TrySource(smr, OutfitGeneration, out var lease, out var original, out var reason))
+                    {
+                        skipReason = !string.IsNullOrEmpty(reason) ? reason : "source-unavailable";
+                        continue;
+                    }
                     int priority = GetDeformerPriority(group);
                     var previous = SkirtSurfaceDeformManager.FindOwner(smr);
-                    if (previous != null && previous.Priority >= priority && previous.Deformer.IsValid) continue;
+                    if (previous != null && previous.Priority >= priority && previous.Deformer.IsValid)
+                    {
+                        skipReason = "owned-by-higher-or-equal-priority";
+                        continue;
+                    }
                     var source = lease == null ? original : lease.Source;
                     var snapshot = SkirtSmrSnapshot.ReadLayer2(smr, original, source, out reason);
-                    if (snapshot == null || !HasDrivenBoneWeight(snapshot, drivenBones) ||
-                        !deformer.Initialize(smr, snapshot, drivenBones, chaControl)) continue;
+                    if (snapshot == null)
+                    {
+                        skipReason = !string.IsNullOrEmpty(reason) ? reason : "snapshot-invalid";
+                        continue;
+                    }
+                    if (!HasDrivenBoneWeight(snapshot, drivenBones))
+                    {
+                        skipReason = "no-driven-bone-weight";
+                        continue;
+                    }
+                    if (!deformer.Initialize(smr, snapshot, drivenBones, chaControl))
+                    {
+                        skipReason = "init-failed";
+                        continue;
+                    }
 
                     // No mutation of the previous registration until the whole candidate is ready.
                     if (!SkirtMeshCloneLease.TryRegister(smr, OutfitGeneration, original, source,
-                        () => previous == null || previous.Owner.ReleaseRegistration(previous),
+                        () => previous == null || previous.Owner.ReleaseRegistrationForHandoff(previous),
                         acquired =>
                         {
                             registration = SkirtSurfaceDeformManager.Register(
@@ -790,6 +872,7 @@ namespace SPCRSkirt.Core
                             deformer.Attach(acquired);
                         }, out reason))
                     {
+                        skipReason = !string.IsNullOrEmpty(reason) ? reason : "register-failed";
                         if (reason == "retired-queue-full")
                         {
                             _retryMeshReservation = true;
@@ -798,14 +881,19 @@ namespace SPCRSkirt.Core
                         continue;
                     }
                     if (_pausedForFk) deformer.SetPaused(true);
-                    if (!deformer.IsValid) continue;
+                    if (!deformer.IsValid)
+                    {
+                        skipReason = "invalid-after-attach";
+                        continue;
+                    }
                     if (createdNames.Length > 0) createdNames.Append(", ");
-                    createdNames.Append(smr.gameObject.name);
+                    createdNames.Append(smrName);
                     created++;
                     retained = true;
                 }
                 catch (System.Exception ex)
                 {
+                    skipReason = "exception:" + ex.GetType().Name;
                     SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] SMR skipped: " + ex);
                 }
                 finally
@@ -813,22 +901,49 @@ namespace SPCRSkirt.Core
                     if (!retained)
                     {
                         skipped++;
+                        _skippedDeformerRecords.Add(new SkippedSmrDiagnostic
+                        {
+                            SmrName = smrName,
+                            Reason = skipReason
+                        });
                         if (registration != null) ReleaseRegistration(registration);
                         else DisposeDeformer(deformer);
                     }
                 }
             }
 
+            OuterPusherResolution decision = ResolveEffectiveOuterPusher(config);
+            string outerOwner = decision.EffectiveUseHandArmOuterPusher ? "L2" : "L1";
+            string skippedDetail = FormatSkippedDeformerSummary();
+
             if (created == 0)
             {
                 SpcrSkirtPlugin.Log?.LogWarning(
-                    $"[SurfaceDeform] No deformable skirt SMR in group '{group.GroupId}' (skipped {skipped} SMRs).");
+                    $"[SurfaceDeform] No deformable skirt SMR in group '{group.GroupId}' (skipped {skipped} SMRs{skippedDetail}) outerOwner={outerOwner} l2FallbackToL1={decision.FallbackToLayer1}.");
+            }
+            else if (skipped > 0)
+            {
+                SpcrSkirtPlugin.Log?.LogInfo(
+                    $"[SurfaceDeform] Initialized {created} SMR deformer(s) in group '{group.GroupId}': {createdNames} (skipped {skipped} SMRs{skippedDetail}; mixed-mode L2 priority active, outerOwner={outerOwner} l2FallbackToL1={decision.FallbackToLayer1}).");
             }
             else
             {
                 SpcrSkirtPlugin.Log?.LogInfo(
-                    $"[SurfaceDeform] Initialized {created} SMR deformer(s) in group '{group.GroupId}': {createdNames} (skipped {skipped} SMRs).");
+                    $"[SurfaceDeform] Initialized {created} SMR deformer(s) in group '{group.GroupId}': {createdNames} (skipped 0 SMRs, outerOwner={outerOwner} l2FallbackToL1={decision.FallbackToLayer1}).");
             }
+        }
+
+        private string FormatSkippedDeformerSummary()
+        {
+            if (_skippedDeformerRecords.Count == 0) return string.Empty;
+            var sb = new StringBuilder(": ");
+            for (int i = 0; i < _skippedDeformerRecords.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append('\'').Append(_skippedDeformerRecords[i].SmrName).Append("'(")
+                    .Append(_skippedDeformerRecords[i].Reason).Append(')');
+            }
+            return sb.ToString();
         }
 
         /// <summary>
@@ -1183,13 +1298,32 @@ namespace SPCRSkirt.Core
             return released;
         }
 
+        private bool ReleaseRegistrationForHandoff(SkirtSurfaceDeformManager.Registration registration)
+        {
+            bool ok = ReleaseRegistration(registration);
+            if (!_tornDown && !_disposingAllDeformers)
+            {
+                SyncColliders(_effectiveConfig);
+            }
+            return ok;
+        }
+
         public void DisposeDeformers()
         {
             _deformersBuiltForCurrentConfig = false;
-            while (_deformerRegistrations.Count != 0)
-                ReleaseRegistration(_deformerRegistrations[_deformerRegistrations.Count - 1]);
-            for (int i = 0; i < _deformers.Count; i++) DisposeDeformer(_deformers[i]);
-            _deformers.Clear();
+            _skippedDeformerRecords.Clear();
+            _disposingAllDeformers = true;
+            try
+            {
+                while (_deformerRegistrations.Count != 0)
+                    ReleaseRegistration(_deformerRegistrations[_deformerRegistrations.Count - 1]);
+                for (int i = 0; i < _deformers.Count; i++) DisposeDeformer(_deformers[i]);
+                _deformers.Clear();
+            }
+            finally
+            {
+                _disposingAllDeformers = false;
+            }
         }
 
         private void SyncDeformerConfig(SPCRSkirtConfig config)
@@ -1843,17 +1977,55 @@ namespace SPCRSkirt.Core
             }
         }
 
+        public bool HasAnyOperationalDeformer()
+        {
+            return ResolveEffectiveOuterPusher(_effectiveConfig).HasOperationalDeformer;
+        }
+
+        public OuterPusherResolution ResolveEffectiveOuterPusher(SPCRSkirtConfig config = null)
+        {
+            bool globalL2 = (config != null && !ReferenceEquals(config, _effectiveConfig))
+                ? config.EnableSurfaceDeform
+                : _baseEnableSurfaceDeform;
+            bool groupL2 = _groupConfig != null
+                ? _groupConfig.EnableSurfaceDeform
+                : (_effectiveConfig != null ? _effectiveConfig.EnableSurfaceDeform : globalL2);
+            bool configuredOuter = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
+            bool effectiveL2 = globalL2 && groupL2;
+
+            int operationalCount = 0;
+            if (effectiveL2 && _deformersBuiltForCurrentConfig)
+            {
+                for (int i = 0; i < _deformerRegistrations.Count; i++)
+                {
+                    var reg = _deformerRegistrations[i];
+                    if (reg == null || !reg.IsActiveRegistration) continue;
+                    var deformer = reg.Deformer;
+                    if (deformer != null && deformer.IsOperationalFor(effectiveL2))
+                    {
+                        operationalCount++;
+                    }
+                }
+            }
+
+            return SkirtLayer2Diagnostics.ResolveOuterPusher(
+                globalL2,
+                groupL2,
+                configuredOuter,
+                _deformersBuiltForCurrentConfig,
+                operationalCount);
+        }
+
         public void SyncColliders(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null) return;
             // プールは共有。ジオメトリ計算はプール側（キャラあたり 1 回）で行い、
             // ここではグループ別 Enabled フラグの配布のみを行う。
             var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
-            bool groupEnableSurfaceDeform = _groupConfig != null && _groupConfig.EnableSurfaceDeform;
-            bool useHandArmOuterPusher = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
+            OuterPusherResolution decision = ResolveEffectiveOuterPusher(config);
             _colliderBridge.SyncEveryFrame(
                 Controller, _effectiveConfig ?? config,
-                groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
+                groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher);
         }
 
         public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
@@ -1920,7 +2092,13 @@ namespace SPCRSkirt.Core
 
             var cfg = _effectiveConfig;
             bool enabled = cfg != null && cfg.EnableSurfaceDeform;
-            sb.AppendLine($"    SurfaceDeform: Enabled={enabled} Deformers={_deformers.Count}");
+            OuterPusherResolution decision = ResolveEffectiveOuterPusher(cfg);
+            string outerOwner = decision.EffectiveUseHandArmOuterPusher ? "L2" : "L1";
+            sb.AppendLine(
+                $"    SurfaceDeform: Enabled={enabled} Availability={decision.Availability}" +
+                $" Operational={decision.OperationalDeformerCount}/{_deformers.Count}" +
+                $" Skipped={_skippedDeformerRecords.Count} OuterOwner={outerOwner}" +
+                $" l2FallbackToL1={decision.FallbackToLayer1}");
 
             for (int i = 0; i < _deformers.Count; i++)
             {
@@ -1932,11 +2110,24 @@ namespace SPCRSkirt.Core
                 }
 
                 var smr = deformer.Renderer;
-                string mesh = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
+                string mesh = smr != null && smr.gameObject != null
+                    ? smr.gameObject.name
+                    : (!string.IsNullOrEmpty(deformer.CachedRendererName) ? deformer.CachedRendererName : "?");
+                bool isOp = deformer.IsOperationalFor(decision.EffectiveLayer2Enabled);
+                string reasonSuffix = isOp
+                    ? string.Empty
+                    : $" reason={deformer.DescribeNonOperationalReason(decision.EffectiveLayer2Enabled)}";
                 sb.AppendLine($"      * '{mesh}' verts={deformer.VertexCount} groups={deformer.GroupCount} clusters={deformer.ClusterCount}" +
-                              $" state={deformer.State} activeVerts={deformer.ActiveVertexCount} clone={deformer.IsCloneActive} residual={deformer.HasResidual}" +
+                              $" state={deformer.State} operational={isOp}{reasonSuffix}" +
+                              $" activeVerts={deformer.ActiveVertexCount} clone={deformer.IsCloneActive} residual={deformer.HasResidual}" +
                               $" maxOffset={deformer.MaxLocalOffsetMm:F1}mm" +
                               $" maxWorld={deformer.MaxWorldOffsetMm:F1}mm invFallback={deformer.InverseFallbackCount}");
+            }
+
+            for (int i = 0; i < _skippedDeformerRecords.Count; i++)
+            {
+                var rec = _skippedDeformerRecords[i];
+                sb.AppendLine($"      * [skipped] '{rec.SmrName}' reason={rec.Reason}");
             }
 
             var manager = SkirtSurfaceDeformManager.Instance;
@@ -1958,6 +2149,7 @@ namespace SPCRSkirt.Core
             out SPCRSkirtConfig resolvedCfg,
             out bool topologyChanged)
         {
+            _baseEnableSurfaceDeform = config.EnableSurfaceDeform;
             _groupConfig = config.FindGroup(PhysicsGroupId);
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
             _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
@@ -2019,8 +2211,8 @@ namespace SPCRSkirt.Core
             {
                 Controller.RefreshRuntimeParametersInPlace();
             }
-            SyncColliders(config);
             SyncDeformerConfig(cfg);
+            SyncColliders(config);
         }
 
         internal void EnterFkPause()
@@ -2135,12 +2327,14 @@ namespace SPCRSkirt.Core
             if (!surfaceDeformEnabled)
             {
                 DisposeDeformers();
+                SyncColliders(config ?? cfg);
                 return;
             }
             if (forceRebuildDeformers || !_deformersBuiltForCurrentConfig || _retryMeshReservation)
             {
                 RebuildDeformers(_chaControl, _group, cfg);
                 ResetDeformerResiduals();
+                SyncColliders(config ?? cfg);
                 return;
             }
             for (int i = 0; i < _deformerRegistrations.Count; i++)
@@ -2149,6 +2343,7 @@ namespace SPCRSkirt.Core
                 if (registration != null) registration.Config = cfg;
             }
             ResumeDeformers();
+            SyncColliders(config ?? cfg);
         }
 
         public void SetPausedForFk(bool fkActive)

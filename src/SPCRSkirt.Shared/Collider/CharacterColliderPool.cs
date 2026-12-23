@@ -72,6 +72,30 @@ namespace SPCRSkirt.Collider
         /// <summary>Pool の初期化済みか。</summary>
         public bool IsInitialized { get; private set; }
 
+        private static readonly SurfaceColliderInfo[] EmptySurfaceColliders = new SurfaceColliderInfo[0];
+        private int _initSequence;
+        private int _fitSequence;
+        private PoolGeometryFreshnessKey _lastTickKey = PoolGeometryFreshnessKey.Invalid;
+        private SurfaceColliderInfo[] _sharedLimbColliders = EmptySurfaceColliders;
+        private int _sharedLimbColliderCount;
+        private int _sharedLimbOuterPusherCount;
+        private PoolGeometryFreshnessKey _sharedLimbBuiltKey = PoolGeometryFreshnessKey.Invalid;
+        private BodyColliderPartMask _sharedLimbBuiltDisabledParts;
+
+        public int InitGeneration { get; private set; }
+        public int FitGeneration { get; private set; }
+        public int LastTickFrame { get; private set; } = -1;
+        public PoolGeometryFreshnessKey LastTickKey => _lastTickKey;
+
+        /// <summary>
+        /// 他キャラ向け公開四肢コライダー配列（outer 先頭: Forearm/Hand=outer, Thigh/Calf=通常, collisionScale=1.0f 固定）。
+        /// 1 人シーンや他キャラ消費者 0 件時は未構築（長さ 0）。
+        /// </summary>
+        public SurfaceColliderInfo[] SharedLimbColliders => _sharedLimbColliders;
+        public int SharedLimbColliderCount => _sharedLimbColliderCount;
+        public int SharedLimbOuterPusherCount => _sharedLimbOuterPusherCount;
+        public bool IsSharedLimbBuilt => _sharedLimbBuiltKey.FrameCount >= 0 && _sharedLimbColliders.Length > 0;
+
         private SurfaceColliderInfo[] _surfaceColliders = new SurfaceColliderInfo[0];
         private bool[] _surfaceColliderIsLimb = new bool[0];
 
@@ -89,7 +113,7 @@ namespace SPCRSkirt.Collider
         /// </summary>
         public void Initialize(ChaControl chaControl, SPCRSkirtConfig config)
         {
-            Dispose();
+            DisposeCore(false);
 
             LastFitSummary = string.Empty;
             IsInitialized = false;
@@ -135,7 +159,13 @@ namespace SPCRSkirt.Collider
 
             AllProxies = proxies;
             EnsureSurfaceCapacity();
+            InitGeneration = ++_initSequence;
+            FitGeneration = ++_fitSequence;
+            LastTickFrame = -1;
+            _lastTickKey = PoolGeometryFreshnessKey.Invalid;
+            InvalidateSharedLimbSlice();
             IsInitialized = true;
+            SkirtSurfaceDeformManager.NotifyPoolInitialized(chaControl, this);
         }
 
         /// <summary>
@@ -163,6 +193,9 @@ namespace SPCRSkirt.Collider
                 entry.Usable = spec != null && spec.HostBone != null;
                 entry.HostBoneActive = entry.HostBone != null && entry.HostBone.gameObject.activeInHierarchy;
             }
+
+            FitGeneration = ++_fitSequence;
+            InvalidateSharedLimbSlice();
         }
 
         private static BodyMeshColliderFitter.FittedColliderSpec FindSpec(
@@ -183,6 +216,11 @@ namespace SPCRSkirt.Collider
         /// 続く各インスタンスの <c>SyncColliders</c> がこの結果hart を参照する。
         /// </summary>
         public void TickGeometry(ChaControl chaControl, SPCRSkirtConfig config)
+        {
+            TickGeometry(chaControl, config, Time.frameCount);
+        }
+
+        internal void TickGeometry(ChaControl chaControl, SPCRSkirtConfig config, int frameCount)
         {
             if (!IsInitialized || config == null) return;
 
@@ -229,6 +267,91 @@ namespace SPCRSkirt.Collider
                     : SPCRJointDynamicsCollider.ColliderForce.Off;
                 proxy._MonitorPoseSnap = spec.MonitorPoseSnap;
             }
+
+            LastTickFrame = frameCount;
+            _lastTickKey = new PoolGeometryFreshnessKey(frameCount, InitGeneration, FitGeneration);
+            InvalidateSharedLimbSlice();
+        }
+
+        public void InvalidateSharedLimbSlice()
+        {
+            _sharedLimbColliderCount = 0;
+            _sharedLimbOuterPusherCount = 0;
+            _sharedLimbBuiltKey = PoolGeometryFreshnessKey.Invalid;
+        }
+
+        /// <summary>
+        /// 他キャラ消費者が存在するフレームのみ、必要に応じて姿勢を 1 回更新したうえで
+        /// <see cref="SharedLimbColliders"/> を遅延構築する（outer 先頭・collisionScale = 1.0f 固定）。
+        /// </summary>
+        internal int EnsureSharedLimbCollidersForTick(
+            ChaControl chaControl,
+            SPCRSkirtConfig config,
+            bool tickGeometryIfStale,
+            int frameCount)
+        {
+            if (!IsInitialized || chaControl == null || config == null)
+            {
+                InvalidateSharedLimbSlice();
+                return 0;
+            }
+
+            if (tickGeometryIfStale && !_lastTickKey.IsFreshFor(frameCount, InitGeneration, FitGeneration))
+            {
+                TickGeometry(chaControl, config, frameCount);
+            }
+
+            var colliderConfig = config.Colliders;
+            BodyColliderPartMask disabledParts = colliderConfig != null
+                ? colliderConfig.DisabledParts
+                : BodyColliderPartMask.None;
+
+            if (_sharedLimbBuiltKey.IsFreshFor(frameCount, InitGeneration, FitGeneration) &&
+                _sharedLimbBuiltDisabledParts == disabledParts)
+            {
+                return _sharedLimbColliderCount;
+            }
+
+            if (_sharedLimbColliders.Length < SkirtLayer2Diagnostics.MaxSharedLimbColliderCount)
+            {
+                _sharedLimbColliders = new SurfaceColliderInfo[SkirtLayer2Diagnostics.MaxSharedLimbColliderCount];
+            }
+
+            int writeIndex = 0;
+            for (int pass = 0; pass < 2; pass++)
+            {
+                bool wantOuter = pass == 0;
+                for (int i = 0; i < _entries.Count; i++)
+                {
+                    var entry = _entries[i];
+                    if (entry == null || entry.Proxy == null) continue;
+                    bool isOuter;
+                    if (!SkirtLayer2Diagnostics.TryClassifySharedLimbPart(
+                            entry.Part,
+                            disabledParts,
+                            entry.Usable,
+                            entry.HostBoneActive,
+                            out isOuter))
+                    {
+                        continue;
+                    }
+                    if (isOuter != wantOuter) continue;
+                    if (writeIndex >= _sharedLimbColliders.Length) break;
+                    _sharedLimbColliders[writeIndex++] = BuildSurfaceColliderInfo(
+                        entry,
+                        isOuter,
+                        SkirtLayer2Diagnostics.SharedLimbCollisionScale);
+                }
+                if (pass == 0)
+                {
+                    _sharedLimbOuterPusherCount = writeIndex;
+                }
+            }
+
+            _sharedLimbColliderCount = writeIndex;
+            _sharedLimbBuiltKey = new PoolGeometryFreshnessKey(frameCount, InitGeneration, FitGeneration);
+            _sharedLimbBuiltDisabledParts = disabledParts;
+            return writeIndex;
         }
 
         /// <summary>
@@ -352,10 +475,11 @@ namespace SPCRSkirt.Collider
             return count;
         }
 
-        private void WriteSurfaceCollider(Entry entry, bool treatAsOuterPusher, float collisionScale, ref int writeIndex)
+        private static SurfaceColliderInfo BuildSurfaceColliderInfo(
+            Entry entry,
+            bool treatAsOuterPusher,
+            float collisionScale)
         {
-            if (writeIndex >= _surfaceColliders.Length) return;
-
             Vector3 up = entry.Rotation * Vector3.up;
             Vector3 halfAxis = up * (entry.WorldHeight * 0.5f);
             Vector3 head = entry.Center - halfAxis;
@@ -379,8 +503,14 @@ namespace SPCRSkirt.Collider
                 IsOuterPusher = treatAsOuterPusher
             };
             info.LengthSq = info.AxisDir.sqrMagnitude;
+            return info;
+        }
 
-            _surfaceColliders[writeIndex] = info;
+        private void WriteSurfaceCollider(Entry entry, bool treatAsOuterPusher, float collisionScale, ref int writeIndex)
+        {
+            if (writeIndex >= _surfaceColliders.Length) return;
+
+            _surfaceColliders[writeIndex] = BuildSurfaceColliderInfo(entry, treatAsOuterPusher, collisionScale);
             _surfaceColliderIsLimb[writeIndex] =
                 treatAsOuterPusher ||
                 entry.Part == BodyColliderPartMask.ThighL ||
@@ -415,16 +545,29 @@ namespace SPCRSkirt.Collider
 
         public void Dispose()
         {
+            DisposeCore(true);
+        }
+
+        private void DisposeCore(bool notifyManager)
+        {
             _entries.Clear();
             AllProxies = new SPCRJointDynamicsCollider[0];
             SurfaceColliderCount = 0;
             _surfaceColliders = new SurfaceColliderInfo[0];
             _surfaceColliderIsLimb = new bool[0];
+            _sharedLimbColliders = EmptySurfaceColliders;
+            InvalidateSharedLimbSlice();
+            LastTickFrame = -1;
+            _lastTickKey = PoolGeometryFreshnessKey.Invalid;
             IsInitialized = false;
             if (_containerGo != null)
             {
                 UnityEngine.Object.DestroyImmediate(_containerGo);
                 _containerGo = null;
+            }
+            if (notifyManager)
+            {
+                SkirtSurfaceDeformManager.NotifyPoolDisposed(this);
             }
         }
     }
