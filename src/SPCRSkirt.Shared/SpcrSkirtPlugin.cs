@@ -265,11 +265,13 @@ namespace SPCRSkirt
             KoikatuAPI.Quitting -= OnGameQuitting;
             SpcrSkirtPipelineRunner.DestroyInstance();
             SkirtSurfaceDeformManager.DestroyInstance();
+            SkirtMeshCloneLease.PurgeRetiredClonesIfSafe(reason);
             SkirtDeformParallel.Shutdown();
         }
 
         private void Update()
         {
+            SkirtMeshCloneLease.PurgeRetiredClonesIfSafe();
             if (!_shutdownDone && !SpcrSkirtPipelineRunner.IsCreated)
             {
                 Log?.LogWarning("[Pipeline] SpcrSkirtPipelineRunner was missing; re-creating.");

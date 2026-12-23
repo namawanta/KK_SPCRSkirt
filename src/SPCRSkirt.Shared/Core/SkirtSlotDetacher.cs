@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SPCRSkirt.Config;
+using SPCRSkirt.Deform;
 using UnityEngine;
 
 namespace SPCRSkirt.Core
@@ -120,20 +121,7 @@ namespace SPCRSkirt.Core
             var bindPoses = new Dictionary<Transform, Matrix4x4>();
             for (int r = 0; r < requestedRenderers.Count; r++)
             {
-                var smr = requestedRenderers[r];
-                if (smr == null || smr.sharedMesh == null) continue;
-                var bones = smr.bones;
-                var poses = smr.sharedMesh.bindposes;
-                if (bones == null || poses == null) continue;
-                int count = Mathf.Min(bones.Length, poses.Length);
-                for (int b = 0; b < count; b++)
-                {
-                    var bone = bones[b];
-                    if (bone != null && !bindPoses.ContainsKey(bone))
-                    {
-                        bindPoses[bone] = poses[b];
-                    }
-                }
+                SkirtSmrSnapshot.CollectPose(requestedRenderers[r], bindPoses);
             }
 
             // Collect all needed cf_j_sk_* / cm_j_sk_* bones (referenced + their skirt-bone ancestors).
@@ -756,7 +744,7 @@ namespace SPCRSkirt.Core
             for (int r = 0; r < renderers.Length; r++)
             {
                 var smr = renderers[r];
-                if (smr == null || smr.sharedMesh == null) continue;
+                if (smr == null) continue;
                 if (!includeInactiveRenderers && !smr.enabled) continue;
                 // B1: 入れ子スロット（ON 衣装配下の OFF アクセサリ等）の SMR は最近接境界で除外する。
                 if (boundaryMap != null && expectedOwner.IsValid)
@@ -764,65 +752,48 @@ namespace SPCRSkirt.Core
                     var smrOwner = boundaryMap.ResolveNearestOwner(smr.transform, t => t != null ? t.parent : null);
                     if (smrOwner != expectedOwner) continue;
                 }
-                var bones = smr.bones;
-                if (bones == null || bones.Length == 0) continue;
-
-                Mesh mesh = smr.sharedMesh;
+                if (!SkirtSmrSnapshot.TryReadDepth(smr, out var bones, out var weights)) continue;
                 var candidateBones = new List<Transform>();
-
-                if (mesh.isReadable)
+                if (weights != null)
                 {
-                    var weights = mesh.boneWeights;
-                    if (weights != null && weights.Length > 0)
+                    anyReadable = true;
+                    var used = new bool[bones.Length];
+                    var weakUsed = new bool[bones.Length];
+                    for (int v = 0; v < weights.Length; v++)
                     {
-                        anyReadable = true;
-                        var used = new bool[bones.Length];
-                        var weakUsed = new bool[bones.Length];
-                        for (int v = 0; v < weights.Length; v++)
+                        BoneWeight bw = weights[v];
+                        if ((uint)bw.boneIndex0 < (uint)used.Length)
                         {
-                            BoneWeight bw = weights[v];
-                            if ((uint)bw.boneIndex0 < (uint)used.Length)
-                            {
-                                if (bw.weight0 >= 0.05f) used[bw.boneIndex0] = true;
-                                else if (bw.weight0 > 0f) weakUsed[bw.boneIndex0] = true;
-                            }
-                            if ((uint)bw.boneIndex1 < (uint)used.Length)
-                            {
-                                if (bw.weight1 >= 0.05f) used[bw.boneIndex1] = true;
-                                else if (bw.weight1 > 0f) weakUsed[bw.boneIndex1] = true;
-                            }
-                            if ((uint)bw.boneIndex2 < (uint)used.Length)
-                            {
-                                if (bw.weight2 >= 0.05f) used[bw.boneIndex2] = true;
-                                else if (bw.weight2 > 0f) weakUsed[bw.boneIndex2] = true;
-                            }
-                            if ((uint)bw.boneIndex3 < (uint)used.Length)
-                            {
-                                if (bw.weight3 >= 0.05f) used[bw.boneIndex3] = true;
-                                else if (bw.weight3 > 0f) weakUsed[bw.boneIndex3] = true;
-                            }
+                            if (bw.weight0 >= 0.05f) used[bw.boneIndex0] = true;
+                            else if (bw.weight0 > 0f) weakUsed[bw.boneIndex0] = true;
                         }
-                        for (int b = 0; b < bones.Length; b++)
+                        if ((uint)bw.boneIndex1 < (uint)used.Length)
                         {
-                            if (bones[b] == null || !IsBodySkirtBoneName(bones[b].name)) continue;
-                            if (used[b])
-                            {
-                                candidateBones.Add(bones[b]);
-                            }
-                            else if (weakUsed[b])
-                            {
-                                weakSkirtBones.Add(bones[b]);
-                                if (!requireDepthOneOrMore) candidateBones.Add(bones[b]);
-                            }
+                            if (bw.weight1 >= 0.05f) used[bw.boneIndex1] = true;
+                            else if (bw.weight1 > 0f) weakUsed[bw.boneIndex1] = true;
+                        }
+                        if ((uint)bw.boneIndex2 < (uint)used.Length)
+                        {
+                            if (bw.weight2 >= 0.05f) used[bw.boneIndex2] = true;
+                            else if (bw.weight2 > 0f) weakUsed[bw.boneIndex2] = true;
+                        }
+                        if ((uint)bw.boneIndex3 < (uint)used.Length)
+                        {
+                            if (bw.weight3 >= 0.05f) used[bw.boneIndex3] = true;
+                            else if (bw.weight3 > 0f) weakUsed[bw.boneIndex3] = true;
                         }
                     }
-                    else
+                    for (int b = 0; b < bones.Length; b++)
                     {
-                        anyUnreadable = true;
-                        for (int b = 0; b < bones.Length; b++)
+                        if (bones[b] == null || !IsBodySkirtBoneName(bones[b].name)) continue;
+                        if (used[b])
                         {
-                            if (bones[b] != null && IsBodySkirtBoneName(bones[b].name))
-                                candidateBones.Add(bones[b]);
+                            candidateBones.Add(bones[b]);
+                        }
+                        else if (weakUsed[b])
+                        {
+                            weakSkirtBones.Add(bones[b]);
+                            if (!requireDepthOneOrMore) candidateBones.Add(bones[b]);
                         }
                     }
                 }
@@ -906,13 +877,8 @@ namespace SPCRSkirt.Core
             bool excludedByInclude,
             bool isHiddenProtectionOnly)
         {
-            if (isExcludedNonSlotHierarchy || smr == null || smr.sharedMesh == null) return;
-            var bones = smr.bones;
-            if (bones == null || bones.Length == 0) return;
-
-            Mesh mesh = smr.sharedMesh;
-            BoneWeight[] weights = mesh.isReadable ? mesh.boneWeights : null;
-            bool hasReadableWeights = weights != null && weights.Length > 0;
+            if (isExcludedNonSlotHierarchy || !SkirtSmrSnapshot.TryReadDepth(smr, out var bones, out var weights)) return;
+            bool hasReadableWeights = weights != null;
 
             var candidateBones = SkirtDetectionMergeLogic.CollectProtectedSkirtBonesFromSmr(
                 isExcludedNonSlotHierarchy,

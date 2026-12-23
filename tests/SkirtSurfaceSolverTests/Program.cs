@@ -129,6 +129,7 @@ internal static partial class Program
         TestFkLifecycleAd5();
         Console.WriteLine("== (ad6) L1 diagnostics, Settle, no-integration and branch counts ==");
         TestL1DiagnosticsAd6();
+        TestTrack1b2bAe();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

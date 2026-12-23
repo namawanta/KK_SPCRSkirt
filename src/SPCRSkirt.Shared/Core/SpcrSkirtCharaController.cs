@@ -9,6 +9,7 @@ using ExtensibleSaveFormat;
 using SPCRSkirt.Collider;
 using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
+using SPCRSkirt.Deform;
 using SPCRSkirt.Hooks;
 using KKAPI;
 using KKAPI.Chara;
@@ -517,6 +518,7 @@ namespace SPCRSkirt.Core
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
             Outfit.Change();
+            SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnOutfitWillChange");
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             _pendingLiveGrabSnapshots = null;
             Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
@@ -1060,7 +1062,7 @@ namespace SPCRSkirt.Core
                 for (int i = 0; i < groups.Count; i++)
                 {
                     var g = groups[i];
-                    var inst = new SkirtSpcrInstance();
+                    var inst = new SkirtSpcrInstance { OutfitGeneration = Outfit.Generation };
                     _instances.Add(inst);
                     if (g != null && g.DetachedHandle != null)
                     {
@@ -3372,6 +3374,7 @@ namespace SPCRSkirt.Core
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
+            SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnDestroy");
             _initialBonePoseCache.Clear();
             _cachedGrabBodyBoneRoot = null;
             _pendingLiveGrabSnapshots = null;

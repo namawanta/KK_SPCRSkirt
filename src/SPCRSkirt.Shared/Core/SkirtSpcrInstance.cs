@@ -17,6 +17,9 @@ namespace SPCRSkirt.Core
 
     public class SkirtSpcrInstance
     {
+        internal int OutfitGeneration { get; set; }
+        private bool _retryMeshReservation;
+        private bool _retryWeightReservation;
         private static readonly MethodInfo DynamicBoneInitTransformsMethod =
             typeof(DynamicBone).GetMethod("InitTransforms", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo DynamicBoneParticlesField =
@@ -623,7 +626,7 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown) return false;
             float next = GetWeightCleanupStrength(config);
-            if (float.IsNaN(_appliedWeightCleanupStrength)) return true;
+            if (float.IsNaN(_appliedWeightCleanupStrength) || _retryWeightReservation) return true;
             return GctValueGate.FloatChanged(_appliedWeightCleanupStrength, next);
         }
 
@@ -634,6 +637,7 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown || Controller == null || _group == null) return false;
             _appliedWeightCleanupStrength = strength;
+            _retryWeightReservation = false;
             if (strength <= 0f)
             {
                 DisposeWeightCleaners();
@@ -654,7 +658,7 @@ namespace SPCRSkirt.Core
             for (int i = _weightCleaners.Count - 1; i >= 0; i--)
                 if (!renderers.Contains(_weightCleaners[i].Renderer))
                 {
-                    _weightCleaners[i].Dispose();
+                    DisposeCleaner(_weightCleaners[i]);
                     _weightCleaners.RemoveAt(i);
                 }
             int priority = GetDeformerPriority(_group);
@@ -664,35 +668,51 @@ namespace SPCRSkirt.Core
                 var smr = renderers[i];
                 if (smr == null) continue;
                 SkirtMeshWeightCleaner cleaner = null;
-                for (int c = 0; c < _weightCleaners.Count; c++)
-                    if (_weightCleaners[c].Renderer == smr) { cleaner = _weightCleaners[c]; break; }
-                if (cleaner == null)
+                try
                 {
-                    cleaner = new SkirtMeshWeightCleaner();
-                    _weightCleaners.Add(cleaner);
+                    for (int c = 0; c < _weightCleaners.Count; c++)
+                        if (_weightCleaners[c].Renderer == smr) { cleaner = _weightCleaners[c]; break; }
+                    if (cleaner == null)
+                    {
+                        cleaner = new SkirtMeshWeightCleaner();
+                        _weightCleaners.Add(cleaner);
+                    }
+                    string skipped;
+                    cleaner.Apply(
+                        smr,
+                        cleaner,
+                        GroupId,
+                        priority,
+                        _movableBones,
+                        _movableBoneDepths,
+                        protectedSister,
+                        objBodyBone,
+                        strength,
+                        OutfitGeneration,
+                        out skipped);
+                    if (cleaner.LastApplied) anyApplied = true;
+                    else if (skipped == "retired-queue-full") _retryWeightReservation = true;
                 }
-                string skipped;
-                cleaner.Apply(
-                    smr,
-                    cleaner,
-                    GroupId,
-                    priority,
-                    _movableBones,
-                    _movableBoneDepths,
-                    protectedSister,
-                    objBodyBone,
-                    strength,
-                    out skipped);
-                if (cleaner.LastApplied) anyApplied = true;
+                catch (System.Exception ex)
+                {
+                    DisposeCleaner(cleaner);
+                    SpcrSkirtPlugin.Log?.LogWarning("[WeightCleanup] SMR skipped: " + ex);
+                }
             }
             return anyApplied;
+        }
+
+        private static void DisposeCleaner(SkirtMeshWeightCleaner cleaner)
+        {
+            try { cleaner?.Dispose(); }
+            catch (System.Exception ex) { SpcrSkirtPlugin.Log?.LogWarning("[WeightCleanup] Release failed: " + ex); }
         }
 
         public void DisposeWeightCleaners()
         {
             for (int i = 0; i < _weightCleaners.Count; i++)
             {
-                _weightCleaners[i]?.Dispose();
+                DisposeCleaner(_weightCleaners[i]);
             }
             _weightCleaners.Clear();
         }
@@ -702,6 +722,7 @@ namespace SPCRSkirt.Core
             if (sb == null) return;
             float strength = float.IsNaN(_appliedWeightCleanupStrength) ? 0f : _appliedWeightCleanupStrength;
             sb.AppendLine($"    WeightCleanup: Strength={strength:F2} Cleaners={_weightCleaners.Count}");
+            SkirtMeshCloneLease.AppendDiagnostics(sb);
             for (int i = 0; i < _weightCleaners.Count; i++)
             {
                 var cleaner = _weightCleaners[i];
@@ -723,6 +744,7 @@ namespace SPCRSkirt.Core
                 return;
 
             _deformersBuiltForCurrentConfig = true;
+            _retryMeshReservation = false;
 
             var drivenBones = new HashSet<Transform>();
             for (int i = 0; i < Controller.PointTbl.Length; i++)
@@ -741,42 +763,59 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < renderers.Count; i++)
             {
                 var smr = renderers[i];
-                if (!HasDrivenBoneWeight(smr, drivenBones))
-                {
-                    skipped++;
-                    continue;
-                }
-
                 var deformer = new SkirtMeshDeformer();
+                SkirtSurfaceDeformManager.Registration registration = null;
                 bool retained = false;
                 try
                 {
-                    if (!deformer.Initialize(smr, drivenBones, chaControl))
+                    if (!SkirtMeshCloneLease.TrySource(smr, OutfitGeneration, out var lease, out var original, out var reason))
+                        continue;
+                    int priority = GetDeformerPriority(group);
+                    var previous = SkirtSurfaceDeformManager.FindOwner(smr);
+                    if (previous != null && previous.Priority >= priority && previous.Deformer.IsValid) continue;
+                    var source = lease == null ? original : lease.Source;
+                    var snapshot = SkirtSmrSnapshot.ReadLayer2(smr, original, source, out reason);
+                    if (snapshot == null || !HasDrivenBoneWeight(snapshot, drivenBones) ||
+                        !deformer.Initialize(smr, snapshot, drivenBones, chaControl)) continue;
+
+                    // No mutation of the previous registration until the whole candidate is ready.
+                    if (!SkirtMeshCloneLease.TryRegister(smr, OutfitGeneration, original, source,
+                        () => previous == null || previous.Owner.ReleaseRegistration(previous),
+                        acquired =>
+                        {
+                            registration = SkirtSurfaceDeformManager.Register(
+                                this, deformer, _colliderBridge, Controller, config, chaControl, priority);
+                            _deformers.Add(deformer);
+                            _deformerRegistrations.Add(registration);
+                            deformer.Attach(acquired);
+                        }, out reason))
                     {
-                        skipped++;
+                        if (reason == "retired-queue-full")
+                        {
+                            _retryMeshReservation = true;
+                            SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] " + reason);
+                        }
                         continue;
                     }
-                    if (_pausedForFk)
-                    {
-                        deformer.SetPaused(true);
-                    }
-                    var registration = SkirtSurfaceDeformManager.Register(
-                        deformer, _colliderBridge, Controller, config, chaControl, GetDeformerPriority(group));
-                    if (registration == null)
-                    {
-                        skipped++;
-                        continue;
-                    }
-                    _deformers.Add(deformer);
-                    _deformerRegistrations.Add(registration);
-                    retained = true;
+                    if (_pausedForFk) deformer.SetPaused(true);
+                    if (!deformer.IsValid) continue;
                     if (createdNames.Length > 0) createdNames.Append(", ");
                     createdNames.Append(smr.gameObject.name);
                     created++;
+                    retained = true;
+                }
+                catch (System.Exception ex)
+                {
+                    SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] SMR skipped: " + ex);
                 }
                 finally
                 {
-                    if (!retained) deformer.Dispose();
+                    if (!retained)
+                    {
+                        skipped++;
+                        if (registration != null) ReleaseRegistration(registration);
+                        else DisposeDeformer(deformer);
+                    }
                 }
             }
 
@@ -889,20 +928,7 @@ namespace SPCRSkirt.Core
                 var bindPoses = new Dictionary<Transform, Matrix4x4>();
                 for (int r = 0; r < renderers.Count; r++)
                 {
-                    var smr = renderers[r];
-                    if (smr == null || smr.sharedMesh == null) continue;
-                    var bones = smr.bones;
-                    var poses = smr.sharedMesh.bindposes;
-                    if (bones == null || poses == null) continue;
-                    int count = Mathf.Min(bones.Length, poses.Length);
-                    for (int b = 0; b < count; b++)
-                    {
-                        var bone = bones[b];
-                        if (bone != null && !bindPoses.ContainsKey(bone))
-                        {
-                            bindPoses[bone] = poses[b];
-                        }
-                    }
+                    SkirtSmrSnapshot.CollectPose(renderers[r], bindPoses);
                 }
 
                 if (bindPoses.Count > 0)
@@ -1048,17 +1074,10 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private static bool HasDrivenBoneWeight(SkinnedMeshRenderer smr, HashSet<Transform> drivenBones)
+        private static bool HasDrivenBoneWeight(SkirtSmrSnapshot snapshot, HashSet<Transform> drivenBones)
         {
-            if (smr == null || smr.sharedMesh == null || !smr.sharedMesh.isReadable) return false;
-
-            Transform[] bones = smr.bones;
-            Matrix4x4[] bindposes = smr.sharedMesh.bindposes;
-            if (bones == null || bindposes == null || bones.Length == 0 || bones.Length != bindposes.Length)
-                return false;
-
-            BoneWeight[] weights = smr.sharedMesh.boneWeights;
-            if (weights == null || weights.Length == 0) return false;
+            var bones = snapshot.Bones;
+            var weights = snapshot.Weights;
 
             var drivenIndex = new bool[bones.Length];
             bool anyDriven = false;
@@ -1131,21 +1150,45 @@ namespace SPCRSkirt.Core
             }
         }
 
+        private static bool DisposeDeformer(SkirtMeshDeformer deformer)
+        {
+            try
+            {
+                bool restored = deformer.ReleasePublication();
+                deformer.Dispose();
+                return restored;
+            }
+            catch (System.Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Release failed: " + ex);
+                return false;
+            }
+        }
+
+        private bool ReleaseRegistration(SkirtSurfaceDeformManager.Registration registration)
+        {
+            bool released = false;
+            try { SkirtSurfaceDeformManager.Unregister(registration.Deformer); }
+            catch (System.Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Unregister failed: " + ex);
+                return false;
+            }
+            finally
+            {
+                _deformerRegistrations.Remove(registration);
+                _deformers.Remove(registration.Deformer);
+                released = DisposeDeformer(registration.Deformer);
+            }
+            return released;
+        }
+
         public void DisposeDeformers()
         {
             _deformersBuiltForCurrentConfig = false;
-
-            for (int i = 0; i < _deformerRegistrations.Count; i++)
-            {
-                var registration = _deformerRegistrations[i];
-                if (registration != null) SkirtSurfaceDeformManager.Unregister(registration.Deformer);
-            }
-            _deformerRegistrations.Clear();
-
-            for (int i = 0; i < _deformers.Count; i++)
-            {
-                _deformers[i]?.Dispose();
-            }
+            while (_deformerRegistrations.Count != 0)
+                ReleaseRegistration(_deformerRegistrations[_deformerRegistrations.Count - 1]);
+            for (int i = 0; i < _deformers.Count; i++) DisposeDeformer(_deformers[i]);
             _deformers.Clear();
         }
 
@@ -1162,7 +1205,7 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            if (!_deformersBuiltForCurrentConfig)
+            if (!_deformersBuiltForCurrentConfig || _retryMeshReservation)
             {
                 RebuildDeformers(_chaControl, _group, config);
                 return;
@@ -1179,7 +1222,7 @@ namespace SPCRSkirt.Core
         {
             for (int i = 0; i < _deformers.Count; i++)
             {
-                _deformers[i]?.SetPaused(true);
+                SetFkPause(_deformers[i], true);
             }
         }
 
@@ -1187,10 +1230,22 @@ namespace SPCRSkirt.Core
         {
             for (int i = 0; i < _deformers.Count; i++)
             {
-                var deformer = _deformers[i];
-                if (deformer == null) continue;
-                deformer.ResyncBones();
-                deformer.SetPaused(false);
+                SetFkPause(_deformers[i], false);
+            }
+        }
+
+        private static void SetFkPause(SkirtMeshDeformer deformer, bool paused)
+        {
+            if (deformer == null) return;
+            try
+            {
+                if (!paused) deformer.ResyncBones();
+                deformer.SetPaused(paused);
+            }
+            catch (System.Exception ex)
+            {
+                deformer.SuspendAndReleaseClone();
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] FK suspended: " + ex);
             }
         }
 
@@ -1253,35 +1308,28 @@ namespace SPCRSkirt.Core
             for (int s = 0; s < smrs.Count; s++)
             {
                 var smr = smrs[s];
-                if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
-
-                Transform[] bones = smr.bones;
-                Mesh mesh = smr.sharedMesh;
-                if (mesh != null && mesh.isReadable)
+                if (!SkirtSmrSnapshot.TryReadDepth(smr, out var bones, out var weights)) continue;
+                if (weights != null)
                 {
-                    BoneWeight[] weights = mesh.boneWeights;
-                    if (weights != null && weights.Length > 0)
+                    var used = new bool[bones.Length];
+                    for (int v = 0; v < weights.Length; v++)
                     {
-                        var used = new bool[bones.Length];
-                        for (int v = 0; v < weights.Length; v++)
-                        {
-                            BoneWeight bw = weights[v];
-                            if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
-                            if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
-                            if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
-                            if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
-                        }
-                        for (int b = 0; b < bones.Length; b++)
-                        {
-                            if (used[b] && bones[b] != null)
-                            {
-                                readableWeightedBones.Add(bones[b]);
-                                hasReadableWeightInfo = true;
-                                hasAnyBoneBinding = true;
-                            }
-                        }
-                        continue;
+                        BoneWeight bw = weights[v];
+                        if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
+                        if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
+                        if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
+                        if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
                     }
+                    for (int b = 0; b < bones.Length; b++)
+                    {
+                        if (used[b] && bones[b] != null)
+                        {
+                            readableWeightedBones.Add(bones[b]);
+                            hasReadableWeightInfo = true;
+                            hasAnyBoneBinding = true;
+                        }
+                    }
+                    continue;
                 }
 
                 // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
@@ -2089,7 +2137,7 @@ namespace SPCRSkirt.Core
                 DisposeDeformers();
                 return;
             }
-            if (forceRebuildDeformers || !_deformersBuiltForCurrentConfig)
+            if (forceRebuildDeformers || !_deformersBuiltForCurrentConfig || _retryMeshReservation)
             {
                 RebuildDeformers(_chaControl, _group, cfg);
                 ResetDeformerResiduals();

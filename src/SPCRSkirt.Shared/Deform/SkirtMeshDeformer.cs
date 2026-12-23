@@ -28,52 +28,6 @@ namespace SPCRSkirt.Deform
             public float PinchSharpness;
         }
 
-        private struct Mat3x4
-        {
-            public float M00, M01, M02, M03;
-            public float M10, M11, M12, M13;
-            public float M20, M21, M22, M23;
-
-            public Mat3x4(Matrix4x4 m)
-            {
-                M00 = m.m00; M01 = m.m01; M02 = m.m02; M03 = m.m03;
-                M10 = m.m10; M11 = m.m11; M12 = m.m12; M13 = m.m13;
-                M20 = m.m20; M21 = m.m21; M22 = m.m22; M23 = m.m23;
-            }
-
-            public Vector3 MultiplyPoint(Vector3 p)
-            {
-                return new Vector3(
-                    M00 * p.x + M01 * p.y + M02 * p.z + M03,
-                    M10 * p.x + M11 * p.y + M12 * p.z + M13,
-                    M20 * p.x + M21 * p.y + M22 * p.z + M23);
-            }
-
-            public Vec3f AxisX { get { return new Vec3f(M00, M10, M20); } }
-            public Vec3f AxisY { get { return new Vec3f(M01, M11, M21); } }
-            public Vec3f AxisZ { get { return new Vec3f(M02, M12, M22); } }
-
-            public float MaxColumnLength
-            {
-                get
-                {
-                    float lx = M00 * M00 + M10 * M10 + M20 * M20;
-                    float ly = M01 * M01 + M11 * M11 + M21 * M21;
-                    float lz = M02 * M02 + M12 * M12 + M22 * M22;
-                    float m = lx > ly ? lx : ly;
-                    if (lz > m) m = lz;
-                    return (float)Math.Sqrt(m);
-                }
-            }
-
-            public bool StrictEquals(Mat3x4 o)
-            {
-                return M00 == o.M00 && M01 == o.M01 && M02 == o.M02 && M03 == o.M03
-                    && M10 == o.M10 && M11 == o.M11 && M12 == o.M12 && M13 == o.M13
-                    && M20 == o.M20 && M21 == o.M21 && M22 == o.M22 && M23 == o.M23;
-            }
-        }
-
         private const float WeldPositionEpsilonSq = 1e-10f;
         private const float NormalWeldCosThreshold = 0.8660254f;
         private const float SoftMaskLow = 0.05f;
@@ -270,57 +224,20 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        public bool Initialize(SkinnedMeshRenderer smr, HashSet<Transform> drivenSkirtBones, ChaControl chaControl)
+        internal bool Initialize(SkinnedMeshRenderer smr, SkirtSmrSnapshot snapshot,
+            HashSet<Transform> drivenSkirtBones, ChaControl chaControl)
         {
             Dispose();
-
-            if (smr == null)
-                return Fail("SkinnedMeshRenderer is null.");
-            _smr = smr;
-            Mesh mesh = smr.sharedMesh;
-            if (mesh == null)
-                return Fail("sharedMesh is null.");
-            if (!mesh.isReadable)
-                return Fail("sharedMesh is not readable.");
-            if (MeshNameConflicts(mesh))
-                return Fail("sharedMesh is owned by an external deformer.");
-
-            int vertexCount = mesh.vertexCount;
-            if (vertexCount < 3 || vertexCount > 65535)
-                return Fail("Unsupported vertex count: " + vertexCount);
-
-            Transform[] bones = smr.bones;
-            Matrix4x4[] bindposes = mesh.bindposes;
-            if (bones == null || bones.Length == 0 || bindposes == null || bindposes.Length != bones.Length)
-                return Fail("bones/bindposes mismatch.");
-
-            Vector3[] vertices = mesh.vertices;
-            Vector3[] normals = mesh.normals;
-            BoneWeight[] boneWeights = mesh.boneWeights;
-            int[] triangles = mesh.triangles;
-
-            if (vertices == null || vertices.Length != vertexCount ||
-                normals == null || normals.Length != vertexCount ||
-                boneWeights == null || boneWeights.Length != vertexCount ||
-                triangles == null || triangles.Length % 3 != 0)
-            {
-                return Fail("mesh attribute arrays are inconsistent.");
-            }
-
-            if (drivenSkirtBones == null || drivenSkirtBones.Count == 0)
-                return Fail("drivenSkirtBones is empty.");
-
-            for (int i = 0; i < vertexCount; i++)
-            {
-                if (!IsFinite(vertices[i]) || !IsFinite(normals[i]))
-                    return Fail("non-finite vertex/normal detected.");
-            }
-
             _smr = smr;
             _chaControl = chaControl;
-            _originalMesh = mesh;
-            _lease = SkirtMeshCloneLease.Find(smr);
-            if (_lease != null) _lease.AddDeformerRef();
+            var mesh = _originalMesh = snapshot.Mesh;
+            var bones = snapshot.Bones;
+            var bindposes = snapshot.Bindposes;
+            var vertices = snapshot.Vertices;
+            var normals = snapshot.Normals;
+            var triangles = snapshot.Triangles;
+            var boneWeights = snapshot.Weights;
+            int vertexCount = vertices.Length;
             _bones = bones;
             _bindposes = bindposes;
             _boneCount = bones.Length;
@@ -329,7 +246,7 @@ namespace SPCRSkirt.Deform
             _triangleCount = triangles.Length / 3;
             _origVertices = vertices;
             _origNormals = normals;
-            _origTangents = mesh.tangents;
+            _origTangents = snapshot.Tangents;
             if (_origTangents == null || _origTangents.Length != vertexCount)
                 _origTangents = null;
             _blendShapeCount = mesh.blendShapeCount;
@@ -390,14 +307,11 @@ namespace SPCRSkirt.Deform
             BuildNormalWeld(vertices, normals, triangles);
             if (_hasBlendShapes) InitializeBlendShapes();
             BuildClusters(boneWeights);
-            BuildUsedBones(boneWeights);
+            BuildUsedBones(snapshot.Used);
             BuildBoneAnchorGroups();
 
             _boneMatrices = new Mat3x4[_boneCount];
-            for (int b = 0; b < _boneCount; b++)
-            {
-                _boneMatrices[b] = new Mat3x4(bones[b] != null ? bones[b].localToWorldMatrix * bindposes[b] : Matrix4x4.identity);
-            }
+            if (!UpdateBoneMatrices()) return Fail("invalid initial bone matrix");
 
             AllocateWorkArrays();
             BuildSurfacePairs();
@@ -714,44 +628,14 @@ namespace SPCRSkirt.Deform
             float w2 = bw.weight2;
             float w3 = bw.weight3;
 
-            if (b0 < 0 || b0 >= _boneCount || !IsFiniteWeight(w0)) w0 = 0f;
-            if (b1 < 0 || b1 >= _boneCount || !IsFiniteWeight(w1)) w1 = 0f;
-            if (b2 < 0 || b2 >= _boneCount || !IsFiniteWeight(w2)) w2 = 0f;
-            if (b3 < 0 || b3 >= _boneCount || !IsFiniteWeight(w3)) w3 = 0f;
-
-            if (w0 < 0f) w0 = 0f;
-            if (w1 < 0f) w1 = 0f;
-            if (w2 < 0f) w2 = 0f;
-            if (w3 < 0f) w3 = 0f;
-
-            float sum = w0 + w1 + w2 + w3;
-            if (sum <= 1e-6f)
-            {
-                _groupBone0[g] = _groupBone[g];
-                _groupBone1[g] = 0;
-                _groupBone2[g] = 0;
-                _groupBone3[g] = 0;
-                _groupWeight0[g] = 1f;
-                _groupWeight1[g] = 0f;
-                _groupWeight2[g] = 0f;
-                _groupWeight3[g] = 0f;
-                return;
-            }
-
-            float inverse = 1f / sum;
             _groupBone0[g] = b0;
             _groupBone1[g] = b1;
             _groupBone2[g] = b2;
             _groupBone3[g] = b3;
-            _groupWeight0[g] = w0 * inverse;
-            _groupWeight1[g] = w1 * inverse;
-            _groupWeight2[g] = w2 * inverse;
-            _groupWeight3[g] = w3 * inverse;
-        }
-
-        private static bool IsFiniteWeight(float w)
-        {
-            return !float.IsNaN(w) && !float.IsInfinity(w);
+            _groupWeight0[g] = w0;
+            _groupWeight1[g] = w1;
+            _groupWeight2[g] = w2;
+            _groupWeight3[g] = w3;
         }
 
         private void BuildClusters(BoneWeight[] boneWeights)
@@ -847,22 +731,8 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private void BuildUsedBones(BoneWeight[] boneWeights)
+        private void BuildUsedBones(bool[] used)
         {
-            bool[] used = new bool[_boneCount];
-            for (int g = 0; g < _groupCount; g++)
-            {
-                if (!_isMovableGroup[g]) continue;
-                for (int e = _posRowStart[g]; e < _posRowStart[g + 1]; e++)
-                {
-                    BoneWeight bw = boneWeights[_posRowIdx[e]];
-                    if (bw.weight0 > 0f) used[bw.boneIndex0] = true;
-                    if (bw.weight1 > 0f) used[bw.boneIndex1] = true;
-                    if (bw.weight2 > 0f) used[bw.boneIndex2] = true;
-                    if (bw.weight3 > 0f) used[bw.boneIndex3] = true;
-                }
-            }
-
             int n = 0;
             for (int b = 0; b < _boneCount; b++) if (used[b]) n++;
             _usedBones = new int[n];
@@ -1149,7 +1019,13 @@ namespace SPCRSkirt.Deform
 
         public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
-            if (!IsValid || _smr == null || cfg == null) return;
+            if (!IsValid || cfg == null) return;
+            // Identity only in steady state. In-place renames are detected at the next classification.
+            if (_lease == null || !_lease.MatchesDisplay())
+            {
+                SuspendAndReleaseClone();
+                return;
+            }
 
             if (forceResetResidual)
             {
@@ -1165,21 +1041,6 @@ namespace SPCRSkirt.Deform
             if (_chaControl != null && !_chaControl.visibleAll)
                 return;
 
-            if (_clone != null)
-            {
-                if (_smr.sharedMesh != _clone)
-                {
-                    SuspendAndReleaseClone();
-                    return;
-                }
-            }
-            else if (_smr.sharedMesh == null || MeshNameConflicts(_smr.sharedMesh))
-            {
-                State = DeformState.Suspended;
-                IsValid = false;
-                return;
-            }
-
             if (_hasBlendShapes && UpdateBlendShapeOffsets(false))
             {
                 _forceUploadOnce = true;
@@ -1189,7 +1050,11 @@ namespace SPCRSkirt.Deform
                 ? _chaControl.transform.position
                 : (_smr != null ? _smr.transform.position : _bodyCenter);
 
-            UpdateBoneMatrices();
+            if (!UpdateBoneMatrices())
+            {
+                SuspendAndReleaseClone();
+                return;
+            }
             SyncGrabAnchors();
             _frameColliders = colliders;
             _frameColliderCount = colliderCount;
@@ -1216,17 +1081,9 @@ namespace SPCRSkirt.Deform
             FinalizeUpload(cfg);
         }
 
-        private void UpdateBoneMatrices()
+        private bool UpdateBoneMatrices()
         {
-            for (int i = 0; i < _usedBones.Length; i++)
-            {
-                int b = _usedBones[i];
-                Transform tr = _bones[b];
-                if (tr == null) continue;
-                Matrix4x4 m = tr.localToWorldMatrix * _bindposes[b];
-                var next = new Mat3x4(m);
-                _boneMatrices[b] = next;
-            }
+            return Mat3x4.UpdateBoneMatrices(_bones, _bindposes, _usedBones, _boneMatrices);
         }
 
         private bool HasActiveGrabInput()
@@ -1567,35 +1424,9 @@ namespace SPCRSkirt.Deform
 
         private Mat3x4 GetGroupSkinMatrix(int g)
         {
-            float w0 = _groupWeight0[g];
-            float w1 = _groupWeight1[g];
-            float w2 = _groupWeight2[g];
-            float w3 = _groupWeight3[g];
-
-            if (w1 <= 0f && w2 <= 0f && w3 <= 0f)
-            {
-                return _boneMatrices[_groupBone0[g]];
-            }
-
-            Mat3x4 a = _boneMatrices[_groupBone0[g]];
-            Mat3x4 b = _boneMatrices[_groupBone1[g]];
-            Mat3x4 c = _boneMatrices[_groupBone2[g]];
-            Mat3x4 d = _boneMatrices[_groupBone3[g]];
-
-            Mat3x4 m;
-            m.M00 = a.M00 * w0 + b.M00 * w1 + c.M00 * w2 + d.M00 * w3;
-            m.M01 = a.M01 * w0 + b.M01 * w1 + c.M01 * w2 + d.M01 * w3;
-            m.M02 = a.M02 * w0 + b.M02 * w1 + c.M02 * w2 + d.M02 * w3;
-            m.M03 = a.M03 * w0 + b.M03 * w1 + c.M03 * w2 + d.M03 * w3;
-            m.M10 = a.M10 * w0 + b.M10 * w1 + c.M10 * w2 + d.M10 * w3;
-            m.M11 = a.M11 * w0 + b.M11 * w1 + c.M11 * w2 + d.M11 * w3;
-            m.M12 = a.M12 * w0 + b.M12 * w1 + c.M12 * w2 + d.M12 * w3;
-            m.M13 = a.M13 * w0 + b.M13 * w1 + c.M13 * w2 + d.M13 * w3;
-            m.M20 = a.M20 * w0 + b.M20 * w1 + c.M20 * w2 + d.M20 * w3;
-            m.M21 = a.M21 * w0 + b.M21 * w1 + c.M21 * w2 + d.M21 * w3;
-            m.M22 = a.M22 * w0 + b.M22 * w1 + c.M22 * w2 + d.M22 * w3;
-            m.M23 = a.M23 * w0 + b.M23 * w1 + c.M23 * w2 + d.M23 * w3;
-            return m;
+            return Mat3x4.GetGroupSkinMatrix(_boneMatrices,
+                _groupBone0[g], _groupBone1[g], _groupBone2[g], _groupBone3[g],
+                _groupWeight0[g], _groupWeight1[g], _groupWeight2[g], _groupWeight3[g]);
         }
 
 
@@ -1972,11 +1803,22 @@ namespace SPCRSkirt.Deform
 
         private void EnsureClone()
         {
-            _clone = UnityEngine.Object.Instantiate(_originalMesh);
-            _clone.name = _originalMesh.name + " [SPCRSurfaceDeform]";
-            _clone.hideFlags = HideFlags.DontSave;
-            _clone.MarkDynamic();
-            _smr.sharedMesh = _clone;
+            if (!_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
+            var clone = UnityEngine.Object.Instantiate(_originalMesh);
+            try
+            {
+                clone.name = _originalMesh.name + " [SPCRSurfaceDeform]";
+                clone.hideFlags = HideFlags.DontSave;
+                clone.MarkDynamic();
+            }
+            catch
+            {
+                UnityEngine.Object.Destroy(clone);
+                throw;
+            }
+            _clone = clone;
+            if (!_lease.PublishDeformer(clone)) { SuspendAndReleaseClone(); return; }
+            RefreshBlendCache();
             _boundsOwned = false;
             _boundsForeign = false;
         }
@@ -2216,25 +2058,36 @@ namespace SPCRSkirt.Deform
             _boundsOwned = false;
         }
 
+        internal void Attach(SkirtMeshCloneLease lease)
+        {
+            _originalLocalBounds = _smr.localBounds;
+            RefreshBlendCache();
+            _lease = lease;
+        }
+
+        private void RefreshBlendCache()
+        {
+            if (_hasBlendShapes && UpdateBlendShapeOffsets(true)) _forceUploadOnce = true;
+        }
+
         public void ResyncBones()
         {
-            if (!IsValid || _smr == null) return;
-
-            Transform[] bones = _smr.bones;
-            if (bones == null || bones.Length != _boneCount) return;
-            _bones = bones;
-            for (int i = 0; i < _usedBones.Length; i++)
+            if (!IsValid) return;
+            if (!_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
+            var snapshot = SkirtSmrSnapshot.ReadLayer2(_smr, _lease.OriginalMesh, _originalMesh, out _);
+            if (snapshot == null || snapshot.Bones.Length != _boneCount)
             {
-                int b = _usedBones[i];
-                Transform tr = _bones[b];
-                if (tr == null) continue;
-                _boneMatrices[b] = new Mat3x4(tr.localToWorldMatrix * _bindposes[b]);
+                SuspendAndReleaseClone();
+                return;
             }
+            _bones = snapshot.Bones;
+            if (!UpdateBoneMatrices()) SuspendAndReleaseClone();
         }
 
         public void SetPaused(bool paused)
         {
             if (!IsValid) return;
+            if (!_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
 
             if (paused)
             {
@@ -2242,7 +2095,7 @@ namespace SPCRSkirt.Deform
                 {
                     ClearGrabInputs();
                     UploadOriginalMesh();
-                    RestoreOriginalMeshReference();
+                    if (!RestoreOriginalMeshReference()) { SuspendAndReleaseClone(); return; }
                     if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
                     if (_localDelta != null) Array.Clear(_localDelta, 0, _groupCount);
                     if (_targetDelta != null) Array.Clear(_targetDelta, 0, _groupCount);
@@ -2256,40 +2109,47 @@ namespace SPCRSkirt.Deform
             else
             {
                 _paused = false;
-                if (_clone != null && _smr != null && _smr.sharedMesh == _originalMesh)
-                {
-                    _smr.sharedMesh = _clone;
-                }
+                if (_clone != null && !_lease.Swap(_clone)) { SuspendAndReleaseClone(); return; }
+                RefreshBlendCache();
             }
         }
 
-        private void RestoreOriginalMeshReference()
+        private bool RestoreOriginalMeshReference()
         {
-            if (_smr != null && _clone != null && _smr.sharedMesh == _clone)
-            {
-                _smr.sharedMesh = _originalMesh;
-            }
+            if (!_lease.Swap(_originalMesh)) return false;
             RestoreBounds();
+            RefreshBlendCache();
+            return true;
         }
 
-        public void MarkOwnershipLost()
+        internal bool ReleasePublication()
         {
-            if (!IsValid) return;
-
-            SuspendAndReleaseClone();
-            State = DeformState.Suspended;
+            var lease = _lease;
+            if (lease == null) return true;
+            bool restored = false;
+            try
+            {
+                restored = RestoreOriginalMeshReference();
+            }
+            catch (Exception)
+            {
+                lease.Retire();
+                return false;
+            }
+            finally
+            {
+                _lease = null;
+                IsValid = false;
+                lease.ReleaseDeformer(_clone);
+                _clone = null;
+            }
+            return restored && !lease.Retired;
         }
 
         public void SuspendAndReleaseClone()
         {
             ClearGrabInputs();
-            RestoreOriginalMeshReference();
-
-            if (_clone != null)
-            {
-                UnityEngine.Object.Destroy(_clone);
-                _clone = null;
-            }
+            ReleasePublication();
 
             _hasResidual = false;
             ActiveVertexCount = 0;
@@ -2305,19 +2165,7 @@ namespace SPCRSkirt.Deform
         public void Dispose()
         {
             ClearGrabInputs();
-            RestoreOriginalMeshReference();
-
-            if (_clone != null)
-            {
-                UnityEngine.Object.Destroy(_clone);
-                _clone = null;
-            }
-
-            if (_lease != null)
-            {
-                _lease.ReleaseDeformer();
-                _lease = null;
-            }
+            ReleasePublication();
 
             _smr = null;
             _chaControl = null;
@@ -2452,9 +2300,7 @@ namespace SPCRSkirt.Deform
 
         public static bool MeshNameConflicts(Mesh mesh)
         {
-            if (mesh == null) return false;
-            if (SkirtSurfaceSolver.IsOwnPluginMeshName(mesh.name)) return false;
-            return SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
+            return mesh != null && SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
         }
 
         private static bool SphereAabbOverlap(Vector3 center, float radius, Vector3 min, Vector3 max)

@@ -34,6 +34,7 @@ namespace SPCRSkirt.Deform
             HashSet<Transform> protectedSisterBones,
             GameObject objBodyBone,
             float strength,
+            int generation,
             out string skippedReason)
         {
             skippedReason = string.Empty;
@@ -58,48 +59,16 @@ namespace SPCRSkirt.Deform
                 return Skip("strength-zero", out skippedReason);
             }
 
-            var existingLease = SkirtMeshCloneLease.Find(smr);
-            Mesh mesh;
-            if (existingLease != null)
-            {
-                if (!existingLease.CanApply(owner, priority, out skippedReason))
-                {
-                    return Skip(skippedReason, out skippedReason);
-                }
-                mesh = existingLease.OriginalMesh;
-            }
-            else
-            {
-                mesh = smr.sharedMesh;
-                if (mesh == null)
-                {
-                    return Skip("sharedMesh-null", out skippedReason);
-                }
-                if (SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name))
-                {
-                    return Skip("external-deformer", out skippedReason);
-                }
-                if (SkirtSurfaceSolver.IsOwnPluginMeshName(mesh.name))
-                {
-                    return Skip("ownership-lost", out skippedReason);
-                }
-            }
-
-            if (mesh == null)
-            {
-                return Skip("sharedMesh-null", out skippedReason);
-            }
-            if (SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name))
-            {
-                return Skip("external-deformer", out skippedReason);
-            }
+            if (!SkirtMeshCloneLease.TrySource(smr, generation, out var existingLease, out var mesh, out skippedReason) ||
+                (existingLease != null && !existingLease.CanApply(owner, priority, out skippedReason)))
+                return Skip(skippedReason, out skippedReason);
             if (!mesh.isReadable)
             {
                 return Skip("not-readable", out skippedReason);
             }
             Transform[] bones = smr.bones;
             var bindposes = mesh.bindposes;
-            if (bones == null || bindposes == null || bones.Length != bindposes.Length)
+            if (!SkirtSmrSnapshot.ValidPose(bones, bindposes))
             {
                 return Skip("bones-bindposes-mismatch", out skippedReason);
             }
@@ -171,18 +140,13 @@ namespace SPCRSkirt.Deform
                 return Skip("attribute-length-mismatch", out skippedReason);
             }
 
+            var live = SkirtSmrSnapshot.LiveBones(bones);
             var cleanWeights = new CleanupBoneWeight[vertexCount];
             for (int v = 0; v < vertexCount; v++)
             {
-                var bw = originalWeights[v];
-                cleanWeights[v].BoneIndex0 = bw.boneIndex0;
-                cleanWeights[v].BoneIndex1 = bw.boneIndex1;
-                cleanWeights[v].BoneIndex2 = bw.boneIndex2;
-                cleanWeights[v].BoneIndex3 = bw.boneIndex3;
-                cleanWeights[v].Weight0 = bw.weight0;
-                cleanWeights[v].Weight1 = bw.weight1;
-                cleanWeights[v].Weight2 = bw.weight2;
-                cleanWeights[v].Weight3 = bw.weight3;
+                cleanWeights[v] = SkirtSmrSnapshot.ToCore(originalWeights[v]);
+                string error = SkirtSmrValidationLogic.ValidateWeight(cleanWeights[v], live, false);
+                if (error != null) return Skip(error, out skippedReason);
             }
 
             var corePositions = new Vec3f[vertexCount];
@@ -209,34 +173,24 @@ namespace SPCRSkirt.Deform
                 return Skip("no-modified-verts", out skippedReason);
             }
 
-            var lease = SkirtMeshCloneLease.Acquire(smr, out skippedReason);
-            if (lease == null)
+            var lease = SkirtMeshCloneLease.Acquire(smr, generation, mesh, out skippedReason);
+            if (lease == null) return Skip(skippedReason, out skippedReason);
+            try
             {
-                return Skip(skippedReason, out skippedReason);
+                if (_lease != null && !ReferenceEquals(_lease, lease)) _lease.ReleaseCleaner(_owner);
+                _lease = lease;
+                string error = SkirtSmrValidationLogic.ValidateCleanupOutput(result, vertexCount, live);
+                if (error != null) return Skip(error, out skippedReason);
+                var unityWeights = new BoneWeight[vertexCount];
+                for (int v = 0; v < vertexCount; v++) unityWeights[v] = SkirtSmrSnapshot.ToUnity(result[v]);
+                if (!lease.Apply(owner, priority, unityWeights, out skippedReason)) return Skip(skippedReason, out skippedReason);
+                LastApplied = true;
+                return true;
             }
-            if (_lease != null && !ReferenceEquals(_lease, lease))
+            finally
             {
-                _lease.ReleaseCleaner(_owner);
+                if (!LastApplied) lease.ReleaseCleaner(owner);
             }
-            _lease = lease;
-
-            var unityWeights = new BoneWeight[vertexCount];
-            for (int v = 0; v < vertexCount; v++)
-            {
-                unityWeights[v].boneIndex0 = result[v].BoneIndex0;
-                unityWeights[v].boneIndex1 = result[v].BoneIndex1;
-                unityWeights[v].boneIndex2 = result[v].BoneIndex2;
-                unityWeights[v].boneIndex3 = result[v].BoneIndex3;
-                unityWeights[v].weight0 = result[v].Weight0;
-                unityWeights[v].weight1 = result[v].Weight1;
-                unityWeights[v].weight2 = result[v].Weight2;
-                unityWeights[v].weight3 = result[v].Weight3;
-            }
-
-            if (!_lease.Apply(owner, priority, unityWeights, out skippedReason)) return Skip(skippedReason, out skippedReason);
-            LastApplied = true;
-            LastSkippedReason = string.Empty;
-            return true;
         }
 
         private bool Skip(string reason, out string skippedReason)

@@ -183,10 +183,14 @@ internal static partial class Program
         string controller = CleanupSource("src/SPCRSkirt.Shared/Core/SpcrSkirtCharaController.cs");
         string gui = CleanupSource("src/SPCRSkirt.Shared/UI/SpcrSkirtGui.cs");
         string tabs = CleanupSource("src/SPCRSkirt.Shared/UI/SpcrSkirtGui.MainTabs.cs");
+        int restore = lease.IndexOf("private void RestoreAndDestroyWeightClone()", StringComparison.Ordinal);
+        int swap = restore < 0 ? -1 : lease.IndexOf("Swap(OriginalMesh)", restore, StringComparison.Ordinal);
+        int destroy = swap < 0 ? -1 : lease.IndexOf("TryDestroyClones()", swap, StringComparison.Ordinal);
         bool lifecycle = lease.Contains("Dictionary<SkinnedMeshRenderer, SkirtMeshCloneLease>") &&
             lease.Contains("lower-priority") && lease.Contains("ownership-lost") && lease.Contains("external-deformer") &&
-            lease.Contains("DeformerRefCount == 0") && lease.Contains("Renderer.sharedMesh == WeightClone") &&
-            lease.IndexOf("Renderer.sharedMesh = OriginalMesh", StringComparison.Ordinal) < lease.IndexOf("UnityEngine.Object.Destroy(WeightClone)", StringComparison.Ordinal) &&
+            lease.Contains("CleanerOwner != null || DeformerRefCount != 0") &&
+            lease.Contains("Renderer.sharedMesh == Expected") && lease.Contains("TrySwapSharedMeshPreservingBlendShapes") &&
+            restore >= 0 && swap > restore && destroy > swap && lease.Contains("UnityEngine.Object.Destroy(WeightClone)") &&
             lease.Contains("HideFlags.DontSave") && !lease.Contains("MarkDynamic") &&
             controller.Contains("deferMeshLayer: true") && controller.Contains("HasPendingWeightCleanupChange(Config)") &&
             controller.Contains("priority--") && controller.Contains("catch (Exception ex)") &&

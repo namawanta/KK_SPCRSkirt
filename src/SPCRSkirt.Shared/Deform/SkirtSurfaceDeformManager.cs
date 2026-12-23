@@ -12,6 +12,7 @@ namespace SPCRSkirt.Deform
     {
         public sealed class Registration
         {
+            internal SkirtSpcrInstance Owner;
             public SkirtMeshDeformer Deformer;
             public ColliderBridge Bridge;
             public SPCRJointDynamicsController Controller;
@@ -87,7 +88,17 @@ namespace SPCRSkirt.Deform
             if (go != null) Destroy(go);
         }
 
-        public static Registration Register(
+        internal static Registration FindOwner(SkinnedMeshRenderer renderer)
+        {
+            if (_instance == null || renderer == null) return null;
+            var list = _instance._registrations;
+            for (int i = 0; i < list.Count; i++)
+                if (list[i].Deformer != null && list[i].Deformer.Renderer == renderer) return list[i];
+            return null;
+        }
+
+        internal static Registration Register(
+            SkirtSpcrInstance owner,
             SkirtMeshDeformer deformer,
             ColliderBridge bridge,
             SPCRJointDynamicsController controller,
@@ -95,36 +106,12 @@ namespace SPCRSkirt.Deform
             ChaControl character,
             int priority)
         {
-            if (deformer == null) return null;
-
             EnsureCreated();
-
+            if (FindOwner(deformer.Renderer) != null) throw new System.InvalidOperationException("SMR already registered");
             var list = _instance._registrations;
-            var renderer = deformer.Renderer;
-            if (renderer != null)
-            {
-                for (int i = 0; i < list.Count; i++)
-                {
-                    var other = list[i];
-                    if (other.Deformer == null || other.Deformer.Renderer != renderer) continue;
-
-                    if (other.Priority >= priority)
-                    {
-                        SpcrSkirtPlugin.Log?.LogWarning(
-                            $"[SurfaceDeform] SMR '{renderer.gameObject.name}' already owned by priority {other.Priority}; skipped duplicate (priority {priority}).");
-                        return null;
-                    }
-
-                    other.Deformer.MarkOwnershipLost();
-                    SpcrSkirtPlugin.Log?.LogInfo(
-                        $"[SurfaceDeform] SMR '{renderer.gameObject.name}' ownership moved to priority {priority} (was {other.Priority}).");
-                    list.RemoveAt(i);
-                    break;
-                }
-            }
-
             var registration = new Registration
             {
+                Owner = owner,
                 Deformer = deformer,
                 Bridge = bridge,
                 Controller = controller,
@@ -267,11 +254,19 @@ namespace SPCRSkirt.Deform
 
                 if (deformer.IsValid && registration.Config != null)
                 {
-                    deformer.Step(
-                        registration.SceneColliders,
-                        registration.SceneColliderCount,
-                        registration.SceneOuterPusherCount,
-                        registration.Config, Time.deltaTime, forceReset);
+                    try
+                    {
+                        deformer.Step(
+                            registration.SceneColliders,
+                            registration.SceneColliderCount,
+                            registration.SceneOuterPusherCount,
+                            registration.Config, Time.deltaTime, forceReset);
+                    }
+                    catch (System.Exception ex)
+                    {
+                        deformer.SuspendAndReleaseClone();
+                        SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Step suspended: " + ex);
+                    }
                 }
 
                 if (registration.SceneColliderCount > maxSceneColliders)
