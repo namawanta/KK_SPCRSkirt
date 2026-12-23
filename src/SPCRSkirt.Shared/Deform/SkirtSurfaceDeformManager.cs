@@ -239,21 +239,21 @@ namespace SPCRSkirt.Deform
                 SkirtMeshDeformer deformer = registration.Deformer;
                 if (deformer == null) continue;
 
-                bool forceReset = registration.ForceResetResidual;
-                registration.ForceResetResidual = false;
-
-                if (registration.Controller != null)
-                {
-                    int generation = registration.Controller.SettleGeneration;
-                    if (generation != registration.LastObservedSettleGeneration)
-                    {
-                        registration.LastObservedSettleGeneration = generation;
-                        forceReset = true;
-                    }
-                }
-
                 if (deformer.IsValid && registration.Config != null)
                 {
+                    bool forceReset = registration.ForceResetResidual;
+                    registration.ForceResetResidual = false;
+
+                    if (registration.Controller != null)
+                    {
+                        int generation = registration.Controller.SettleGeneration;
+                        if (generation != registration.LastObservedSettleGeneration)
+                        {
+                            registration.LastObservedSettleGeneration = generation;
+                            forceReset = true;
+                        }
+                    }
+
                     try
                     {
                         deformer.Step(
@@ -267,6 +267,10 @@ namespace SPCRSkirt.Deform
                         deformer.SuspendAndReleaseClone();
                         SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Step suspended: " + ex);
                     }
+                }
+                else if (!deformer.IsValid)
+                {
+                    registration.ForceResetResidual = false;
                 }
 
                 if (registration.SceneColliderCount > maxSceneColliders)

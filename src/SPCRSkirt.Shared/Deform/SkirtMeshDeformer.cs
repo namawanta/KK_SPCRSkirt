@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace SPCRSkirt.Deform
 {
-    public class SkirtMeshDeformer : IDisposable
+    public class SkirtMeshDeformer : IDisposable, ISkirtDeformDisplayHost
     {
         public enum DeformState
         {
@@ -173,8 +173,11 @@ namespace SPCRSkirt.Deform
         private int[] _nrmDirtyCur;
         private int _nrmDirtyPrevCount;
         private int _nrmDirtyCurCount;
-        private bool _tangentUploaded;
-        private bool _forceUploadOnce;
+        private readonly SkirtDeformDisplayState _displayState = new SkirtDeformDisplayState();
+        private int _pendingFinalCount;
+        private float _pendingMaxWorldSq;
+        private int _pendingFallbackCount;
+        private float _pendingMaxOffset;
         private int[] _pairOuter;
         private int[] _pairInner;
         private int _pairCount;
@@ -185,12 +188,10 @@ namespace SPCRSkirt.Deform
         private Bounds _writtenLocalBounds;
         private bool _boundsOwned;
         private bool _boundsForeign;
-        private bool _hasResidual;
-        private bool _paused;
         private Vector3 _bodyCenter;
 
-        public bool IsValid { get; private set; }
-        public DeformState State { get; private set; }
+        public bool IsValid { get { return _displayState.IsValid; } }
+        public DeformState State { get { return ToDeformState(_displayState.Phase); } }
         public int VertexCount { get { return _vertexCount; } }
         public int GroupCount { get { return _groupCount; } }
         public int ClusterCount { get { return _clusterCount; } }
@@ -198,15 +199,28 @@ namespace SPCRSkirt.Deform
         public SkinnedMeshRenderer Renderer { get { return _smr; } }
         public bool IsCloneActive { get { return _clone != null; } }
         public Mesh CloneMesh { get { return _clone; } }
-        public bool HasResidual { get { return _hasResidual; } }
+        public bool HasResidual { get { return _displayState.HasResidual; } }
+        public bool IsPaused { get { return _displayState.IsPaused; } }
+        public bool MeshHasNonZeroUpload { get { return _displayState.MeshHasNonZeroUpload; } }
+        public bool PendingDisplayReset { get { return _displayState.PendingDisplayReset; } }
+        public bool DirtyVertsPendingRestore { get { return _displayState.DirtyVertsPendingRestore; } }
+        public long WorkUploads { get { return _displayState.WorkUploads; } }
+        public long OriginalUploads { get { return _displayState.OriginalUploads; } }
+        public long SettleSkips { get { return _displayState.SettleSkips; } }
+        public long RestSkips { get { return _displayState.RestSkips; } }
         public float MaxWorldOffsetMm { get; private set; }
         public int InverseFallbackCount { get; private set; }
 
-        private void EnterRest()
+        private static DeformState ToDeformState(DeformDisplayPhase phase)
         {
-            State = DeformState.Rest;
-            MaxWorldOffsetMm = 0f;
-            InverseFallbackCount = 0;
+            switch (phase)
+            {
+                case DeformDisplayPhase.Rest: return DeformState.Rest;
+                case DeformDisplayPhase.Active: return DeformState.Active;
+                case DeformDisplayPhase.Settled: return DeformState.Settled;
+                case DeformDisplayPhase.Suspended: return DeformState.Suspended;
+                default: return DeformState.Invalid;
+            }
         }
 
         public float MaxLocalOffsetMm
@@ -316,12 +330,12 @@ namespace SPCRSkirt.Deform
             AllocateWorkArrays();
             BuildSurfacePairs();
 
-            EnterRest();
-            _hasResidual = false;
             _boundsOwned = false;
             _boundsForeign = false;
-            _paused = false;
-            IsValid = true;
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
+            ActiveVertexCount = 0;
+            _displayState.InitializeReady();
             return true;
         }
 
@@ -929,7 +943,7 @@ namespace SPCRSkirt.Deform
         public void ClearGrabInput(int slot)
         {
             if ((uint)slot >= MaxGrabInputs) return;
-            if (_grabInputs[slot].Valid) _forceUploadOnce = true;
+            if (_grabInputs[slot].Valid) _displayState.NoteGrabCleared();
             _grabInputs[slot] = default;
             _grabAnchorGroup[slot] = -1;
             _grabAnchorLocked[slot] = false;
@@ -1019,31 +1033,20 @@ namespace SPCRSkirt.Deform
 
         public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
-            if (!IsValid || cfg == null) return;
-            // Identity only in steady state. In-place renames are detected at the next classification.
-            if (_lease == null || !_lease.MatchesDisplay())
-            {
-                SuspendAndReleaseClone();
-                return;
-            }
+            if (cfg == null) return;
 
-            if (forceResetResidual)
-            {
-                Array.Clear(_prevLocalDelta, 0, _groupCount);
-                _hasResidual = false;
-            }
-
-            if (_paused) return;
-            if (State == DeformState.Suspended) return;
-
-            if (!_smr.enabled || !_smr.gameObject.activeInHierarchy)
+            bool visible = _smr != null && _smr.enabled && _smr.gameObject.activeInHierarchy &&
+                (_chaControl == null || _chaControl.visibleAll);
+            // Identity check only in steady state; ownership and hidden reset run before visibility return.
+            StepGateOutcome gate = _displayState.BeginStep(this, visible, forceResetResidual);
+            if (gate != StepGateOutcome.Proceed && gate != StepGateOutcome.ProceedAfterPendingReset)
                 return;
-            if (_chaControl != null && !_chaControl.visibleAll)
-                return;
+
+            bool resetJustRan = gate == StepGateOutcome.ProceedAfterPendingReset;
 
             if (_hasBlendShapes && UpdateBlendShapeOffsets(false))
             {
-                _forceUploadOnce = true;
+                _displayState.NoteBlendShapeChanged();
             }
 
             _bodyCenter = _chaControl != null
@@ -1062,15 +1065,12 @@ namespace SPCRSkirt.Deform
 
             int activeCount = CullGroups(colliders, colliderCount, cfg);
             _activeCount = activeCount;
-            if (activeCount == 0 && !_hasResidual)
+            if (activeCount == 0 && !_displayState.HasResidual)
             {
-                if (_clone != null && State != DeformState.Rest)
+                if (!resetJustRan)
                 {
-                    UploadOriginalMesh();
-                    RestoreBounds();
+                    ResetDisplayToOriginalIfNeeded(true);
                 }
-                EnterRest();
-                ActiveVertexCount = 0;
                 return;
             }
 
@@ -1078,7 +1078,7 @@ namespace SPCRSkirt.Deform
 
             PrepareActiveGroups(activeCount, effDt, cfg);
             SmoothAndMerge(cfg);
-            FinalizeUpload(cfg);
+            FinalizeUpload(cfg, !resetJustRan);
         }
 
         private bool UpdateBoneMatrices()
@@ -1290,7 +1290,7 @@ namespace SPCRSkirt.Deform
 
             // 接触・Grab 入力・前フレーム残留のすべてが無い Rest 待機時は、
             // Array.Clear と _groupCount 全体の走査をショートサーキットする（Backlog-3）。
-            if (SkirtSurfaceSolver.ShouldShortCircuitGroupCull(anyMarked, _hasResidual))
+            if (SkirtSurfaceSolver.ShouldShortCircuitGroupCull(anyMarked, _displayState.HasResidual))
             {
                 return 0;
             }
@@ -1576,7 +1576,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private void FinalizeUpload(SPCRSkirtConfig cfg)
+        private void FinalizeUpload(SPCRSkirtConfig cfg, bool countRestSkipWhenAlreadyClean)
         {
             _currentConfig = cfg;
             float maxOffset = cfg.SurfaceDeformMaxOffset;
@@ -1618,53 +1618,28 @@ namespace SPCRSkirt.Deform
                 {
                     _finalList[finalCount++] = g;
                 }
-            }
-
-            _hasResidual = finalCount > 0;
-
-            if (finalCount == 0)
-            {
-                ActiveVertexCount = 0;
-                if (_clone != null)
+                else
                 {
-                    UploadOriginalMesh();
-                    RestoreBounds();
+                    _localDelta[g] = Vec3f.Zero;
+                    _prevLocalDelta[g] = Vec3f.Zero;
                 }
-                Array.Clear(_uploadedLocalDelta, 0, _groupCount);
-                EnterRest();
-                return;
             }
 
-            if (_workTangents != null && cfg.SurfaceDeformUpdateTangents != _tangentUploaded)
-            {
-                _forceUploadOnce = true;
-            }
+            _pendingFinalCount = finalCount;
+            _pendingMaxWorldSq = maxWorldSq;
+            _pendingFallbackCount = fallbackCount;
+            _pendingMaxOffset = HasActiveGrabInput() ? Mathf.Max(maxOffset, cfg.GrabMaxVertexOffset) : maxOffset;
 
-            if (_clone != null && SettleSkip())
-            {
-                State = DeformState.Settled;
-                return;
-            }
-
-            if (_clone == null) EnsureClone();
-            if (_clone == null) return;
-
-            ExpandToVertices(finalCount);
-            UpdateSparseNormals(finalCount, cfg);
-            UploadWorkMesh(cfg);
-            MaxWorldOffsetMm = (float)Math.Sqrt(maxWorldSq) * 1000f;
-            InverseFallbackCount = fallbackCount;
-            Array.Copy(_localDelta, _uploadedLocalDelta, _groupCount);
-            UpdateBounds(HasActiveGrabInput() ? Mathf.Max(maxOffset, cfg.GrabMaxVertexOffset) : maxOffset);
-
-            int activeVertices = 0;
-            for (int i = 0; i < finalCount; i++)
-            {
-                int g = _finalList[i];
-                activeVertices += _posRowStart[g + 1] - _posRowStart[g];
-            }
-            ActiveVertexCount = activeVertices;
-            State = DeformState.Active;
+            _displayState.EvaluateFinalize(
+                this,
+                finalCount,
+                _workTangents != null,
+                cfg.SurfaceDeformUpdateTangents,
+                _localDelta,
+                _uploadedLocalDelta,
+                _groupCount,
+                SettleSkipThreshold,
+                countRestSkipWhenAlreadyClean);
         }
 
         private void BuildSurfacePairs()
@@ -1789,21 +1764,19 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private bool SettleSkip()
+        private bool HasDisplayOwnership()
         {
-            if (_forceUploadOnce)
-            {
-                _forceUploadOnce = false;
-                return false;
-            }
-
-            return SkirtSurfaceSolver.ShouldSkipUpload(
-                _localDelta, _uploadedLocalDelta, _groupCount, SettleSkipThreshold);
+            return _lease != null && _lease.MatchesDisplay();
         }
 
-        private void EnsureClone()
+        private bool ResetDisplayToOriginalIfNeeded(bool countRestSkipWhenAlreadyClean)
         {
-            if (!_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
+            return _displayState.ResetDisplayToOriginalIfNeeded(this, countRestSkipWhenAlreadyClean);
+        }
+
+        private bool EnsureClone()
+        {
+            if (_lease == null || !_lease.CheckOwnership()) return false;
             var clone = UnityEngine.Object.Instantiate(_originalMesh);
             try
             {
@@ -1817,10 +1790,11 @@ namespace SPCRSkirt.Deform
                 throw;
             }
             _clone = clone;
-            if (!_lease.PublishDeformer(clone)) { SuspendAndReleaseClone(); return; }
+            if (!_lease.PublishDeformer(clone)) return false;
             RefreshBlendCache();
             _boundsOwned = false;
             _boundsForeign = false;
+            return true;
         }
 
         private void ExpandToVertices(int finalCount)
@@ -1862,7 +1836,7 @@ namespace SPCRSkirt.Deform
             _posDirtyCurCount = count;
         }
 
-        private void UpdateSparseNormals(int finalCount, SPCRSkirtConfig cfg)
+        private void UpdateSparseNormals(int finalCount, bool computeTangents)
         {
             if (_normalGroupCount == 0) return;
 
@@ -1900,7 +1874,7 @@ namespace SPCRSkirt.Deform
                 _normalGroupDirty[ng2] = true;
             }
 
-            bool updateTangents = cfg.SurfaceDeformUpdateTangents && _workTangents != null;
+            bool updateTangents = computeTangents && _workTangents != null;
             for (int a = 0; a < _affectedNormalGroups.Length; a++)
             {
                 int ng = _affectedNormalGroups[a];
@@ -1967,9 +1941,9 @@ namespace SPCRSkirt.Deform
             return g >= 0 && _localDelta[g].SqrMagnitude > ResidualZeroEpsilonSq;
         }
 
-        private void UploadWorkMesh(SPCRSkirtConfig cfg)
+        private bool UploadWorkMesh(bool uploadTangents)
         {
-            _forceUploadOnce = false;
+            if (_clone == null || !HasDisplayOwnership()) return false;
 #if KK
             _clone.vertices = _workVertices;
             _clone.normals = _workNormals;
@@ -1978,30 +1952,20 @@ namespace SPCRSkirt.Deform
             _clone.SetNormals(_workNormals);
 #endif
 
-            if (_workTangents == null) return;
-            if (cfg.SurfaceDeformUpdateTangents)
+            if (_workTangents != null && uploadTangents)
             {
 #if KK
                 _clone.tangents = _workTangents;
 #else
                 _clone.SetTangents(_workTangents);
 #endif
-                _tangentUploaded = true;
             }
-            else if (_tangentUploaded)
-            {
-#if KK
-                _clone.tangents = _workTangents;
-#else
-                _clone.SetTangents(_workTangents);
-#endif
-                _tangentUploaded = false;
-            }
+            return true;
         }
 
-        private void UploadOriginalMesh()
+        private bool UploadOriginalMesh()
         {
-            if (_clone == null) return;
+            if (_clone == null || !HasDisplayOwnership()) return false;
 #if KK
             _clone.vertices = _origVertices;
             _clone.normals = _origNormals;
@@ -2011,51 +1975,64 @@ namespace SPCRSkirt.Deform
             _clone.SetNormals(_origNormals);
             if (_origTangents != null) _clone.SetTangents(_origTangents);
 #endif
-            _tangentUploaded = false;
-            _forceUploadOnce = false;
+            return true;
         }
 
         private void UpdateBounds(float maxOffset)
         {
-            if (_smr == null || _boundsForeign) return;
+            if (_smr == null) return;
+            bool owned = HasDisplayOwnership();
+            Bounds current = owned ? _smr.localBounds : default(Bounds);
+            BoundsWriteDecision decision = SkirtDeformDisplayState.EvaluateBoundsUpdate(
+                owned,
+                _boundsOwned,
+                _boundsForeign,
+                owned && BoundsClose(current, _writtenLocalBounds, 1e-5f),
+                owned && BoundsClose(current, _originalLocalBounds, 1e-5f));
 
-            if (_boundsOwned && !BoundsClose(_smr.localBounds, _writtenLocalBounds, 1e-5f))
+            switch (decision)
             {
-                _boundsForeign = true;
-                _boundsOwned = false;
-                return;
-            }
-
-            if (!_boundsOwned)
-            {
-                Bounds current = _smr.localBounds;
-                if (!BoundsClose(current, _originalLocalBounds, 1e-5f))
-                {
-                    _boundsForeign = true;
+                case BoundsWriteDecision.DiscardOwnership:
+                    _boundsOwned = false;
                     return;
-                }
-                _boundsOwned = true;
+                case BoundsWriteDecision.MarkForeign:
+                    _boundsForeign = true;
+                    _boundsOwned = false;
+                    return;
+                case BoundsWriteDecision.WriteExpanded:
+                    _boundsOwned = true;
+                    Bounds expanded = _originalLocalBounds;
+                    expanded.Expand(maxOffset * 2f);
+                    _writtenLocalBounds = expanded;
+                    _smr.localBounds = expanded;
+                    return;
             }
-
-            Bounds expanded = _originalLocalBounds;
-            expanded.Expand(maxOffset * 2f);
-            _writtenLocalBounds = expanded;
-            _smr.localBounds = expanded;
         }
 
         private void RestoreBounds()
         {
-            if (_smr == null || !_boundsOwned || _boundsForeign) return;
+            if (_smr == null) return;
+            bool owned = HasDisplayOwnership();
+            BoundsWriteDecision decision = SkirtDeformDisplayState.EvaluateBoundsRestore(
+                owned,
+                _boundsOwned,
+                _boundsForeign,
+                owned && BoundsClose(_smr.localBounds, _writtenLocalBounds, 1e-5f));
 
-            if (!BoundsClose(_smr.localBounds, _writtenLocalBounds, 1e-5f))
+            switch (decision)
             {
-                _boundsForeign = true;
-                _boundsOwned = false;
-                return;
+                case BoundsWriteDecision.DiscardOwnership:
+                    _boundsOwned = false;
+                    return;
+                case BoundsWriteDecision.MarkForeign:
+                    _boundsForeign = true;
+                    _boundsOwned = false;
+                    return;
+                case BoundsWriteDecision.WriteOriginal:
+                    _smr.localBounds = _originalLocalBounds;
+                    _boundsOwned = false;
+                    return;
             }
-
-            _smr.localBounds = _originalLocalBounds;
-            _boundsOwned = false;
         }
 
         internal void Attach(SkirtMeshCloneLease lease)
@@ -2067,13 +2044,13 @@ namespace SPCRSkirt.Deform
 
         private void RefreshBlendCache()
         {
-            if (_hasBlendShapes && UpdateBlendShapeOffsets(true)) _forceUploadOnce = true;
+            if (_hasBlendShapes && UpdateBlendShapeOffsets(true)) _displayState.NoteBlendShapeChanged();
         }
 
         public void ResyncBones()
         {
             if (!IsValid) return;
-            if (!_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
+            if (_lease == null || !_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
             var snapshot = SkirtSmrSnapshot.ReadLayer2(_smr, _lease.OriginalMesh, _originalMesh, out _);
             if (snapshot == null || snapshot.Bones.Length != _boneCount)
             {
@@ -2086,37 +2063,12 @@ namespace SPCRSkirt.Deform
 
         public void SetPaused(bool paused)
         {
-            if (!IsValid) return;
-            if (!_lease.CheckOwnership()) { SuspendAndReleaseClone(); return; }
-
-            if (paused)
-            {
-                if (!_paused)
-                {
-                    ClearGrabInputs();
-                    UploadOriginalMesh();
-                    if (!RestoreOriginalMeshReference()) { SuspendAndReleaseClone(); return; }
-                    if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
-                    if (_localDelta != null) Array.Clear(_localDelta, 0, _groupCount);
-                    if (_targetDelta != null) Array.Clear(_targetDelta, 0, _groupCount);
-                    if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _groupCount);
-                    _hasResidual = false;
-                    ActiveVertexCount = 0;
-                    EnterRest();
-                }
-                _paused = true;
-            }
-            else
-            {
-                _paused = false;
-                if (_clone != null && !_lease.Swap(_clone)) { SuspendAndReleaseClone(); return; }
-                RefreshBlendCache();
-            }
+            _displayState.SetPaused(this, paused);
         }
 
         private bool RestoreOriginalMeshReference()
         {
-            if (!_lease.Swap(_originalMesh)) return false;
+            if (_lease == null || !_lease.Swap(_originalMesh)) return false;
             RestoreBounds();
             RefreshBlendCache();
             return true;
@@ -2125,7 +2077,13 @@ namespace SPCRSkirt.Deform
         internal bool ReleasePublication()
         {
             var lease = _lease;
-            if (lease == null) return true;
+            var clone = _clone;
+            if (lease == null)
+            {
+                _boundsOwned = false;
+                _displayState.MarkPublicationReleased();
+                return true;
+            }
             bool restored = false;
             try
             {
@@ -2139,27 +2097,127 @@ namespace SPCRSkirt.Deform
             finally
             {
                 _lease = null;
-                IsValid = false;
-                lease.ReleaseDeformer(_clone);
                 _clone = null;
+                _boundsOwned = false;
+                _displayState.MarkPublicationReleased();
+                lease.ReleaseDeformer(clone);
             }
             return restored && !lease.Retired;
         }
 
         public void SuspendAndReleaseClone()
         {
+            _displayState.MarkSuspended(this);
+        }
+
+        bool ISkirtDeformDisplayHost.HasDisplayOwnership()
+        {
+            return HasDisplayOwnership();
+        }
+
+        bool ISkirtDeformDisplayHost.VerifyOwnershipStrict()
+        {
+            return _lease != null && _lease.CheckOwnership();
+        }
+
+        bool ISkirtDeformDisplayHost.HasOwnedBounds
+        {
+            get { return _boundsOwned; }
+        }
+
+        bool ISkirtDeformDisplayHost.EnsureClonePublished()
+        {
+            return EnsureClone();
+        }
+
+        bool ISkirtDeformDisplayHost.UploadOriginalMesh()
+        {
+            return UploadOriginalMesh();
+        }
+
+        bool ISkirtDeformDisplayHost.PrepareAndUploadWork(bool computeTangents, bool uploadTangents)
+        {
+            if (!HasDisplayOwnership()) return false;
+            ExpandToVertices(_pendingFinalCount);
+            UpdateSparseNormals(_pendingFinalCount, computeTangents);
+            return UploadWorkMesh(uploadTangents);
+        }
+
+        bool ISkirtDeformDisplayHost.SwapToOriginalMesh()
+        {
+            return RestoreOriginalMeshReference();
+        }
+
+        bool ISkirtDeformDisplayHost.SwapToCloneMesh()
+        {
+            if (_clone == null || _lease == null || !_lease.Swap(_clone)) return false;
+            RefreshBlendCache();
+            return true;
+        }
+
+        void ISkirtDeformDisplayHost.RestoreBoundsIfOwned()
+        {
+            RestoreBounds();
+        }
+
+        void ISkirtDeformDisplayHost.UpdateBoundsIfOwned()
+        {
+            UpdateBounds(_pendingMaxOffset);
+        }
+
+        void ISkirtDeformDisplayHost.ClearResidualArray()
+        {
+            if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
+        }
+
+        void ISkirtDeformDisplayHost.ClearAllDeltaArrays()
+        {
+            if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
+            if (_localDelta != null) Array.Clear(_localDelta, 0, _groupCount);
+            if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _groupCount);
+            if (_targetDelta != null) Array.Clear(_targetDelta, 0, _groupCount);
+        }
+
+        void ISkirtDeformDisplayHost.ClearGrabInputs()
+        {
+            ClearGrabInputs();
+        }
+
+        void ISkirtDeformDisplayHost.CommitUploadedDeltasAndStats()
+        {
+            MaxWorldOffsetMm = (float)Math.Sqrt(_pendingMaxWorldSq) * 1000f;
+            InverseFallbackCount = _pendingFallbackCount;
+            Array.Copy(_localDelta, _uploadedLocalDelta, _groupCount);
+
+            int activeVertices = 0;
+            for (int i = 0; i < _pendingFinalCount; i++)
+            {
+                int g = _finalList[i];
+                activeVertices += _posRowStart[g + 1] - _posRowStart[g];
+            }
+            ActiveVertexCount = activeVertices;
+        }
+
+        void ISkirtDeformDisplayHost.ResetStatsForRest()
+        {
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
+            ActiveVertexCount = 0;
+        }
+
+        void ISkirtDeformDisplayHost.OnSuspendReleasePublication()
+        {
             ClearGrabInputs();
             ReleasePublication();
 
-            _hasResidual = false;
-            ActiveVertexCount = 0;
-            _forceUploadOnce = false;
             if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _prevLocalDelta.Length);
             if (_localDelta != null) Array.Clear(_localDelta, 0, _localDelta.Length);
             if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _uploadedLocalDelta.Length);
+            if (_targetDelta != null) Array.Clear(_targetDelta, 0, _targetDelta.Length);
+            _boundsOwned = false;
             MaxWorldOffsetMm = 0f;
             InverseFallbackCount = 0;
-            State = DeformState.Suspended;
+            ActiveVertexCount = 0;
         }
 
         public void Dispose()
@@ -2250,8 +2308,6 @@ namespace SPCRSkirt.Deform
             _posDirtyCurCount = 0;
             _nrmDirtyPrevCount = 0;
             _nrmDirtyCurCount = 0;
-            _tangentUploaded = false;
-            _forceUploadOnce = false;
             _pairOuter = null;
             _pairInner = null;
             _pairCount = 0;
@@ -2278,13 +2334,10 @@ namespace SPCRSkirt.Deform
             _normalGroupCount = 0;
             _clusterCount = 0;
             _movedTriCount = 0;
-            _hasResidual = false;
-            _paused = false;
             _boundsOwned = false;
             _boundsForeign = false;
             ActiveVertexCount = 0;
-            State = DeformState.Invalid;
-            IsValid = false;
+            _displayState.MarkDisposed();
         }
 
         private bool Fail(string reason)
@@ -2294,7 +2347,6 @@ namespace SPCRSkirt.Deform
             SpcrSkirtPlugin.Log?.LogWarning(
                 $"[SurfaceDeform] Initialize skipped '{smrName}' verts={vertexCount}: {reason}");
             Dispose();
-            State = DeformState.Invalid;
             return false;
         }
 

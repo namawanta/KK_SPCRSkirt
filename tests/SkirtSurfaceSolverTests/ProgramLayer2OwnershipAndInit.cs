@@ -131,6 +131,9 @@ internal static partial class Program
         _aeChecks = 0;
         TestValidationAe2();
         Console.WriteLine("ae2 checks=" + _aeChecks);
+        _aeChecks = 0;
+        TestDisplayAndResetAe3();
+        Console.WriteLine("ae3 checks=" + _aeChecks);
     }
 
     private static SkirtMeshCloneLease AttachAe(SkinnedMeshRenderer smr, Mesh original, int generation = 1)
