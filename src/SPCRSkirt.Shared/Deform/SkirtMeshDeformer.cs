@@ -6,7 +6,7 @@ using UnityEngine;
 
 namespace SPCRSkirt.Deform
 {
-    public class SkirtMeshDeformer : IDisposable, ISkirtDeformDisplayHost
+    public partial class SkirtMeshDeformer : IDisposable, ISkirtDeformDisplayHost, IClusterSource
     {
         public enum DeformState
         {
@@ -85,7 +85,6 @@ namespace SPCRSkirt.Deform
         private Vector3[] _triBaseCross;
         private bool[] _normalGroupDirty;
 
-        private int[] _groupBone;
         private int[] _groupBone0;
         private int[] _groupBone1;
         private int[] _groupBone2;
@@ -98,13 +97,7 @@ namespace SPCRSkirt.Deform
         private bool[] _smoothMark;
         private int[] _smoothList;
         private int _smoothCount;
-        private int[] _clusterBone;
-        private int[] _clusterOfGroup;
-        private Vector3[] _clusterLocalCenter;
-        private float[] _clusterLocalRadius;
-        private int[] _clusterGroupStart;
-        private int[] _clusterGroupIdx;
-        private int _clusterCount;
+        private SkirtClusterBoundsLogic _clusterBounds;
 
         private int[] _usedBones;
         private Mat3x4[] _boneMatrices;
@@ -144,7 +137,7 @@ namespace SPCRSkirt.Deform
         private bool _hasBlendShapes;
         private int _blendShapeCount;
         private float[] _capturedBlendWeights;
-        private float[] _blendFrameWeights;
+        private float[][] _blendFrameWeights;
         private Vec3f[] _blendOffset;
         private Vec3f[] _blendNormalOffset;
         private Vec3f[] _blendDeltaScratch;
@@ -194,7 +187,7 @@ namespace SPCRSkirt.Deform
         public DeformState State { get { return ToDeformState(_displayState.Phase); } }
         public int VertexCount { get { return _vertexCount; } }
         public int GroupCount { get { return _groupCount; } }
-        public int ClusterCount { get { return _clusterCount; } }
+        public int ClusterCount { get { return _clusterBounds != null ? _clusterBounds.ClusterCount : 0; } }
         public int ActiveVertexCount { get; private set; }
         public SkinnedMeshRenderer Renderer { get { return _smr; } }
         public bool IsCloneActive { get { return _clone != null; } }
@@ -654,7 +647,6 @@ namespace SPCRSkirt.Deform
 
         private void BuildClusters(BoneWeight[] boneWeights)
         {
-            _groupBone = new int[_groupCount];
             _groupBone0 = new int[_groupCount];
             _groupBone1 = new int[_groupCount];
             _groupBone2 = new int[_groupCount];
@@ -666,83 +658,51 @@ namespace SPCRSkirt.Deform
             for (int g = 0; g < _groupCount; g++)
             {
                 BoneWeight bw = boneWeights[_posRep[g]];
-                _groupBone[g] = DominantBone(bw, _boneCount);
                 CaptureGroupWeights(g, bw);
             }
 
-            _clusterBone = new int[0];
-            var boneToCluster = new Dictionary<int, int>();
-            var clusterBones = new List<int>();
-            var clusterCounts = new List<int>();
-            var clusterCenters = new List<Vector3>();
+            _clusterBounds = new SkirtClusterBoundsLogic(ClusterCullMode.AllInfluences, this, _isMovableGroup);
+        }
 
-            for (int g = 0; g < _groupCount; g++)
-            {
-                if (!_isMovableGroup[g])
-                {
-                    continue;
-                }
+        CleanupBoneWeight IClusterSource.Weights(int g)
+        {
+            return new CleanupBoneWeight {
+                BoneIndex0 = _groupBone0[g], BoneIndex1 = _groupBone1[g],
+                BoneIndex2 = _groupBone2[g], BoneIndex3 = _groupBone3[g],
+                Weight0 = _groupWeight0[g], Weight1 = _groupWeight1[g],
+                Weight2 = _groupWeight2[g], Weight3 = _groupWeight3[g] };
+        }
 
-                int bone = _groupBone[g];
-                int ci;
-                if (!boneToCluster.TryGetValue(bone, out ci))
-                {
-                    ci = clusterBones.Count;
-                    boneToCluster[bone] = ci;
-                    clusterBones.Add(bone);
-                    clusterCounts.Add(0);
-                    clusterCenters.Add(Vector3.zero);
-                }
-                clusterCounts[ci]++;
-                clusterCenters[ci] += BlendedVertex(_posRep[g]);
-            }
+        Vec3f IClusterSource.LocalPoint(int g)
+        {
+            return ToVec(BlendedVertex(_posRep[g]));
+        }
 
-            _clusterCount = clusterBones.Count;
-            _clusterBone = new int[_clusterCount];
-            for (int i = 0; i < _clusterCount; i++) _clusterBone[i] = clusterBones[i];
-            _clusterLocalCenter = new Vector3[_clusterCount];
-            _clusterLocalRadius = new float[_clusterCount];
-            _clusterOfGroup = new int[_groupCount];
-            for (int g = 0; g < _groupCount; g++) _clusterOfGroup[g] = -1;
-            for (int c = 0; c < _clusterCount; c++)
-            {
-                _clusterLocalCenter[c] = clusterCounts[c] > 0 ? clusterCenters[c] / clusterCounts[c] : Vector3.zero;
-            }
+        Vec3f IClusterSource.MixedWorldPoint(int g)
+        {
+            // Position only. Preparing here would decay residuals before PrepareActiveGroups.
+            return ToVec(GetGroupSkinMatrix(g).MultiplyPoint(BlendedVertex(_posRep[g])));
+        }
 
-            for (int g = 0; g < _groupCount; g++)
-            {
-                int c = _clusterOfGroup[g];
-                if (c < 0 && _isMovableGroup[g])
-                {
-                    for (int i = 0; i < _clusterCount; i++)
-                    {
-                        if (_clusterBone[i] == _groupBone[g])
-                        {
-                            c = i;
-                            break;
-                        }
-                    }
-                    _clusterOfGroup[g] = c;
-                }
-                if (c < 0) continue;
-                float d = (BlendedVertex(_posRep[g]) - _clusterLocalCenter[c]).magnitude;
-                if (d > _clusterLocalRadius[c]) _clusterLocalRadius[c] = d;
-            }
+        void IClusterSource.BoneAxes(int bone, out Vec3f x, out Vec3f y, out Vec3f z, out Vec3f t)
+        {
+            Mat3x4 m = _boneMatrices[bone];
+            x = m.AxisX;
+            y = m.AxisY;
+            z = m.AxisZ;
+            t = new Vec3f(m.M03, m.M13, m.M23);
+        }
 
-            _clusterGroupStart = new int[_clusterCount + 1];
-            for (int g = 0; g < _groupCount; g++)
+        bool IClusterSource.OverlapsCollider(Vec3f min, Vec3f max)
+        {
+            for (int i = 0; i < _frameColliderCount; i++)
             {
-                int c = _clusterOfGroup[g];
-                if (c >= 0) _clusterGroupStart[c + 1]++;
+                SurfaceColliderInfo col = _frameColliders[i];
+                if (max.X >= col.AabbMin.x && min.X <= col.AabbMax.x &&
+                    max.Y >= col.AabbMin.y && min.Y <= col.AabbMax.y &&
+                    max.Z >= col.AabbMin.z && min.Z <= col.AabbMax.z) return true;
             }
-            for (int c = 0; c < _clusterCount; c++) _clusterGroupStart[c + 1] += _clusterGroupStart[c];
-            _clusterGroupIdx = new int[_clusterGroupStart[_clusterCount]];
-            var cursor = new int[_clusterCount];
-            for (int g = 0; g < _groupCount; g++)
-            {
-                int c = _clusterOfGroup[g];
-                if (c >= 0) _clusterGroupIdx[_clusterGroupStart[c] + cursor[c]++] = g;
-            }
+            return false;
         }
 
         private void BuildUsedBones(bool[] used)
@@ -758,13 +718,14 @@ namespace SPCRSkirt.Deform
         {
             int vc = _vertexCount;
             _capturedBlendWeights = new float[_blendShapeCount];
-            int maxFrames = 1;
+            // Frame keys belong to the source mesh. Only the renderer's weights change during Step.
+            _blendFrameWeights = new float[_blendShapeCount][];
             for (int s = 0; s < _blendShapeCount; s++)
             {
                 int fc = _originalMesh.GetBlendShapeFrameCount(s);
-                if (fc > maxFrames) maxFrames = fc;
+                var keys = _blendFrameWeights[s] = new float[fc];
+                for (int f = 0; f < fc; f++) keys[f] = _originalMesh.GetBlendShapeFrameWeight(s, f);
             }
-            _blendFrameWeights = new float[maxFrames];
             _blendOffset = new Vec3f[vc];
             _blendNormalOffset = new Vec3f[vc];
             _blendDeltaScratch = new Vec3f[vc];
@@ -801,22 +762,12 @@ namespace SPCRSkirt.Deform
                 _capturedBlendWeights[s] = weight;
                 if (Mathf.Abs(weight) <= 1e-4f) continue;
 
-                int frameCount = _originalMesh.GetBlendShapeFrameCount(s);
-                if (frameCount <= 0) continue;
-                if (_blendFrameWeights.Length < frameCount)
-                {
-                    _blendFrameWeights = new float[frameCount];
-                }
-                for (int f = 0; f < frameCount; f++)
-                {
-                    _blendFrameWeights[f] = _originalMesh.GetBlendShapeFrameWeight(s, f);
-                }
-
+                float[] keys = _blendFrameWeights[s];
                 int lower;
                 int upper;
                 float mix;
                 if (!SkirtSurfaceSolver.ResolveBlendFrame(
-                    _blendFrameWeights, frameCount, weight, out lower, out upper, out mix))
+                    keys, keys.Length, weight, out lower, out upper, out mix))
                 {
                     continue;
                 }
@@ -850,6 +801,7 @@ namespace SPCRSkirt.Deform
                     _blendNormalDeltaScratch, 1f, _blendNormalOffset, _vertexCount);
             }
 
+            _clusterBounds?.Refit(this);
             RebuildBlendBaselines();
             return true;
         }
@@ -1063,7 +1015,7 @@ namespace SPCRSkirt.Deform
             _frameColliderCount = colliderCount;
             _frameOuterPusherCount = Mathf.Clamp(outerPusherCount, 0, colliderCount);
 
-            int activeCount = CullGroups(colliders, colliderCount, cfg);
+            int activeCount = CullGroups(cfg);
             _activeCount = activeCount;
             if (activeCount == 0 && !_displayState.HasResidual)
             {
@@ -1237,41 +1189,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private int CullGroups(SurfaceColliderInfo[] colliders, int colliderCount, SPCRSkirtConfig cfg)
+        private int CullGroups(SPCRSkirtConfig cfg)
         {
-            bool anyMarked = false;
-            float radiusMargin = cfg.SurfaceDeformMargin + 0.02f;
-
-            for (int c = 0; c < _clusterCount; c++)
-            {
-                Mat3x4 m = _boneMatrices[_clusterBone[c]];
-                Vector3 worldCenter = m.MultiplyPoint(_clusterLocalCenter[c]);
-                float worldRadius = _clusterLocalRadius[c] * m.MaxColumnLength + radiusMargin;
-
-                bool hit = false;
-                for (int k = 0; k < colliderCount; k++)
-                {
-                    SurfaceColliderInfo col = colliders[k];
-                    if (SphereAabbOverlap(worldCenter, worldRadius, col.AabbMin, col.AabbMax))
-                    {
-                        hit = true;
-                        break;
-                    }
-                }
-                if (!hit) continue;
-
-                for (int e = _clusterGroupStart[c]; e < _clusterGroupStart[c + 1]; e++)
-                {
-                    int g = _clusterGroupIdx[e];
-                    if (!_isMovableGroup[g]) continue;
-                    if (!anyMarked)
-                    {
-                        Array.Clear(_groupActive, 0, _groupCount);
-                        anyMarked = true;
-                    }
-                    _groupActive[g] = true;
-                }
-            }
+            bool anyMarked = _clusterBounds.MarkCandidates(this, _isMovableGroup, _groupActive,
+                _frameColliderCount, cfg.SurfaceDeformMargin + 0.02f);
 
             for (int i = 0; i < _grabInputCount; i++)
             {
@@ -1279,12 +1200,7 @@ namespace SPCRSkirt.Deform
                 int g = _grabAnchorGroup[i];
                 if (g >= 0 && g < _groupCount && _isMovableGroup[g])
                 {
-                    if (!anyMarked)
-                    {
-                        Array.Clear(_groupActive, 0, _groupCount);
-                        anyMarked = true;
-                    }
-                    _groupActive[g] = true;
+                    SkirtClusterBoundsLogic.Mark(_groupActive, g, ref anyMarked);
                 }
             }
 
@@ -1430,6 +1346,9 @@ namespace SPCRSkirt.Deform
         }
 
 
+        // Compiled out unless the linked offline host records the initial contact set.
+        partial void RecordInitialProjection(int g);
+
         private void ProjectRange(int start, int end)
         {
             for (int i = start; i < end; i++)
@@ -1437,6 +1356,7 @@ namespace SPCRSkirt.Deform
                 int g = _activeList[i];
                 if (_groupSoftWeight[g] <= 0f) continue;
                 ApplyColliders(g, _currentConfig);
+                RecordInitialProjection(g);
                 if (_targetDelta[g].SqrMagnitude >= ContactThresholdSq)
                 {
                     _groupHasContact[g] = true;
@@ -2256,7 +2176,6 @@ namespace SPCRSkirt.Deform
             _triBaseCross = null;
             _normalGroupDirty = null;
             _baseCrossTriCount = 0;
-            _groupBone = null;
             _groupBone0 = null;
             _groupBone1 = null;
             _groupBone2 = null;
@@ -2269,12 +2188,7 @@ namespace SPCRSkirt.Deform
             _smoothMark = null;
             _smoothList = null;
             _smoothCount = 0;
-            _clusterBone = null;
-            _clusterOfGroup = null;
-            _clusterLocalCenter = null;
-            _clusterLocalRadius = null;
-            _clusterGroupStart = null;
-            _clusterGroupIdx = null;
+            _clusterBounds = null;
             _usedBones = null;
             _boneMatrices = null;
             _targetDelta = null;
@@ -2332,7 +2246,6 @@ namespace SPCRSkirt.Deform
             _triangleCount = 0;
             _groupCount = 0;
             _normalGroupCount = 0;
-            _clusterCount = 0;
             _movedTriCount = 0;
             _boundsOwned = false;
             _boundsForeign = false;
@@ -2353,13 +2266,6 @@ namespace SPCRSkirt.Deform
         public static bool MeshNameConflicts(Mesh mesh)
         {
             return mesh != null && SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
-        }
-
-        private static bool SphereAabbOverlap(Vector3 center, float radius, Vector3 min, Vector3 max)
-        {
-            return center.x + radius >= min.x && center.x - radius <= max.x &&
-                   center.y + radius >= min.y && center.y - radius <= max.y &&
-                   center.z + radius >= min.z && center.z - radius <= max.z;
         }
 
         private static bool OutsideAabb(Vec3f p, SurfaceColliderInfo col, float margin)
@@ -2386,17 +2292,6 @@ namespace SPCRSkirt.Deform
         {
             float t = Mathf.Clamp01((x - edge0) / (edge1 - edge0));
             return t * t * (3f - 2f * t);
-        }
-
-        private static int DominantBone(BoneWeight bw, int boneCount)
-        {
-            int bone = bw.boneIndex0;
-            float w = bw.weight0;
-            if (bw.weight1 > w) { w = bw.weight1; bone = bw.boneIndex1; }
-            if (bw.weight2 > w) { w = bw.weight2; bone = bw.boneIndex2; }
-            if (bw.weight3 > w) { bone = bw.boneIndex3; }
-            if (bone < 0 || bone >= boneCount) return 0;
-            return bone;
         }
 
         private static int FindWeldGroup(

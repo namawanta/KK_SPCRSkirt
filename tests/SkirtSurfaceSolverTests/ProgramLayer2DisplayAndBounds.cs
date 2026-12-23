@@ -3,6 +3,511 @@ using System.Collections.Generic;
 using SPCRSkirt.Core;
 using SPCRSkirt.Deform;
 using UnityEngine;
+using SPCRSkirt.Config;
+using Matrix = System.Numerics.Matrix4x4;
+
+// Only the Unity boundary is simulated. The deformer, solver, clone lease and display state are linked.
+namespace UnityEngine
+{
+    public partial struct Vector3
+    {
+        public static Vector3 zero => default;
+        public static Vector3 up => new Vector3(0, 1, 0);
+        public Vector3 normalized => magnitude > 1e-5f ? this / magnitude : zero;
+        public float sqrMagnitude => Dot(this, this);
+        public float magnitude => (float)Math.Sqrt(sqrMagnitude);
+        public static float Dot(Vector3 a, Vector3 b) => a.x*b.x + a.y*b.y + a.z*b.z;
+        public static Vector3 Cross(Vector3 a, Vector3 b) =>
+            new Vector3(a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x);
+        public static Vector3 operator +(Vector3 a, Vector3 b) => new Vector3(a.x+b.x, a.y+b.y, a.z+b.z);
+        public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3(a.x-b.x, a.y-b.y, a.z-b.z);
+        public static Vector3 operator *(Vector3 a, float s) => new Vector3(a.x*s, a.y*s, a.z*s);
+        public static Vector3 operator /(Vector3 a, float s) => new Vector3(a.x/s, a.y/s, a.z/s);
+    }
+
+    public struct Vector4
+    {
+        public float x, y, z, w;
+        public Vector4(float x, float y, float z, float w)
+        { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
+
+    public struct Bounds
+    {
+        public Vector3 center, size;
+        public void Expand(float d) { size += new Vector3(d, d, d); }
+    }
+
+    public struct Matrix4x4
+    {
+        // System.Numerics uses row vectors. Transpose on access and reverse composition order.
+        public Matrix Rows;
+        public float Value { get => Rows.M11; set => Rows = Matrix.CreateScale(value); }
+        public float m00 => Rows.M11; public float m01 => Rows.M21; public float m02 => Rows.M31; public float m03 => Rows.M41;
+        public float m10 => Rows.M12; public float m11 => Rows.M22; public float m12 => Rows.M32; public float m13 => Rows.M42;
+        public float m20 => Rows.M13; public float m21 => Rows.M23; public float m22 => Rows.M33; public float m23 => Rows.M43;
+        public float this[int i] => Rows[i / 4, i % 4];
+        public float determinant => Rows.GetDeterminant();
+        public Matrix4x4 inverse
+        {
+            get { Matrix.Invert(Rows, out Matrix m); return new Matrix4x4 { Rows = m }; }
+        }
+        public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b) => new Matrix4x4 { Rows = b.Rows * a.Rows };
+        public Vector3 MultiplyPoint3x4(Vector3 p) => new Mat3x4(this).MultiplyPoint(p);
+    }
+
+    public partial class Mesh
+    {
+        public Vector3[] BlendDeltas;
+        public void MarkDynamic() { }
+        public int GetBlendShapeFrameCount(int shape) => 1;
+        public float GetBlendShapeFrameWeight(int shape, int frame) => 100f;
+        public void GetBlendShapeFrameVertices(int shape, int frame, Vector3[] v, Vector3[] n, Vector3[] t)
+        {
+            Array.Copy(BlendDeltas, v, v.Length);
+            Array.Clear(n, 0, n.Length);
+        }
+        public void SetVertices(Vector3[] v) { Array.Copy(v, vertices, v.Length); }
+        public void SetNormals(Vector3[] n) { Array.Copy(n, normals, n.Length); }
+        public void SetTangents(Vector4[] t) { Array.Copy(t, tangents, t.Length); }
+    }
+}
+
+namespace SPCRSkirt.Deform
+{
+    internal sealed partial class SkirtClusterBoundsLogic
+    {
+        internal ClusterCullMode Mode => _mode;
+
+        // Measured retained payload. Exclude object headers and transient initialization lists.
+        private static int Payload<T>(T[] array) where T : struct =>
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(array.AsSpan()).Length;
+
+        internal int BufferBytes => Payload(_clusters) + Payload(_boxes) + Payload(_groups) +
+            Payload(_mixedGroups) + (_contributors == _groups ? 0 : Payload(_contributors));
+    }
+
+    internal static class DeformLogExtensions
+    {
+        internal static void LogInfo(this SpcrSkirtPlugin.TestLog log, string message) { }
+    }
+
+    public partial class SkirtMeshDeformer
+    {
+        // These members exist only in the linked test class. Keep the five-method config stub unchanged.
+        internal sealed class ChaControl
+        {
+            public bool visibleAll => true;
+            public readonly Transform transform = new Transform();
+        }
+
+        private static class Time { public const int captureFramerate = 0; }
+
+        internal Vec3f[] FinalLocal => _localDelta;
+        internal Vec3f[] FinalWorld => _targetDelta;
+        internal Vec3f[] Residual => _prevLocalDelta;
+        internal int BoundsBytes => _clusterBounds.BufferBytes;
+        internal int InitialCount => _activeCount;
+        internal bool[] Contacts;
+
+        internal void SelectMode(ClusterCullMode mode)
+        {
+            if (_clusterBounds.Mode != ClusterCullMode.AllInfluences)
+                throw new InvalidOperationException("ae4 unexpectedly changed production default");
+            if (mode != _clusterBounds.Mode)
+                _clusterBounds = new SkirtClusterBoundsLogic(mode, this, _isMovableGroup);
+        }
+
+        partial void RecordInitialProjection(int g)
+        {
+            if (Contacts != null) Contacts[g] = _targetDelta[g].SqrMagnitude > 0;
+        }
+
+        internal void ReadInitialSet(bool[] active)
+        {
+            Array.Clear(active, 0, active.Length);
+            for (int i = 0; i < _activeCount; i++) active[_activeList[i]] = true;
+        }
+
+        internal void AddRequired(bool[] required)
+        {
+            for (int g = 0; g < _groupCount; g++) required[g] |= Contacts[g];
+            for (int i = 0; i < _grabInputCount; i++)
+                if (_grabInputs[i].Weight > GrabWeightEpsilon && _grabAnchorGroup[i] >= 0)
+                    required[_grabAnchorGroup[i]] = true;
+        }
+
+        internal bool FollowedLining(int outer, int inner)
+        {
+            return _pairCount == 1 && _pairOuter[0] == outer && _pairInner[0] == inner &&
+                _groupBone0[outer] != _groupBone0[inner] && !_smoothMark[inner] &&
+                _groupPrepared[inner] && _candidateMark[inner] && _skinX[inner].X == 2f;
+        }
+
+        internal long MeasureCullAllocations()
+        {
+            // Reuse a contact frame after the oracle comparison. No preparation or residual decay.
+            int expected = CullGroups(_currentConfig);
+            if (expected <= 0) throw new InvalidOperationException("ae4 cull probe has no candidates");
+            long start = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 256; i++)
+                if (CullGroups(_currentConfig) != expected) throw new InvalidOperationException("ae4 unstable cull");
+            return GC.GetAllocatedBytesForCurrentThread() - start;
+        }
+
+        private static class Mathf
+        {
+            public static float Abs(float v) => Math.Abs(v);
+            public static float Exp(float v) => (float)Math.Exp(v);
+            public static int RoundToInt(float v) => (int)Math.Round(v);
+            public static int Clamp(int n, int lo, int hi) => UnityEngine.Mathf.Clamp(n, lo, hi);
+            public static float Clamp01(float v) => UnityEngine.Mathf.Clamp01(v);
+            public static float Max(float a, float b) => Math.Max(a, b);
+        }
+    }
+}
+
+internal static partial class Program
+{
+    private const int D3Frames = 48;
+    private const int D3Grid = 10, D3Columns = 32, D3Rows = 24, D3Bones = 15;
+
+    // Ten isolated probes followed by a triangulated patch with 48 cells and 75% mixed groups.
+    private sealed class D3Run : IDisposable
+    {
+        public readonly SkirtMeshDeformer Solver = new SkirtMeshDeformer();
+        public readonly SkinnedMeshRenderer Smr = new SkinnedMeshRenderer { TraceWeights = false };
+        public readonly bool[] Active, Required;
+        private readonly SurfaceColliderInfo[] _cols = new SurfaceColliderInfo[4];
+        private readonly SPCRSkirtConfig _cfg = new SPCRSkirtConfig {
+            SurfaceDeformMargin = .003f, SurfaceDeformMaxOffset = .08f, SurfaceDeformReturnSpeed = 9f,
+            SurfaceDeformSmoothPasses = 2, SurfaceDeformSmoothStrength = .45f,
+            SurfaceDeformUpdateTangents = true, GrabMaxVertexOffset = .08f };
+
+        private static BoneWeight Single(int b) => new BoneWeight { boneIndex0 = b, weight0 = 1 };
+        private static BoneWeight Mixed(int a, int b) => new BoneWeight {
+            boneIndex0 = a, boneIndex1 = b, weight0 = .6f, weight1 = .4f };
+        private static BoneWeight Four(int a, int b, int c, int d) => new BoneWeight {
+            boneIndex0 = a, boneIndex1 = b, boneIndex2 = c, boneIndex3 = d,
+            weight0 = .4f, weight1 = .3f, weight2 = .2f, weight3 = .1f };
+
+        private void Pose(int b, Matrix rows) { Smr.Binding[b].localToWorldMatrix.Rows = rows; }
+
+        public D3Run(ClusterCullMode mode)
+        {
+            int count = D3Grid + D3Columns * D3Rows;
+            int bones = D3Bones + 9 * 7;
+            var mesh = new Mesh {
+                vertexCount = count, vertices = new Vector3[count], normals = new Vector3[count], tangents = new Vector4[count],
+                triangles = new int[6 * (D3Rows - 1) * (D3Columns - 1)], Raw = new BoneWeight[count],
+                blendShapeCount = 1, BlendDeltas = new Vector3[count], bindposes = new Matrix4x4[bones] };
+            Smr.Binding = new Transform[bones];
+            for (int i = 0; i < bones; ++i)
+            {
+                Smr.Binding[i] = new Transform();
+                mesh.bindposes[i].Rows = Matrix.Identity;
+            }
+            for (int g = 0; g < count; g++)
+            {
+                mesh.normals[g] = new Vector3(0, 0, 1);
+                mesh.tangents[g] = new Vector4(1, 0, 0, 1);
+            }
+            mesh.Raw[0] = Mixed(0, 1);
+            mesh.Raw[1] = new BoneWeight { boneIndex0 = 3, boneIndex1 = 2, weight0 = .4f, weight1 = .6f };
+            mesh.vertices[1].x = .5f;
+            mesh.vertices[2].x = 1;
+            mesh.Raw[2] = Four(4, 5, 6, 7);
+            Pose(5, Matrix.CreateTranslation(.2f, 0, 0));
+            Pose(6, Matrix.CreateTranslation(.3f, 0, 0));
+            Pose(7, Matrix.CreateScale(2, 1, 1) * Matrix.CreateTranslation(-.8f, 0, 0));
+            mesh.bindposes[7].Rows = Matrix.CreateTranslation(.1f, 0, 0);
+
+            float q = .1f / (float)Math.Sqrt(2);
+            mesh.vertices[3] = new Vector3(q, -q, 0);
+            mesh.vertices[4] = new Vector3(-q, q, 0);
+            mesh.Raw[3] = mesh.Raw[4] = Single(8);
+            Pose(8, Matrix.CreateRotationZ((float)Math.PI / 4) * Matrix.CreateScale(3, 1, 1) *
+                    Matrix.CreateTranslation(2, 0, 0));
+            mesh.vertices[5].x = 3;
+            mesh.vertices[6].x = 3.5f;
+            mesh.Raw[5] = Single(9);
+            mesh.Raw[6] = Mixed(10, 11);
+            mesh.BlendDeltas[5].x = mesh.BlendDeltas[6].x = .05f;
+            mesh.vertices[7].x = 4;
+            mesh.Raw[7] = Single(12);
+            mesh.vertices[8] = new Vector3(5, 0, 1);
+            mesh.vertices[9] = new Vector3(5, 0, .999f);
+            mesh.normals[9].z = -1;
+            mesh.Raw[8] = Single(13);
+            mesh.Raw[9] = Single(14);
+            Pose(14, Matrix.CreateScale(2, 1, 1) * Matrix.CreateTranslation(-4.6f, 0, 0));
+            BuildPatch(mesh);
+            Smr.sharedMesh = mesh;
+
+            var snapshot = ReadAe(Smr);
+            if (snapshot == null || !Solver.Initialize(Smr, snapshot, new HashSet<Transform>(Smr.Binding), null)
+                || Solver.GroupCount != count) throw new InvalidOperationException("ae4 fixture rejected");
+            Solver.Attach(AttachAe(Smr, mesh));
+            Solver.SelectMode(mode);
+            Active = new bool[count];
+            Required = new bool[count];
+            Solver.Contacts = new bool[count];
+        }
+
+        private static void BuildPatch(Mesh mesh)
+        {
+            int t = 0;
+            for (int y = 0; y < D3Rows; y++)
+            for (int x = 0; x < D3Columns; x++)
+            {
+                int g = D3Grid + y * D3Columns + x;
+                mesh.vertices[g] = new Vector3(x * .018f, y * .018f, -1);
+                mesh.BlendDeltas[g].z = .006f * (y % 4);
+                int b = D3Bones + 9 * (y / 4) + x / 4;
+                mesh.Raw[g] = x % 4 < 2 && y % 4 < 2 ? Single(b) : Four(b, b+1, b+9, b+10);
+                if (x == 0 || y == 0) continue;
+                mesh.triangles[t++] = g - D3Columns - 1;
+                mesh.triangles[t++] = g - D3Columns;
+                mesh.triangles[t++] = g;
+                mesh.triangles[t++] = g - D3Columns - 1;
+                mesh.triangles[t++] = g;
+                mesh.triangles[t++] = g - 1;
+            }
+        }
+
+        private void Sphere(int i, float x, float y = 0, float z = 0, float radius = .011f)
+        {
+            var p = new Vector3(x, y, z);
+            var r = new Vector3(radius, radius, radius);
+            _cols[i] = new SurfaceColliderInfo { Head = p, Tail = p, RadiusHead = radius,
+                RadiusTail = radius, AabbMin = p - r, AabbMax = p + r };
+        }
+
+        public long Frame(int f, bool oracle = false)
+        {
+            // Isolate the reverse motion and BlendShape return from the previous hit's residual.
+            bool reset = f == 0 || f == 4 || f == 8 || f == 9 || f == 11 || f == 14 || f == 46;
+            int count = 1;
+            Sphere(0, 20);
+            float move = f == 4 ? -.25f : .25f;
+            Pose(1, Matrix.CreateTranslation(move, 0, 0));
+            Pose(3, Matrix.CreateTranslation(move, 0, 0));
+            Smr.Values[0] = f == 7 || (f >= 14 && f < 46 && f % 8 < 4) ? 100 : 0;
+            if (f == 2 || f == 4)
+            {
+                float x = move * .4f - .00496f;
+                Sphere(0, x);
+                Sphere(1, .5f + x);
+                count = 2;
+            }
+            else if (f == 3) count = 0;
+            else if (f == 5) Sphere(0, 1.16f - .00496f);
+            else if (f == 6) Sphere(0, 2.3f - .00496f);
+            else if (f == 7 || f == 8)
+            {
+                float x = f == 7 ? 3.05f : 3;
+                Sphere(0, x - .00496f);
+                Sphere(1, x + .5f - .00496f);
+                count = 2;
+            }
+            else if (f == 9)
+            {
+                Solver.SetGrabInput(0, 1, true, Smr.Binding[12], true, new Vector3(4.02f, 0, 0), 1, 1);
+                count = 0;
+            }
+            else if (f == 10) Solver.ClearGrabInput(0);
+            else if (f == 11 || f == 12)
+            {
+                // The inner point starts 29 mm outside sphere 1's contact surface, beyond the 20 mm pad.
+                // Following +40 mm takes it inside, so final reprojection must reduce it to +29 mm.
+                Sphere(0, 4.995f, 0, 1, .042f);
+                Sphere(1, 5.45f, 0, .999f, .018f);
+                count = 2;
+            }
+            else if (f >= 14 && f < 46)
+            {
+                for (int b = D3Bones; b < Smr.Binding.Length; b++)
+                    Pose(b, Matrix.CreateTranslation(.004f * ((b + f) % 7), 0, .008f * ((b + f) % 5)));
+                for (int k = 0; k < _cols.Length; k++)
+                    Sphere(k, .045f + .014f * ((f + k * 7) % 32), .065f + .09f * k, -1.01f, .048f);
+                count = _cols.Length;
+            }
+
+            if (oracle)
+            {
+                Array.Clear(Solver.Contacts, 0, Solver.GroupCount);
+                for (int g = 0; g < Required.Length; g++)
+                    Required[g] = !reset && Solver.Residual[g].SqrMagnitude > 1e-20f;
+            }
+            long start = System.Diagnostics.Stopwatch.GetTimestamp();
+            Solver.Step(_cols, count, 0, _cfg, 1f / 60f, reset);
+            long ticks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
+            if (oracle) Solver.AddRequired(Required);
+            return ticks;
+        }
+
+        public void Dispose() { Solver.Dispose(); }
+    }
+
+    private sealed class D3Stats
+    {
+        public int Missing, Extra, Candidates, Needed, DisplayDifferences, ResidualDifferences;
+        public float MaxLocal, MaxWorld;
+        public long Allocated, CullAllocated;
+        public readonly double[] Samples = new double[9];
+        public bool Pass => Missing == 0 && MaxLocal == 0 && MaxWorld == 0 &&
+            DisplayDifferences == 0 && ResidualDifferences == 0 && Allocated == 0 && CullAllocated == 0;
+
+        private static float Difference(Vec3f a, Vec3f b)
+        {
+            Vec3f d = a - b;
+            return Math.Max(Math.Abs(d.X), Math.Max(Math.Abs(d.Y), Math.Abs(d.Z)));
+        }
+
+        private static bool Same(Vector3 a, Vector3 b) => a.x == b.x && a.y == b.y && a.z == b.z;
+        private static bool Same(Vector4 a, Vector4 b) => a.x == b.x && a.y == b.y && a.z == b.z && a.w == b.w;
+
+        public void Compare(D3Run full, D3Run run)
+        {
+            var expected = full.Solver;
+            var actual = run.Solver;
+            actual.ReadInitialSet(run.Active);
+            Mesh reference = full.Smr.sharedMesh, displayed = run.Smr.sharedMesh;
+            if (!actual.IsValid || actual.State != expected.State || actual.WorkUploads != expected.WorkUploads ||
+                actual.OriginalUploads != expected.OriginalUploads || actual.MeshHasNonZeroUpload != expected.MeshHasNonZeroUpload)
+                DisplayDifferences++;
+            for (int g = 0; g < expected.GroupCount; g++)
+            {
+                if (full.Required[g]) Needed++;
+                if (run.Active[g]) Candidates++;
+                if (full.Required[g] && !run.Active[g]) Missing++;
+                if (!full.Required[g] && run.Active[g]) Extra++;
+                MaxLocal = Math.Max(MaxLocal, Difference(expected.FinalLocal[g], actual.FinalLocal[g]));
+                MaxWorld = Math.Max(MaxWorld, Difference(expected.FinalWorld[g], actual.FinalWorld[g]));
+                if (Difference(expected.Residual[g], actual.Residual[g]) != 0) ResidualDifferences++;
+                if (!Same(reference.vertices[g], displayed.vertices[g]) || !Same(reference.normals[g], displayed.normals[g]) ||
+                    !Same(reference.tangents[g], displayed.tangents[g]))
+                    DisplayDifferences++;
+            }
+        }
+
+        public void Measure(D3Run run, int sample)
+        {
+            const int repeats = 8;
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            long ticks = 0;
+            for (int n = 0; n < repeats; n++)
+                for (int f = 0; f < D3Frames; f++) ticks += run.Frame(f);
+            if (sample < 0) return;
+            Allocated += GC.GetAllocatedBytesForCurrentThread() - before;
+            Samples[sample] = ticks * 1e6 / System.Diagnostics.Stopwatch.Frequency / (repeats * D3Frames);
+        }
+
+        public double Report(string name, D3Run run)
+        {
+            Array.Sort(Samples);
+            double median = Samples[Samples.Length / 2];
+            Console.WriteLine("D3 {0} missing={1}/{2} localMax={3:R}m worldMax={4:R}m displayDiff={5} residualDiff={6} " +
+                "us/F={7:F3} extra={8}/{9} ({10:F2}%) buffers={11}B StepGC={12}B CullGC={13}B gate={14}",
+                name, Missing, Needed, MaxLocal, MaxWorld, DisplayDifferences, ResidualDifferences, median,
+                Extra, Candidates, 100.0 * Extra / Candidates, run.Solver.BoundsBytes, Allocated, CullAllocated, Pass);
+            return median;
+        }
+    }
+
+    private static bool D3Near(float value, float expected) => Math.Abs(value - expected) < .000002f;
+
+    private static void D3Probe(int f, D3Run full, D3Run a, D3Run b)
+    {
+        var s = full.Solver;
+        var world = s.FinalWorld;
+        var hit = s.Contacts;
+        if (f == 1 || f == 47)
+            Ae("ae4-far-rest-" + f, a.Solver.InitialCount == 0 && b.Solver.InitialCount == 0 &&
+                !a.Solver.HasResidual && !b.Solver.HasResidual && a.Solver.RestSkips > 0 && b.Solver.RestSkips > 0);
+        if (f == 2 || f == 4)
+        {
+            Ae("ae4-secondary-60-40-both-orders-" + f, hit[0] && hit[1] &&
+                D3Near(world[0].X, .00904f) && D3Near(world[1].X, .00904f));
+            if (f == 2)
+            {
+                Ae("ae4-mixed-only", b.Solver.InitialCount == 2 && b.Active[0] && b.Active[1]);
+                Ae("ae4-displayed-9.04mm", D3Near(a.Smr.sharedMesh.vertices[0].x, .00904f) &&
+                    D3Near(b.Smr.sharedMesh.vertices[0].x, .00904f));
+            }
+        }
+        if (f == 3) Ae("ae4-residual-only-once", !hit[0] && full.Required[0] && a.Active[0] && b.Active[0] &&
+            D3Near(world[0].X, .00904f * (float)Math.Exp(-9f/60f)));
+        if (f == 5) Ae("ae4-four-bones-bindpose", hit[2] && D3Near(world[2].X, .00904f) &&
+            D3Near(s.FinalLocal[2].X, .00904f / 1.1f));
+        if (f == 6)
+        {
+            Mat3x4 m = new Mat3x4(full.Smr.Binding[8].localToWorldMatrix);
+            float oldRadius = .1f * m.MaxColumnLength + .023f;
+            Vec3f p = ((IClusterSource)s).LocalPoint(3);
+            float x = m.MultiplyPoint(new Vector3(p.X, p.Y, p.Z)).x - 2;
+            Ae("ae4-nonuniform-rotation-legacy-rejected", D3Near(x, .3f) && Math.Abs(oldRadius - .24661f) < .00001f &&
+                oldRadius < x - .00496f - .011f && hit[3] && D3Near(world[3].X, .00904f));
+        }
+        if (f == 7 || f == 8) Ae("ae4-blend-50mm-single-mixed-" + f, hit[5] && hit[6] &&
+            D3Near(world[5].X, .00904f) && D3Near(world[6].X, .00904f));
+        if (f == 9) Ae("ae4-grab-only", !hit[7] && full.Required[7] && a.Solver.InitialCount == 1 &&
+            b.Solver.InitialCount == 1 && a.Active[7] && b.Active[7] && D3Near(world[7].X, .02f));
+        if (f == 11 || f == 12)
+        {
+            Ae("ae4-lining-follow-reproject-" + f, hit[8] && !hit[9] &&
+                (f == 11 ? !a.Active[9] && !b.Active[9] && a.Solver.FollowedLining(8, 9) && b.Solver.FollowedLining(8, 9)
+                         : a.Active[9] && b.Active[9] && full.Required[9]) &&
+                D3Near(world[8].X, .04f) && D3Near(world[9].X, .029f) && D3Near(s.FinalLocal[9].X, .0145f));
+        }
+        if (f == 14)
+        {
+            bool propagated = false;
+            for (int g = D3Grid; g < s.GroupCount; g++)
+                if (!hit[g] && world[g].SqrMagnitude > 0) propagated = true;
+            Ae("ae4-smoothing-propagated", propagated && s.ActiveVertexCount > 0);
+        }
+    }
+
+    private static void TestClusterBoundsD3Ae4()
+    {
+        using (var full = new D3Run(ClusterCullMode.Exhaustive))
+        using (var a = new D3Run(ClusterCullMode.AllInfluences))
+        using (var b = new D3Run(ClusterCullMode.DirectMixed))
+        {
+            var sa = new D3Stats();
+            var sb = new D3Stats();
+            for (int f = 0; f < D3Frames; f++)
+            {
+                full.Frame(f, true);
+                a.Frame(f);
+                b.Frame(f);
+                sa.Compare(full, a);
+                sb.Compare(full, b);
+                D3Probe(f, full, a, b);
+            }
+            a.Solver.Contacts = b.Solver.Contacts = null;
+            a.Frame(14);
+            b.Frame(14);
+            sa.CullAllocated = a.Solver.MeasureCullAllocations();
+            sb.CullAllocated = b.Solver.MeasureCullAllocations();
+            Ae("ae4-cull-256x-GC", sa.CullAllocated == 0 && sb.CullAllocated == 0);
+            // Alternate order. All three solvers ran the identical continuous sequence above.
+            for (int i = -3; i < sa.Samples.Length; i++)
+            {
+                if ((i & 1) == 0) { sa.Measure(a, i); sb.Measure(b, i); }
+                else { sb.Measure(b, i); sa.Measure(a, i); }
+            }
+            Console.WriteLine("D3 oracle frames={0} groups={1} timing=Step median(9 x 384F) extra=unneeded/candidates buffers=array payload",
+                D3Frames, full.Solver.GroupCount);
+            double ta = sa.Report("A", a);
+            double tb = sb.Report("B", b);
+            Console.WriteLine("D3 fastest passing=" + (sa.Pass && (!sb.Pass || ta < tb) ? "A" : sb.Pass ? "B" : "none"));
+            Ae("ae4-A-oracle-and-steady-GC", sa.Pass && sa.Needed > 0);
+            Ae("ae4-B-oracle-and-steady-GC", sb.Pass && sb.Needed > 0);
+        }
+    }
+}
 
 internal static partial class Program
 {

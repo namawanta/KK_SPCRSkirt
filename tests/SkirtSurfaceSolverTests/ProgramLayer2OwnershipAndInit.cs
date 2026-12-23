@@ -28,33 +28,28 @@ namespace UnityEngine
     }
 
     public enum HideFlags { DontSave }
-    public struct Vector3
+    public partial struct Vector3
     {
         public float x, y, z;
         public Vector3(float x, float y, float z) { this.x = x; this.y = y; this.z = z; }
     }
-    public struct Vector4 { }
-    public struct Matrix4x4
-    {
-        public float Value;
-        public float m00 => Value;
-        public float m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23;
-        public float this[int i] { get { return i == 15 ? Value : 0; } }
-        public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b)
-        { return new Matrix4x4 { Value = a.Value * b.Value }; }
-    }
     public class Transform : Object
     {
+        public Vector3 position;
         public Matrix4x4 localToWorldMatrix = new Matrix4x4 { Value = 1 };
         public Transform parent;
     }
-    public class GameObject : Object { public Transform transform = new Transform(); }
+    public class GameObject : Object
+    {
+        public bool activeInHierarchy = true;
+        public Transform transform = new Transform();
+    }
     public struct BoneWeight
     {
         public int boneIndex0, boneIndex1, boneIndex2, boneIndex3;
         public float weight0, weight1, weight2, weight3;
     }
-    public class Mesh : Object
+    public partial class Mesh : Object
     {
         public bool isReadable = true;
         public HideFlags hideFlags;
@@ -84,11 +79,18 @@ namespace UnityEngine
         {
             var result = (Mesh)MemberwiseClone();
             result.Raw = (BoneWeight[])Raw.Clone();
+            result.vertices = (Vector3[])vertices.Clone();
+            result.normals = (Vector3[])normals.Clone();
+            result.tangents = (Vector4[])tangents.Clone();
             return result;
         }
     }
     public class SkinnedMeshRenderer : Object
     {
+        public bool enabled = true;
+        public Bounds localBounds;
+        public Transform transform => gameObject.transform;
+        public bool TraceWeights = true;
         private Mesh _mesh = new Mesh();
         public bool ThrowOnRead, ThrowOnRestore;
         public readonly List<string> Trace = new List<string>();
@@ -104,10 +106,10 @@ namespace UnityEngine
             get { return _mesh; }
             set { _mesh = value; Trace.Add("assign"); Values = new float[value.blendShapeCount]; }
         }
-        public float GetBlendShapeWeight(int index) { Trace.Add("get" + index); return Values[index]; }
+        public float GetBlendShapeWeight(int index) { if (TraceWeights) Trace.Add("get" + index); return Values[index]; }
         public void SetBlendShapeWeight(int index, float value)
         {
-            Trace.Add("set" + index);
+            if (TraceWeights) Trace.Add("set" + index);
             if (ThrowOnRestore) throw new InvalidOperationException();
             Values[index] = value;
         }
@@ -134,6 +136,9 @@ internal static partial class Program
         _aeChecks = 0;
         TestDisplayAndResetAe3();
         Console.WriteLine("ae3 checks=" + _aeChecks);
+        _aeChecks = 0;
+        TestClusterBoundsD3Ae4();
+        Console.WriteLine("ae4 checks=" + _aeChecks);
     }
 
     private static SkirtMeshCloneLease AttachAe(SkinnedMeshRenderer smr, Mesh original, int generation = 1)

@@ -61,6 +61,9 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtMeshOwnershipLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSmrValidationLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformDisplayState.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtClusterBoundsLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SurfaceColliderInfo.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshDeformer.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtSmrSnapshot.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtSkinMatrix.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshCloneLease.cs" />
