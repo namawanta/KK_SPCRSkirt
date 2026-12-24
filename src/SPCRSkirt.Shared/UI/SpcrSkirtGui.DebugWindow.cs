@@ -111,6 +111,20 @@ namespace SPCRSkirt.UI
                         DrawStatTile(Loc.T("debug.deform.settledSusp", "Settled / Susp"), $"{deformManager.StateSettledCount} | {deformManager.StateSuspendedCount}");
                         GUILayout.EndHorizontal();
                     }
+
+                    GUILayout.Space(3f);
+                    bool skipSurface = _theme.DrawToggleSwitch(Loc.T("debug.deform.p3a", "Skip Unused Surface Build (P-3a)"), SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild);
+                    if (skipSurface != SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild)
+                    {
+                        // A bound entry syncs the flag and splits the session through SettingChanged.
+                        var p3aConfig = SpcrSkirtPlugin.SkipUnusedSurfaceBuildConfig;
+                        if (p3aConfig != null) p3aConfig.Value = skipSurface;
+                        if (SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild != skipSurface)
+                        {
+                            SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild = skipSurface;
+                            SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+                        }
+                    }
                     GUILayout.EndVertical();
 
                     // Card 3: Debug Draw & Log (Dump button only; Debug Lines & 13-color legend live in Main bottom bar)

@@ -666,6 +666,32 @@ namespace SPCRSkirt.Deform
             return result;
         }
 
+        /// <summary>
+        /// P-3a: true only when an operational L2 registration will read this instance's surface
+        /// colliders. Disabled, not yet built (Undetermined) and ConfirmedZero (reservation full,
+        /// paused, hidden or skipped SMRs) all mean "no consumer".
+        /// </summary>
+        public static bool HasSurfaceColliderConsumer(OuterPusherResolution resolution)
+        {
+            return resolution.EffectiveLayer2Enabled
+                && resolution.Availability == Layer2AvailabilityState.Operational
+                && resolution.OperationalDeformerCount > 0;
+        }
+
+        /// <summary>P-3a: build unless the skip toggle is ON and nobody consumes the result.</summary>
+        public static bool ShouldBuildSurfaceColliders(bool skipUnusedSurfaceBuild, bool hasSurfaceConsumer)
+        {
+            return !skipUnusedSurfaceBuild || hasSurfaceConsumer;
+        }
+
+        /// <summary>Dump-time only: configuration header of the L2 diagnostics block.</summary>
+        public static string FormatL2Header(
+            bool recording, int session, string optL1,
+            bool skipUnusedSurfaceBuild, bool shareSurfaceColliderCache)
+        {
+            return $"L2 recording={recording} session={session} opt_l1={optL1} opt_l2={(skipUnusedSurfaceBuild ? "1" : "0")}{(shareSurfaceColliderCache ? "1" : "0")} (P3a={skipUnusedSurfaceBuild} P3b={shareSurfaceColliderCache})";
+        }
+
         public static bool ShouldRunInitialSettle(
             bool buildSucceeded,
             bool isTornDown,

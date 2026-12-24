@@ -2037,10 +2037,11 @@ namespace SPCRSkirt.Core
             // ここではグループ別 Enabled フラグの配布のみを行う。
             var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
             OuterPusherResolution decision = ResolveEffectiveOuterPusher(config);
+            bool hasSurfaceConsumer = SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(decision);
             _colliderBridge.SyncEveryFrame(
                 Controller, _effectiveConfig ?? config,
                 groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher,
-                ref timing);
+                hasSurfaceConsumer, ref timing);
             if (record)
             {
                 SkirtLayer2Diagnostics.Recorder.AddCharaColliderSync(

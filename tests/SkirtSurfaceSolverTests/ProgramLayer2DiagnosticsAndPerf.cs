@@ -383,6 +383,7 @@ internal static partial class Program
 
         public int TickGeometryCalls;
         public int SharedLimbBuildCalls;
+        public int SurfaceBuildCalls;
         public Vector3 PoseOffset;
 
         public Ae5RecordingPool()
@@ -547,7 +548,10 @@ internal static partial class Program
             bool effectiveGroupL2,
             bool effectiveUseOuter,
             float collisionScale,
+            bool buildSurface,
             bool[] l1EnabledOut,
+            float[] l1RadiusOut,
+            float[] l1HeightOut,
             SurfaceColliderInfo[] bridgeSurfaceOut,
             out int surfaceCount)
         {
@@ -565,13 +569,21 @@ internal static partial class Program
                     globalL2, effectiveGroupL2, effectiveUseOuter);
                 bool usable = e.Usable && e.HostBoneActive;
                 l1EnabledOut[i] = usable && st.Layer1Enabled;
+                l1RadiusOut[i] = e.WorldRadius;
+                l1HeightOut[i] = e.WorldHeight;
 
+                if (!buildSurface) continue;
                 if (e.Part == BodyColliderPartMask.Floor) continue;
                 if (!usable) continue;
                 if (!st.Layer1Enabled && !st.Layer2OuterPusherEnabled) continue;
                 bridgeSurfaceOut[sc++] = BuildInfo(e, st.TreatAsOuterPusher, collisionScale);
             }
             surfaceCount = sc;
+            if (buildSurface)
+            {
+                SurfaceBuildCalls++;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceBuildCount);
+            }
         }
 
         public void Dispose(Ae5SceneManager manager)
@@ -649,8 +661,12 @@ internal static partial class Program
         public int GrabPinsInjectedInTick;
 
         public readonly bool[] L1PartEnabled;
+        public readonly float[] L1PartRadius;
+        public readonly float[] L1PartHeight;
         public readonly SurfaceColliderInfo[] BridgeSurface;
         public int BridgeSurfaceCount;
+        public bool SkipUnusedSurfaceBuild; // P-3a toggle (false = "00" baseline)
+        public int SurfaceCopyCalls;
 
         public readonly List<SkirtMeshDeformer> Deformers = new List<SkirtMeshDeformer>();
         public readonly List<Ae5Registration> Registrations = new List<Ae5Registration>();
@@ -667,6 +683,8 @@ internal static partial class Program
             Trace = sharedTrace ?? new List<string>();
             int partCount = SkirtGroupLogic.CreateOrderedParts().Length;
             L1PartEnabled = new bool[partCount];
+            L1PartRadius = new float[partCount];
+            L1PartHeight = new float[partCount];
             BridgeSurface = new SurfaceColliderInfo[partCount];
         }
 
@@ -985,15 +1003,29 @@ internal static partial class Program
                 ? GroupConfig.ColliderMask
                 : BodyColliderPartMask.FullBodyPreset;
             OuterPusherResolution res = ResolveEffectiveOuterPusher(cfg);
+            // Mirrors ColliderBridge.SyncEveryFrame: clear the published set, distribute L1, then build/copy.
+            bool buildSurface = SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(
+                SkipUnusedSurfaceBuild, SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(res));
+            if (!buildSurface) BridgeSurfaceCount = 0;
+            int surfaceCount;
             Pool.SyncToInstance(
                 cfg ?? BaseConfig,
                 mask,
                 res.EffectiveLayer2Enabled,
                 res.EffectiveUseHandArmOuterPusher,
                 CollisionScale,
+                buildSurface,
                 L1PartEnabled,
+                L1PartRadius,
+                L1PartHeight,
                 BridgeSurface,
-                out BridgeSurfaceCount);
+                out surfaceCount);
+            if (buildSurface)
+            {
+                BridgeSurfaceCount = surfaceCount;
+                SurfaceCopyCalls++;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceCopyCount);
+            }
             if (RecordTrace) Trace.Add("SyncColliders:" + GroupId + ":outer=" + (res.EffectiveUseHandArmOuterPusher ? "L2" : "L1"));
         }
 
@@ -2590,5 +2622,528 @@ internal static partial class Program
         UnityEngine.Object.Destroy(smrB);
         UnityEngine.Object.Destroy(smrC);
         SkirtMeshCloneLease.PurgeDestroyed();
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 2B-B1 (Task 2B-2a, P-3a): skip surface collider build/copy without a consumer.
+    // The decision helpers and header are product code. The bridge / pool sequence is the
+    // recording adapter above: ColliderBridge and CharacterColliderPool are not linked.
+    // -------------------------------------------------------------------------
+    private static void TestLayer2SkipUnusedSurfaceBuildAe5Part3()
+    {
+        try
+        {
+            TestAe5P3aConsumerDecisionMatrix();
+            TestAe5P3aRealDeformerStates();
+            TestAe5P3aEquivalence(false);
+            TestAe5P3aEquivalence(true);
+            TestAe5P3aSessionSplitAndHeader();
+            TestAe5P3aSteadyZeroGc();
+        }
+        finally
+        {
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+    }
+
+    private static bool Ae5P3aDecision(
+        bool globalL2, bool groupL2, bool built, int operational,
+        Layer2AvailabilityState expectedState, bool expectedConsumer)
+    {
+        bool ok = true;
+        for (int outer = 0; outer < 2; outer++) // consumption does not depend on the hand outer setting
+        {
+            OuterPusherResolution res = SkirtLayer2Diagnostics.ResolveOuterPusher(
+                globalL2, groupL2, outer == 1, built, operational);
+            bool consumer = SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(res);
+            ok &= res.Availability == expectedState && consumer == expectedConsumer &&
+                SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(true, consumer) == expectedConsumer &&
+                SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(false, consumer);
+        }
+        return ok;
+    }
+
+    private static void TestAe5P3aConsumerDecisionMatrix()
+    {
+        Ae("ae5-p3a-consumer-decision-matrix",
+            Ae5P3aDecision(false, true, true, 1, Layer2AvailabilityState.Disabled, false) &&
+            Ae5P3aDecision(true, false, true, 1, Layer2AvailabilityState.Disabled, false) &&
+            Ae5P3aDecision(false, false, false, 0, Layer2AvailabilityState.Disabled, false) &&
+            Ae5P3aDecision(true, true, false, 1, Layer2AvailabilityState.Undetermined, false) &&
+            Ae5P3aDecision(true, true, true, 0, Layer2AvailabilityState.ConfirmedZero, false) &&
+            Ae5P3aDecision(true, true, true, 1, Layer2AvailabilityState.Operational, true) &&
+            Ae5P3aDecision(true, true, true, 3, Layer2AvailabilityState.Operational, true));
+    }
+
+    // Syncs once with the toggle ON and once OFF, starting each from a non-empty published set.
+    private static bool Ae5P3aSyncBoth(Ae5Instance inst, SPCRSkirtConfig cfg, bool expectedConsumer)
+    {
+        bool ok = SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(
+            inst.ResolveEffectiveOuterPusher(cfg)) == expectedConsumer;
+
+        inst.SkipUnusedSurfaceBuild = false;
+        int copies = inst.SurfaceCopyCalls, builds = inst.Pool.SurfaceBuildCalls;
+        inst.SyncColliders(cfg);
+        ok &= inst.BridgeSurfaceCount > 0 &&
+            inst.SurfaceCopyCalls == copies + 1 && inst.Pool.SurfaceBuildCalls == builds + 1;
+
+        inst.SkipUnusedSurfaceBuild = true;
+        copies = inst.SurfaceCopyCalls;
+        builds = inst.Pool.SurfaceBuildCalls;
+        inst.SyncColliders(cfg);
+        int step = expectedConsumer ? 1 : 0;
+        ok &= (inst.BridgeSurfaceCount > 0) == expectedConsumer &&
+            inst.SurfaceCopyCalls == copies + step && inst.Pool.SurfaceBuildCalls == builds + step;
+        return ok;
+    }
+
+    private static int Ae5P3aFillLeaseSlots(List<SkinnedMeshRenderer> fillers)
+    {
+        int n = 0;
+        while (SkirtMeshCloneLease.HasFreeSlot && n < 128)
+        {
+            SkinnedMeshRenderer s = NewAe5Smr("p3a_fill_" + n);
+            fillers.Add(s);
+            SkirtMeshCloneLease lease = AttachAe(s, s.sharedMesh);
+            Mesh published = PublishAe(lease);
+            s.sharedMesh = new Mesh { name = "p3a_ext_" + n + " [SOFT BODY]" };
+            lease.CheckOwnership(); // retires into its reserved slot
+            lease.ReleaseDeformer(published);
+            n++;
+        }
+        return n;
+    }
+
+    private static void Ae5P3aDestroyAll(List<SkinnedMeshRenderer> smrs)
+    {
+        for (int i = 0; i < smrs.Count; i++) UnityEngine.Object.Destroy(smrs[i]);
+        SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("Test");
+        SkirtMeshCloneLease.PurgeDestroyed();
+    }
+
+    // Disabled / Undetermined / Operational and every ConfirmedZero cause, driven by real deformers.
+    private static void TestAe5P3aRealDeformerStates()
+    {
+        var smrs = new List<SkinnedMeshRenderer>();
+        var fillers = new List<SkinnedMeshRenderer>();
+        var controllers = new List<Ae5CharaController>();
+        bool ok = true;
+        try
+        {
+            var mgr = new Ae5SceneManager();
+            var cha = new Ae5Character("P3aStates");
+            SPCRSkirtConfig cfg = NewAe5Config("gStates", true, true, true);
+            var ctrl = new Ae5CharaController { ChaControl = cha, Config = cfg, Manager = mgr };
+            controllers.Add(ctrl);
+            SkinnedMeshRenderer smr = NewAe5Smr("p3a_states");
+            smrs.Add(smr);
+            var inst = new Ae5Instance("gStates", 2, smr.Binding[1]);
+            inst.Renderers.Add(smr);
+            ctrl.RebuildNowDeferred(new[] { inst }, 700);
+
+            ok &= Ae5P3aSyncBoth(inst, cfg, true);
+            inst.Deformers[0].SetPaused(true);
+            ok &= Ae5P3aSyncBoth(inst, cfg, false);
+            inst.Deformers[0].SetPaused(false);
+            ok &= Ae5P3aSyncBoth(inst, cfg, true);
+            smr.enabled = false;
+            ok &= Ae5P3aSyncBoth(inst, cfg, false);
+            smr.enabled = true;
+            cha.visibleAll = false;
+            ok &= Ae5P3aSyncBoth(inst, cfg, false);
+            cha.visibleAll = true;
+            ok &= Ae5P3aSyncBoth(inst, cfg, true);
+            cfg.EnableSurfaceDeform = false; // global L2 OFF
+            ok &= Ae5P3aSyncBoth(inst, cfg, false);
+            cfg.EnableSurfaceDeform = true;
+            cfg.Groups[0].EnableSurfaceDeform = false; // group L2 OFF
+            ok &= Ae5P3aSyncBoth(inst, cfg, false);
+            cfg.Groups[0].EnableSurfaceDeform = true;
+
+            // Initial Build in progress: controller built, deformers not yet (Undetermined).
+            var unbuiltCha = new Ae5Character("P3aUnbuilt");
+            var unbuiltCtrl = new Ae5CharaController { ChaControl = unbuiltCha, Config = cfg, Manager = mgr };
+            controllers.Add(unbuiltCtrl);
+            unbuiltCtrl.ColliderPool = new Ae5RecordingPool();
+            unbuiltCtrl.ColliderPool.Initialize(mgr, unbuiltCha, cfg);
+            unbuiltCtrl.ColliderPool.TickGeometry(cfg, 700);
+            var unbuilt = new Ae5Instance("gStates", 2, smr.Binding[1]);
+            unbuiltCtrl.Instances.Add(unbuilt);
+            unbuilt.Build(unbuiltCha, cfg, unbuiltCtrl.ColliderPool, mgr, true, true);
+            ok &= unbuilt.ResolveEffectiveOuterPusher(cfg).Availability == Layer2AvailabilityState.Undetermined &&
+                Ae5P3aSyncBoth(unbuilt, cfg, false);
+
+            // Every SMR skipped by pre-validation.
+            var badCha = new Ae5Character("P3aUnreadable");
+            var badCtrl = new Ae5CharaController { ChaControl = badCha, Config = cfg, Manager = mgr };
+            controllers.Add(badCtrl);
+            SkinnedMeshRenderer badSmr = NewAe5Smr("p3a_unreadable", readable: false);
+            smrs.Add(badSmr);
+            var bad = new Ae5Instance("gStates", 2, badSmr.Binding[1]);
+            bad.Renderers.Add(badSmr);
+            badCtrl.RebuildNowDeferred(new[] { bad }, 700);
+            ok &= bad.Skipped.Count == 1 &&
+                bad.ResolveEffectiveOuterPusher(cfg).Availability == Layer2AvailabilityState.ConfirmedZero &&
+                Ae5P3aSyncBoth(bad, cfg, false);
+
+            // All 64 publication slots taken: reservation fails.
+            int filled = Ae5P3aFillLeaseSlots(fillers);
+            var fullCha = new Ae5Character("P3aQueueFull");
+            var fullCtrl = new Ae5CharaController { ChaControl = fullCha, Config = cfg, Manager = mgr };
+            controllers.Add(fullCtrl);
+            SkinnedMeshRenderer fullSmr = NewAe5Smr("p3a_queue_full");
+            smrs.Add(fullSmr);
+            var full = new Ae5Instance("gStates", 2, fullSmr.Binding[1]);
+            full.Renderers.Add(fullSmr);
+            fullCtrl.RebuildNowDeferred(new[] { full }, 700);
+            ok &= filled > 0 && full.RetryMeshReservation &&
+                full.Skipped.Count == 1 && full.Skipped[0].Reason == "retired-queue-full" &&
+                Ae5P3aSyncBoth(full, cfg, false);
+        }
+        finally
+        {
+            for (int i = 0; i < controllers.Count; i++) controllers[i].OnDestroy();
+            Ae5P3aDestroyAll(fillers);
+            Ae5P3aDestroyAll(smrs);
+        }
+
+        Ae("ae5-p3a-real-states-skip-and-baseline", ok);
+    }
+
+    // Character A: steady / 0->1 / 1->0 consumers plus L2-OFF, unbuilt and reservation-failed groups.
+    // Character B: no consumer of its own (global L2 OFF) but supplies its limbs to A.
+    private sealed class Ae5P3aWorld
+    {
+        public readonly Ae5SceneManager Manager = new Ae5SceneManager();
+        public SPCRSkirtConfig CfgA;
+        public SPCRSkirtConfig CfgB;
+        public Ae5CharaController CtrlA;
+        public Ae5CharaController CtrlB;
+        public Ae5Instance Steady, Up, Down, Off, Unbuilt, QueueFull, Supplier;
+        public Ae5Instance[] All;
+        public SkinnedMeshRenderer SmrUp, SmrDown;
+        private readonly List<SkinnedMeshRenderer> _smrs = new List<SkinnedMeshRenderer>();
+        private readonly List<SkinnedMeshRenderer> _fillers = new List<SkinnedMeshRenderer>();
+
+        private Ae5Instance NewInstance(string groupId, int priority, out SkinnedMeshRenderer smr)
+        {
+            smr = NewAe5Smr("p3a_" + groupId);
+            _smrs.Add(smr);
+            var inst = new Ae5Instance(groupId, priority, smr.Binding[1]) { RecordTrace = false };
+            inst.Renderers.Add(smr);
+            return inst;
+        }
+
+        public void Build(bool skip)
+        {
+            CfgA = NewAe5Config("gSteady", true, true, true);
+            string[] extra = { "gUp", "gDown", "gOff", "gUnbuilt", "gQueue" };
+            for (int i = 0; i < extra.Length; i++)
+            {
+                CfgA.Groups.Add(new PhysicsGroupConfig
+                {
+                    GroupId = extra[i],
+                    EnableSurfaceDeform = extra[i] != "gOff",
+                    UseHandArmOuterPusher = true,
+                    ColliderMask = BodyColliderPartMask.FullBodyPreset
+                });
+            }
+            CtrlA = new Ae5CharaController
+            {
+                ChaControl = new Ae5Character("P3aConsumer"), Config = CfgA, Manager = Manager
+            };
+
+            SkinnedMeshRenderer smr;
+            Steady = NewInstance("gSteady", 2, out smr);
+            Up = NewInstance("gUp", 2, out SmrUp);
+            Down = NewInstance("gDown", 2, out SmrDown);
+            Off = NewInstance("gOff", 1, out smr);
+            CtrlA.RebuildNowDeferred(new[] { Steady, Up, Down, Off }, 800);
+
+            Unbuilt = NewInstance("gUnbuilt", 1, out smr);
+            CtrlA.Instances.Add(Unbuilt);
+            Unbuilt.Build(CtrlA.ChaControl, CfgA, CtrlA.ColliderPool, Manager, true, true);
+
+            Ae5P3aFillLeaseSlots(_fillers);
+            QueueFull = NewInstance("gQueue", 1, out smr);
+            CtrlA.Instances.Add(QueueFull);
+            QueueFull.Build(CtrlA.ChaControl, CfgA, CtrlA.ColliderPool, Manager, true, true);
+            QueueFull.RebuildDeformersCore();
+
+            CfgB = NewAe5Config("gSupplier", false, true, true);
+            CtrlB = new Ae5CharaController
+            {
+                ChaControl = new Ae5Character("P3aSupplier"), Config = CfgB, Manager = Manager
+            };
+            Supplier = NewInstance("gSupplier", 2, out smr);
+            CtrlB.RebuildNowDeferred(new[] { Supplier }, 800);
+            CtrlB.ColliderPool.PoseOffset = new Vector3(40f, 0f, 0f);
+
+            All = new[] { Steady, Up, Down, Off, Unbuilt, QueueFull, Supplier };
+            for (int i = 0; i < All.Length; i++) All[i].SkipUnusedSurfaceBuild = skip;
+        }
+
+        public void Tick(int frame)
+        {
+            CtrlA.TickLateUpdate(frame);
+            CtrlB.TickLateUpdate(frame);
+        }
+
+        public void Destroy()
+        {
+            if (CtrlA != null) CtrlA.OnDestroy();
+            if (CtrlB != null) CtrlB.OnDestroy();
+            Ae5P3aDestroyAll(_fillers);
+            Ae5P3aDestroyAll(_smrs);
+        }
+    }
+
+    private sealed class Ae5P3aSnapshot
+    {
+        public bool[][] L1Enabled;
+        public float[][] L1Radius;
+        public float[][] L1Height;
+        public int[] BridgeBeforeFlip;
+        public int[] BridgeCount;
+        public int[] Copies;
+        public long BuildCounter;
+        public long CopyCounter;
+        public SurfaceColliderInfo[] SteadyScene;
+        public SurfaceColliderInfo[] UpScene;
+        public int SteadyOuter;
+        public int UpOuter;
+        public SurfaceColliderInfo[] SharedLimbs;
+        public int SharedOuter;
+        public bool StateShape;
+    }
+
+    private static SurfaceColliderInfo[] Ae5P3aCopy(SurfaceColliderInfo[] source, int count)
+    {
+        var copy = new SurfaceColliderInfo[count];
+        Array.Copy(source, copy, count);
+        return copy;
+    }
+
+    private static Ae5P3aSnapshot Ae5P3aRun(bool skip, bool reverseOrder)
+    {
+        var world = new Ae5P3aWorld();
+        try
+        {
+            world.Build(skip);
+            world.SmrUp.enabled = false; // Up starts non-operational, Down operational
+            world.Tick(801);
+            world.Manager.TickLateUpdate(801);
+
+            var snap = new Ae5P3aSnapshot();
+            Ae5Instance[] all = world.All;
+            snap.BridgeBeforeFlip = new int[all.Length];
+            var copiesBefore = new int[all.Length];
+            for (int i = 0; i < all.Length; i++) copiesBefore[i] = all[i].SurfaceCopyCalls;
+
+            SkirtLayer2Diagnostics.Recorder.ResetForSession(20, 0, 0, 0);
+            world.Tick(802);
+            for (int i = 0; i < all.Length; i++) snap.BridgeBeforeFlip[i] = all[i].BridgeSurfaceCount;
+
+            // Mid-frame 0->1 and 1->0 transitions, each followed by the product's resync.
+            if (reverseOrder)
+            {
+                world.SmrDown.enabled = false;
+                world.Down.SyncColliders(world.CfgA);
+                world.SmrUp.enabled = true;
+                world.Up.SyncColliders(world.CfgA);
+            }
+            else
+            {
+                world.SmrUp.enabled = true;
+                world.Up.SyncColliders(world.CfgA);
+                world.SmrDown.enabled = false;
+                world.Down.SyncColliders(world.CfgA);
+            }
+            snap.BuildCounter = SkirtLayer2Diagnostics.Recorder.Counters.SurfaceBuildCount;
+            snap.CopyCounter = SkirtLayer2Diagnostics.Recorder.Counters.SurfaceCopyCount;
+            world.Manager.TickLateUpdate(802);
+
+            snap.L1Enabled = new bool[all.Length][];
+            snap.L1Radius = new float[all.Length][];
+            snap.L1Height = new float[all.Length][];
+            snap.BridgeCount = new int[all.Length];
+            snap.Copies = new int[all.Length];
+            for (int i = 0; i < all.Length; i++)
+            {
+                snap.L1Enabled[i] = (bool[])all[i].L1PartEnabled.Clone();
+                snap.L1Radius[i] = (float[])all[i].L1PartRadius.Clone();
+                snap.L1Height[i] = (float[])all[i].L1PartHeight.Clone();
+                snap.BridgeCount[i] = all[i].BridgeSurfaceCount;
+                snap.Copies[i] = all[i].SurfaceCopyCalls - copiesBefore[i];
+            }
+
+            Ae5Registration steady = world.Steady.Registrations[0];
+            Ae5Registration up = world.Up.Registrations[0];
+            snap.SteadyScene = Ae5P3aCopy(steady.SceneColliders, steady.SceneColliderCount);
+            snap.UpScene = Ae5P3aCopy(up.SceneColliders, up.SceneColliderCount);
+            snap.SteadyOuter = steady.SceneOuterPusherCount;
+            snap.UpOuter = up.SceneOuterPusherCount;
+            snap.SharedLimbs = Ae5P3aCopy(world.CtrlB.ColliderPool.SharedLimbColliders,
+                world.CtrlB.ColliderPool.SharedLimbColliderCount);
+            snap.SharedOuter = world.CtrlB.ColliderPool.SharedLimbOuterPusherCount;
+
+            bool supplierSliceReachedConsumer = false;
+            for (int i = 0; i < snap.SteadyScene.Length; i++)
+                supplierSliceReachedConsumer |= snap.SteadyScene[i].Head.x > 30f;
+            snap.StateShape = supplierSliceReachedConsumer &&
+                world.Steady.Deformers[0].IsOperational && world.Up.Deformers[0].IsOperational &&
+                !world.Down.Deformers[0].IsOperational &&
+                world.Unbuilt.ResolveEffectiveOuterPusher(world.CfgA).Availability == Layer2AvailabilityState.Undetermined &&
+                world.QueueFull.Skipped.Count == 1 && world.QueueFull.Skipped[0].Reason == "retired-queue-full";
+            return snap;
+        }
+        finally
+        {
+            world.Destroy();
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+    }
+
+    private static bool Ae5P3aSameColliders(SurfaceColliderInfo[] a, SurfaceColliderInfo[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (int i = 0; i < a.Length; i++)
+        {
+            if (!a[i].Head.Equals(b[i].Head) || !a[i].Tail.Equals(b[i].Tail) ||
+                !a[i].AxisDir.Equals(b[i].AxisDir) || !a[i].AabbMin.Equals(b[i].AabbMin) ||
+                !a[i].AabbMax.Equals(b[i].AabbMax) || a[i].LengthSq != b[i].LengthSq ||
+                a[i].RadiusHead != b[i].RadiusHead || a[i].RadiusTail != b[i].RadiusTail ||
+                a[i].IsOuterPusher != b[i].IsOuterPusher)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // "00" (toggle OFF) vs "10" (toggle ON) with mid-frame transitions in either order.
+    private static void TestAe5P3aEquivalence(bool reverseOrder)
+    {
+        Ae5P3aSnapshot off = Ae5P3aRun(false, reverseOrder);
+        Ae5P3aSnapshot on = Ae5P3aRun(true, reverseOrder);
+
+        // (1) L1 per-part enabled / parameters for every instance.
+        bool l1Same = true;
+        for (int i = 0; i < off.L1Enabled.Length; i++)
+        {
+            for (int p = 0; p < off.L1Enabled[i].Length; p++)
+            {
+                l1Same &= off.L1Enabled[i][p] == on.L1Enabled[i][p] &&
+                    off.L1Radius[i][p] == on.L1Radius[i][p] &&
+                    off.L1Height[i][p] == on.L1Height[i][p] && on.L1Radius[i][p] > 0f;
+            }
+        }
+        // (2) operational registrations and (3) other-character shared limbs.
+        bool consumersSame = off.SteadyScene.Length > 0 && off.UpScene.Length > 0 &&
+            off.SteadyOuter == on.SteadyOuter && off.UpOuter == on.UpOuter &&
+            Ae5P3aSameColliders(off.SteadyScene, on.SteadyScene) &&
+            Ae5P3aSameColliders(off.UpScene, on.UpScene);
+        bool limbsSame = off.SharedLimbs.Length > 0 && off.SharedOuter == on.SharedOuter &&
+            Ae5P3aSameColliders(off.SharedLimbs, on.SharedLimbs);
+
+        // Per-configuration expectations. Order: Steady, Up, Down, Off, Unbuilt, QueueFull, Supplier.
+        int[] offCopies = { 1, 2, 2, 1, 1, 1, 1 };
+        int[] onCopies = { 1, 1, 1, 0, 0, 0, 0 };
+        bool[] onPublished = { true, true, false, false, false, false, false };
+        bool perConfig = off.BuildCounter == 9 && off.CopyCounter == 9 &&
+            on.BuildCounter == 3 && on.CopyCounter == 3 &&
+            on.BridgeBeforeFlip[1] == 0 && on.BridgeBeforeFlip[2] > 0; // Down is later cleared 1->0
+        for (int i = 0; i < offCopies.Length; i++)
+        {
+            perConfig &= off.Copies[i] == offCopies[i] && on.Copies[i] == onCopies[i] &&
+                off.BridgeCount[i] > 0 && (on.BridgeCount[i] > 0) == onPublished[i] &&
+                (onPublished[i] || on.BridgeCount[i] == 0);
+        }
+
+        Ae(reverseOrder ? "ae5-p3a-00-vs-10-down-then-up" : "ae5-p3a-00-vs-10-up-then-down",
+            off.StateShape && on.StateShape && l1Same && consumersSame && limbsSame && perConfig);
+    }
+
+    // Recorder contract on a flag change (the product calls NotifyOptimizationFlagsChanged, which
+    // restarts the recorder session) plus the product header formatter.
+    private static void TestAe5P3aSessionSplitAndHeader()
+    {
+        var world = new Ae5P3aWorld();
+        bool ok = false;
+        try
+        {
+            world.Build(true);
+            Layer2DiagnosticsRecorder r = SkirtLayer2Diagnostics.Recorder;
+            r.ResetForSession(30, 0, 0, 0);
+            r.BeginFrame(30, 0);
+            world.Tick(810);
+            r.AddCharaColliderSync(30, 100, 10, 10, 10);
+            r.CommitFrame(30);
+            bool first = r.SampleCount == 1 && r.Counters.SurfaceBuildCount > 0 &&
+                r.Counters.SurfaceCopyCount == r.Counters.SurfaceBuildCount;
+            long skippedBuilds = r.Counters.SurfaceBuildCount;
+
+            r.BeginFrame(30, 0); // toggle arrives while a frame is open
+            for (int i = 0; i < world.All.Length; i++) world.All[i].SkipUnusedSurfaceBuild = false;
+            r.ResetForSession(31, 0, 0, 0);
+            r.CommitFrame(30);
+            bool split = r.Session == 31 && r.SampleCount == 0 && Ae5DiagCountersAre(r.Counters, 0);
+            world.Tick(811);
+            bool second = r.Counters.SurfaceBuildCount == world.All.Length &&
+                r.Counters.SurfaceCopyCount == world.All.Length && skippedBuilds < world.All.Length;
+
+            bool header =
+                SkirtLayer2Diagnostics.FormatL2Header(true, 30, "11", true, false) ==
+                    "L2 recording=True session=30 opt_l1=11 opt_l2=10 (P3a=True P3b=False)" &&
+                SkirtLayer2Diagnostics.FormatL2Header(true, 31, "11", false, false) ==
+                    "L2 recording=True session=31 opt_l1=11 opt_l2=00 (P3a=False P3b=False)";
+            ok = first && split && second && header;
+        }
+        finally
+        {
+            world.Destroy();
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+
+        Ae("ae5-p3a-session-split-and-header", ok);
+    }
+
+    private static void TestAe5P3aSteadyZeroGc()
+    {
+        var world = new Ae5P3aWorld();
+        bool ok = false;
+        try
+        {
+            world.Build(true);
+            world.Tick(820);
+            world.Manager.TickLateUpdate(820);
+            SkirtLayer2Diagnostics.Recorder.ResetForSession(40, 0, 0, 0);
+            world.Tick(821);
+            world.Manager.TickLateUpdate(821);
+            long buildsBefore = SkirtLayer2Diagnostics.Recorder.Counters.SurfaceBuildCount;
+            long copiesBefore = SkirtLayer2Diagnostics.Recorder.Counters.SurfaceCopyCount;
+
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 822; f < 822 + 256; f++)
+            {
+                world.Tick(f);
+                world.Manager.TickLateUpdate(f);
+            }
+            long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+            // Three consumers (Steady, Up, Down) stay operational; four instances are skipped.
+            ok = allocDelta == 0 &&
+                SkirtLayer2Diagnostics.Recorder.Counters.SurfaceBuildCount - buildsBefore == 256 * 3 &&
+                SkirtLayer2Diagnostics.Recorder.Counters.SurfaceCopyCount - copiesBefore == 256 * 3 &&
+                world.Steady.BridgeSurfaceCount > 0 && world.Off.BridgeSurfaceCount == 0 &&
+                world.Unbuilt.BridgeSurfaceCount == 0 && world.QueueFull.BridgeSurfaceCount == 0;
+        }
+        finally
+        {
+            world.Destroy();
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+
+        Ae("ae5-p3a-steady-256f-zero-gc", ok);
     }
 }

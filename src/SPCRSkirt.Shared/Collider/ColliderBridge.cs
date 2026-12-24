@@ -65,16 +65,23 @@ namespace SPCRSkirt.Collider
             BodyColliderPartMask groupMask,
             bool groupEnableSurfaceDeform,
             bool useHandArmOuterPusher,
+            bool hasSurfaceConsumer,
             ref Layer2ColliderSyncTiming timing)
         {
             if (_pool == null || controller == null || config == null) return;
+
+            // P-3a: without a consumer, publish an empty set before anything is searched or built.
+            bool buildSurface = SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(
+                SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild, hasSurfaceConsumer);
+            if (!buildSurface) _surfaceColliderCount = 0;
             EnsureSurfaceCapacity();
 
             float collisionScale = controller.CurrentCollisionScale;
             _pool.SyncToInstance(
                 controller, config, groupMask,
                 groupEnableSurfaceDeform, useHandArmOuterPusher,
-                collisionScale, ref timing, out int surfaceCount);
+                collisionScale, buildSurface, ref timing, out int surfaceCount);
+            if (!buildSurface) return;
 
             bool record = SkirtPipelineDiagnostics.Enabled;
             long mark = record ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;

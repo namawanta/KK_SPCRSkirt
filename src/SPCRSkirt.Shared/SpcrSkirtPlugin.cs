@@ -52,6 +52,7 @@ namespace SPCRSkirt
         public static ConfigEntry<bool> ShowDebugLines { get; private set; }
         public static ConfigEntry<bool> SkipInitialBroadphaseConfig { get; private set; }
         public static ConfigEntry<bool> CompactActiveCollidersConfig { get; private set; }
+        public static ConfigEntry<bool> SkipUnusedSurfaceBuildConfig { get; private set; }
 
         public static string DefaultExportDirectory =>
             Path.Combine(Path.Combine(Paths.ConfigPath, "SPCRSkirt"), "Exports");
@@ -198,6 +199,21 @@ namespace SPCRSkirt
                 SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
             };
             SPCR.SPCRJointDynamicsJob.CompactActiveColliders = CompactActiveCollidersConfig.Value;
+
+            SkipUnusedSurfaceBuildConfig = Config.Bind("Debug", "Skip Unused Surface Build (P-3a)", true,
+                new ConfigDescription(Loc.T("cfg.debug.p3a.desc", "Skip building and copying Layer 2 surface colliders for groups that have no operational Layer 2 consumer (P-3a)."),
+                    null, new ConfigurationManagerAttributes
+                    {
+                        Category = catDebug,
+                        DispName = Loc.T("cfg.debug.p3a.name", "Skip Unused Surface Build (P-3a)"),
+                        Order = 60
+                    }));
+            SkipUnusedSurfaceBuildConfig.SettingChanged += (sender, args) =>
+            {
+                SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild = SkipUnusedSurfaceBuildConfig.Value;
+                SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+            };
+            SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild = SkipUnusedSurfaceBuildConfig.Value;
 
             PresetManager.Initialize();
             var _ = SPCR.SPCRJointDynamicsJobManager.Instance;

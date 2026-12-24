@@ -383,6 +383,8 @@ namespace SPCRSkirt.Collider
         /// <summary>
         /// インスタンス単位のコライダー同期。プールは共有なので C# 側の再計算は行わず、
         /// 解決済みジオメトリを各インスタンスの <c>Controller</c> へ配布するだけ。
+        /// <paramref name="buildSurface"/> が false（P-3a：消費者なし）の場合も L1 配布は行い、
+        /// 第 2 層の構築だけを省略する（プール側の配列・件数は書き換えない）。
         /// </summary>
         public void SyncToInstance(
             SPCRJointDynamicsController controller,
@@ -391,6 +393,7 @@ namespace SPCRSkirt.Collider
             bool groupEnableSurfaceDeform,
             bool useHandArmOuterPusher,
             float collisionScale,
+            bool buildSurface,
             ref Layer2ColliderSyncTiming timing,
             out int surfaceColliderCount)
         {
@@ -440,6 +443,8 @@ namespace SPCRSkirt.Collider
                 timing.L1Distribute += now - mark;
                 mark = now;
             }
+
+            if (!buildSurface) return;
 
             surfaceColliderCount = BuildSurfaceColliders(
                 groupMask, disabledParts, globalL2, groupEnableSurfaceDeform,

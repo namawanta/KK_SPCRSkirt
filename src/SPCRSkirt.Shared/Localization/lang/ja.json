@@ -20,6 +20,8 @@
   "cfg.debug.p2a.desc": "回復後 RefreshBroadphase で上書きされる初回広域 AABB 計算を省略します (P-2a)。",
   "cfg.debug.p2b.name": "有効コライダーを事前列挙 (P-2b)",
   "cfg.debug.p2b.desc": "実行ごとに有効コライダーを点用・辺/面用リストへ事前列挙します (P-2b)。",
+  "cfg.debug.p3a.name": "未使用の表面コライダー構築を省略 (P-3a)",
+  "cfg.debug.p3a.desc": "稼働中の第 2 層 (Surface Deform) がないグループでは、表面コライダーの構築と複写を省略します (P-3a)。",
   "cfg.debug.drawLines.name": "デバッグ線を描画",
   "cfg.debug.drawLines.desc": "選択中キャラの拘束線とコライダーのワイヤーフレームを描画します。",
 
@@ -394,6 +396,7 @@
   "debug.deform.vertsReg": "頂点 / 登録数",
   "debug.deform.restActive": "静止 / 稼働",
   "debug.deform.settledSusp": "収束 / 休止",
+  "debug.deform.p3a": "未使用の表面コライダー構築を省略 (P-3a)",
   "debug.log.title": "デバッグ描画＆ログ",
   "debug.log.dumpBtn": "スカート＆コライダー診断情報をログへ出力",
   "debug.groups.title": "対象キャラの稼働グループ",

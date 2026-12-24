@@ -142,6 +142,7 @@ internal static partial class Program
         _aeChecks = 0;
         TestLayer2FallbackAndOtherCharaAe5Part1();
         TestLayer2DiagnosticsAe5Part2();
+        TestLayer2SkipUnusedSurfaceBuildAe5Part3();
         Console.WriteLine("ae5 checks=" + _aeChecks);
     }
 

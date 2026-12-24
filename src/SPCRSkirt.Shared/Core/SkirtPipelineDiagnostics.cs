@@ -13,7 +13,8 @@ namespace SPCRSkirt.Core
     {
         private const int L2WarmupSeconds = 30;
         internal static L1Capture Capture;
-        // Header / future wiring for P-3a and P-3b (Wave 2B-B1/B2). No behavior depends on these yet.
+        // P-3a is read by ColliderBridge (synced from config / debug window).
+        // P-3b is header-only until Wave 2B-B2: no behavior depends on it yet.
         internal static bool SkipUnusedSurfaceBuild { get; set; }
         internal static bool ShareSurfaceColliderCache { get; set; }
         internal static bool Enabled => Capture.Enabled;
@@ -118,7 +119,8 @@ namespace SPCRSkirt.Core
             string opt = (SPCRJointDynamicsJob.SkipRedundantInitialBroadphase ? "1" : "0")
                 + (SPCRJointDynamicsJob.CompactActiveColliders ? "1" : "0");
             sb.AppendLine($"L1 recording={Enabled} session={Session} opt={opt} (P2a={SPCRJointDynamicsJob.SkipRedundantInitialBroadphase} P2b={SPCRJointDynamicsJob.CompactActiveColliders}) Timeline.Seek hook={_seekHook}");
-            sb.AppendLine($"L2 recording={Enabled} session={Session} opt_l1={opt} opt_l2={(SkipUnusedSurfaceBuild ? "1" : "0")}{(ShareSurfaceColliderCache ? "1" : "0")} (P3a={SkipUnusedSurfaceBuild} P3b={ShareSurfaceColliderCache})");
+            sb.AppendLine(SkirtLayer2Diagnostics.FormatL2Header(
+                Enabled, Session, opt, SkipUnusedSurfaceBuild, ShareSurfaceColliderCache));
             if (Session == 0) return;
             sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
             string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
