@@ -11,29 +11,53 @@ using UnityEngine;
 
 namespace SPCRSkirt.Timeline
 {
+    /// <summary>
+    /// Timeline プラグインとの連携を管理するクラス。
+    /// Grab、物理、Surface Deform のパラメータを、bool / int / float / Vector3 の 4 種類の補間モデルとして登録する。
+    /// </summary>
     public static partial class SpcrSkirtTimeline
     {
+        /// <summary>Timeline に登録する所有者名。シーンに保存されるため変更しないこと。</summary>
         public const string Owner = "SPCRSkirt";
+        /// <summary>bool 型の補間モデルの ID。</summary>
         public const string IdBool = "skirt_bool";
+        /// <summary>int 型の補間モデルの ID。</summary>
         public const string IdInt = "skirt_int";
+        /// <summary>float 型の補間モデルの ID。</summary>
         public const string IdFloat = "skirt_float";
+        /// <summary>Vector3 型の補間モデルの ID。</summary>
         public const string IdVector3 = "skirt_vector3";
 
+        /// <summary>Grab スロットの有効状態を表すパラメータ ID。</summary>
         public const string ParamGrabEnabled = "grab.enabled";
+        /// <summary>Grab の強さを表すパラメータ ID。</summary>
         public const string ParamGrabWeight = "grab.weight";
+        /// <summary>Grab するチェーン上の深度比を表すパラメータ ID。</summary>
         public const string ParamGrabDepth = "grab.depth";
+        /// <summary>Grab 位置のローカルオフセットを表すパラメータ ID。</summary>
         public const string ParamGrabOffset = "grab.offset";
+        /// <summary>風力を表すパラメータ ID。</summary>
         public const string ParamPhysWind = "phys.wind";
+        /// <summary>重力を表すパラメータ ID。</summary>
         public const string ParamPhysGravity = "phys.gravity";
+        /// <summary>元のアニメーションとのブレンド率を表すパラメータ ID。</summary>
         public const string ParamPhysBlendRatio = "phys.blendRatio";
+        /// <summary>横方向の伸びに対する拘束の強さを表すパラメータ ID。</summary>
         public const string ParamPhysHorizontalTension = "phys.horizontalTension";
+        /// <summary>横方向の縮みに対する拘束の強さを表すパラメータ ID。</summary>
         public const string ParamPhysHorizontalCompression = "phys.horizontalCompression";
+        /// <summary>擬似的な波の強さを表すパラメータ ID。</summary>
         public const string ParamPhysFakeWavePower = "phys.fakeWavePower";
+        /// <summary>擬似的な波の速さを表すパラメータ ID。</summary>
         public const string ParamPhysFakeWaveSpeed = "phys.fakeWaveSpeed";
+        /// <summary>Surface Deform（L2）の有効状態を表すパラメータ ID。</summary>
         public const string ParamDeformEnabled = "deform.enabled";
+        /// <summary>Surface Deform（L2）の最大変位を表すパラメータ ID。</summary>
         public const string ParamDeformMaxOffset = "deform.maxOffset";
+        /// <summary>Surface Deform（L2）のマージンを表すパラメータ ID。</summary>
         public const string ParamDeformMargin = "deform.margin";
 
+        /// <summary>対応しているパラメータ ID か。</summary>
         public static bool IsSupportedParamId(string paramId)
         {
             switch (paramId)
@@ -59,14 +83,22 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>Timeline への送信対象として UI で選択されたパラメータの情報。</summary>
         public sealed class SelectedTargetInfo
         {
+            /// <summary>対象キャラ。</summary>
             public OCIChar Oci;
+            /// <summary>対象スロットのキー。グループ単位のパラメータではグループ ID が入る。</summary>
             public string SlotKey;
+            /// <summary>対象の物理グループ ID。指定がなければ空文字。</summary>
             public string GroupId;
+            /// <summary>対象のパラメータ ID。</summary>
             public string ParamId;
+            /// <summary>対象の Grab スロット番号（0 始まり）。</summary>
             public int SlotIndex;
+            /// <summary>選択時の表示名。言語の切り替え時に更新する。</summary>
             public string DisplayName;
+            /// <summary>パラメータの値の型。この型に対応する補間モデルだけが選択対象になる。</summary>
             public Type ValueType;
         }
 
@@ -77,10 +109,13 @@ namespace SPCRSkirt.Timeline
         private static readonly Dictionary<OCIChar, SpcrSkirtCharaController> _controllerCache =
             new Dictionary<OCIChar, SpcrSkirtCharaController>(8);
 
+        /// <summary>Timeline を利用でき、補間モデルの登録に成功したか。</summary>
         public static bool IsAvailable { get; private set; }
 
+        /// <summary>選択中の送信対象。未選択なら null。</summary>
         public static SelectedTargetInfo SelectedTarget { get { return _selectedTarget; } }
 
+        /// <summary>Timeline が利用できる場合に補間モデルを登録する。2 回目以降の呼び出しでは何もしない。</summary>
         public static void Initialize()
         {
             if (_initialized) return;
@@ -118,6 +153,7 @@ namespace SPCRSkirt.Timeline
                 key, paramId, slotIndex, key);
         }
 
+        /// <summary>パラメータを Timeline への送信対象として選択し、Timeline 側の一覧を更新する。キャラ、ID、型のいずれかがなければ何もしない。</summary>
         public static void SelectTarget(OCIChar oci, string slotKey, string paramId, int slotIndex, string displayName, Type valueType, string groupId = null)
         {
             if (oci == null || string.IsNullOrEmpty(paramId) || valueType == null) return;
@@ -146,6 +182,7 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>送信対象の選択を解除し、Timeline 側の一覧を更新する。</summary>
         public static void ClearSelection()
         {
             _selectedTarget = null;
@@ -160,6 +197,7 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュを破棄する。</summary>
         public static void OnSceneChanged()
         {
             _selectedTarget = null;
@@ -177,6 +215,7 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>言語の切り替えに合わせて、選択中の表示名と Timeline 側の一覧を更新する。</summary>
         public static void NotifyLanguageChanged()
         {
             if (!IsAvailable || _selectedTarget == null) return;
@@ -191,6 +230,10 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>
+        /// 値の型ごとに補間モデルを登録する。
+        /// bool は補間せずに左のキーの値を使い、int は線形補間した結果を四捨五入する。float と Vector3 は線形補間する。
+        /// </summary>
         private static void RegisterModels()
         {
             TimelineCompatibility.AddInterpolableModelDynamic<bool, SkirtTimelineParam>(
@@ -261,6 +304,7 @@ namespace SPCRSkirt.Timeline
                 getFinalName: (currentName, oci, parameter) => currentName + ": " + GetDisplayName(parameter));
         }
 
+        /// <summary>UI で選択中のキャラと値の型に一致するか。一致する補間モデルだけが Timeline の一覧に表示される。</summary>
         private static bool IsCompatible(ObjectCtrlInfo oci, Type valueType)
         {
             var target = _selectedTarget;
@@ -270,6 +314,7 @@ namespace SPCRSkirt.Timeline
                    ReferenceEquals(target.Oci, oci);
         }
 
+        /// <summary>UI で選択中の対象から、補間対象を識別するキーを作る。未選択なら null。</summary>
         private static SkirtTimelineParam GetParameter(ObjectCtrlInfo oci)
         {
             var target = _selectedTarget;
@@ -277,6 +322,7 @@ namespace SPCRSkirt.Timeline
             return new SkirtTimelineParam(target.SlotKey, target.ParamId, target.SlotIndex, target.GroupId);
         }
 
+        /// <summary>シーンの XML から補間対象のキーを復元する。欠けている属性は、空文字または 0 として扱う。</summary>
         private static SkirtTimelineParam ReadParameterFromXml(ObjectCtrlInfo oci, XmlNode node)
         {
             string slotKey = string.Empty;
@@ -307,6 +353,7 @@ namespace SPCRSkirt.Timeline
             return new SkirtTimelineParam(slotKey, paramId, slotIndex, groupId);
         }
 
+        /// <summary>補間対象のキーを XML の属性として書き出す。</summary>
         private static void WriteParameterToXml(ObjectCtrlInfo oci, XmlTextWriter writer, SkirtTimelineParam parameter)
         {
             if (writer == null || parameter == null) return;
@@ -316,6 +363,10 @@ namespace SPCRSkirt.Timeline
             writer.WriteAttributeString("slotIndex", parameter.SlotIndex.ToString(CultureInfo.InvariantCulture));
         }
 
+        /// <summary>
+        /// キャラに対応するコントローラを返す。
+        /// 毎フレーム呼ばれるため、直前の結果と辞書の 2 段階でキャッシュし、キャラの実体が差し替わっていれば取得し直す。
+        /// </summary>
         private static SpcrSkirtCharaController GetController(ObjectCtrlInfo oci)
         {
             var ociChar = oci as OCIChar;
@@ -352,6 +403,7 @@ namespace SPCRSkirt.Timeline
             return ctrl;
         }
 
+        /// <summary>パラメータが指す Grab スロットの設定を返す。未構築なら設定を正規化して補い、番号が範囲外なら null を返す。</summary>
         private static SkirtGrabSlotConfig GetGrabSlot(SpcrSkirtCharaController controller, SkirtTimelineParam parameter)
         {
             if (controller == null || parameter == null) return null;
@@ -373,6 +425,7 @@ namespace SPCRSkirt.Timeline
             return slot;
         }
 
+        /// <summary>bool の値をキャラへ適用する。</summary>
         private static void ApplyBool(OCIChar oci, SkirtTimelineParam parameter, bool value)
         {
             var controller = GetController(oci);
@@ -390,6 +443,7 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>補間後の float の値をキャラへ適用する。Grab の値は 0〜1 に制限し、物理と Surface Deform の値はグループ単位で反映する。</summary>
         private static void ApplyFloat(OCIChar oci, SkirtTimelineParam parameter, float value)
         {
             var controller = GetController(oci);
@@ -419,6 +473,7 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>補間後の Vector3 の値をキャラへ適用する。Grab のオフセットは各軸 ±0.30 に制限し、風力と重力はグループ単位で反映する。</summary>
         private static void ApplyVector3(OCIChar oci, SkirtTimelineParam parameter, Vector3 value)
         {
             var controller = GetController(oci);
@@ -444,6 +499,7 @@ namespace SPCRSkirt.Timeline
             }
         }
 
+        /// <summary>現在の bool の値を読み出す。取得できなければ false。</summary>
         private static bool GetBool(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
@@ -460,6 +516,7 @@ namespace SPCRSkirt.Timeline
             return false;
         }
 
+        /// <summary>現在の int の値を読み出す。対象の Grab スロットがなければ -1、コントローラやパラメータが無効なら 0。</summary>
         private static int GetInt(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
@@ -474,6 +531,7 @@ namespace SPCRSkirt.Timeline
             return 0;
         }
 
+        /// <summary>現在の float の値を読み出す。物理と Surface Deform の値はグループ単位で取得する。</summary>
         private static float GetFloat(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
@@ -503,6 +561,7 @@ namespace SPCRSkirt.Timeline
             return 0f;
         }
 
+        /// <summary>現在の Vector3 の値を読み出す。取得できなければゼロベクトル。</summary>
         private static Vector3 GetVector3(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
@@ -524,12 +583,16 @@ namespace SPCRSkirt.Timeline
             return Vector3.zero;
         }
 
+        /// <summary>補間対象の表示名を、現在の言語で返す。</summary>
         private static string GetDisplayName(SkirtTimelineParam parameter)
         {
             if (parameter == null) return string.Empty;
             return GetDisplayName(parameter.ParamId, parameter.SlotIndex);
         }
 
+        /// <summary>パラメータ ID に対応する表示名を、現在の言語で返す。未知の ID はそのまま返す。</summary>
+        /// <param name="paramId">パラメータ ID。</param>
+        /// <param name="slotIndex">Grab スロット番号（0 始まり）。表示では 1 始まりにする。</param>
         internal static string GetDisplayName(string paramId, int slotIndex)
         {
             if (string.IsNullOrEmpty(paramId)) return string.Empty;

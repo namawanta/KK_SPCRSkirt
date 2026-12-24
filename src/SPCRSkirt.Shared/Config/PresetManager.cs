@@ -7,8 +7,13 @@ using SPCRSkirt.Compat;
 
 namespace SPCRSkirt.Config
 {
+    /// <summary>
+    /// プリセット XML の一覧・読込・保存・削除を管理するクラス。
+    /// 非対応バージョンや破損したファイルは上書きせずに保護する。
+    /// </summary>
     public static class PresetManager
     {
+        /// <summary>プリセット XML を置くフォルダ（<c>BepInEx/config/SPCRSkirt/Presets</c>）。</summary>
         public static string PresetsDirectory { get; private set; }
         private static readonly List<string> _presetNames = new List<string>();
 
@@ -20,6 +25,10 @@ namespace SPCRSkirt.Config
             "SoftCloth"
         };
 
+        /// <summary>
+        /// 保存フォルダを決め、内蔵プリセットを用意してから一覧を読み込む。
+        /// 既存ファイルのうち更新するのは、未変更の v13 初期出力だけである。
+        /// </summary>
         public static void Initialize()
         {
             PresetsDirectory = Path.Combine(Path.Combine(Paths.ConfigPath, "SPCRSkirt"), "Presets");
@@ -28,11 +37,13 @@ namespace SPCRSkirt.Config
             RefreshPresets();
         }
 
+        /// <summary>プリセット名の一覧を返す。読み込めないプリセットの名前も含む。</summary>
         public static IList<string> GetPresetNames()
         {
             return _presetNames;
         }
 
+        /// <summary>内蔵プリセットの名前か（前後の空白と大文字・小文字は区別しない）。</summary>
         public static bool IsBuiltInPreset(string presetName)
         {
             if (CompatString.IsNullOrWhiteSpace(presetName)) return false;
@@ -72,6 +83,8 @@ namespace SPCRSkirt.Config
             return true;
         }
 
+        /// <summary>プリセットを削除して一覧を更新する。内蔵プリセットや安全でない名前は拒否する。</summary>
+        /// <returns>削除できたら true。</returns>
         public static bool DeletePreset(string presetName)
         {
             if (!IsSafePresetName(presetName, out string trimmed)) return false;
@@ -93,18 +106,26 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>プリセット 1 件分の読込結果。</summary>
         private sealed class Entry
         {
+            /// <summary>読み込んだ設定。失敗時は null。</summary>
             internal SPCRSkirtConfig Config;
+            /// <summary>読み込めなかった理由。成功時は null。</summary>
             internal string Reason;
+            /// <summary>UI 表示用の短い失敗理由（バージョン番号や状態名）。</summary>
             internal string ShortTag;
         }
 
         private static readonly Dictionary<string, Entry> Cache = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>一覧の更新やファイルの読込のたびに増える番号。UI が変更を検知するために使う。</summary>
         internal static int Revision { get; private set; }
+        /// <summary>直近の書き込み対象の名前。失敗時は理由も含む。既定プリセットの復元後は、スキップした項目の一覧になる。</summary>
         internal static string LastResult { get; private set; }
+        /// <summary>直近の書き込みが既存ファイルの置き換えだったか。</summary>
         internal static bool Replaced { get; private set; }
 
+        /// <summary>キャッシュを破棄し、フォルダ内のプリセットをすべて読み直す。</summary>
         public static void RefreshPresets()
         {
             _presetNames.Clear();
@@ -125,6 +146,12 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>
+        /// プリセットを読み込み、成否にかかわらず結果をキャッシュする。名前が不正な場合はキャッシュしない。
+        /// 警告は、失敗理由が前回から変わったときだけ出力する。
+        /// </summary>
+        /// <param name="name">プリセット名。</param>
+        /// <param name="reload">キャッシュを使わず、ファイルを読み直すか。</param>
         private static Entry Read(string name, bool reload = false)
         {
             if (!reload && name != null && Cache.TryGetValue(name, out var hit)) return hit;
@@ -160,14 +187,17 @@ namespace SPCRSkirt.Config
             return result;
         }
 
+        /// <summary>プリセットを読み込めない理由を返す。問題がなければ null。</summary>
         internal static string Reason(string name) => Read(name).Reason;
 
+        /// <summary>表示名を返す。読み込めない場合は理由を付ける。</summary>
         internal static string Label(string name)
         {
             var issue = Reason(name);
             return issue == null ? name : name + " [" + issue + "]";
         }
 
+        /// <summary>短い表示名を返す。読み込めない場合は、バージョン番号などの短い理由を付ける。</summary>
         internal static string ShortLabel(string name)
         {
             var entry = Read(name);
@@ -176,10 +206,18 @@ namespace SPCRSkirt.Config
             return name + " [" + tag + "]";
         }
 
-        // Cached instances are read-only. Only explicit Load reopens the file.
+        /// <summary>
+        /// キャッシュ済みのプリセットを返す。読み込めない場合は null。
+        /// 返すインスタンスは読み取り専用として扱う。ファイルを開き直すのは明示的な読込だけである。
+        /// </summary>
         public static SPCRSkirtConfig LoadPreset(string name) => Read(name).Config;
+        /// <summary>ファイルを開き直してプリセットを返す。明示的な読込操作で使う。</summary>
         internal static SPCRSkirtConfig Reload(string name) => Read(name, true).Config;
 
+        /// <summary>
+        /// グループに適用する物理設定を決める。
+        /// 個別設定、プリセット、<paramref name="fallback"/> の順に優先し、プリセットを読み込めない場合も <paramref name="fallback"/> を使う。
+        /// </summary>
         internal static SPCRSkirtConfig Resolve(PhysicsGroupConfig group, SPCRSkirtConfig fallback)
         {
             if (group?.CustomPhysics != null) return group.CustomPhysics;
@@ -187,15 +225,26 @@ namespace SPCRSkirt.Config
             return LoadPreset(group.PresetName) ?? fallback;
         }
 
+        /// <summary>
+        /// プリセットを書き込む目的。
+        /// <c>Startup</c> = 起動時の用意、<c>Save</c> = ユーザーによる保存、<c>Restore</c> = 内蔵プリセットの復元。
+        /// </summary>
         private enum WriteMode { Startup, Save, Restore }
 
+        /// <summary>UTF-8 として厳密に復号する。BOM があればそれに従い、不正なバイト列は例外とする。</summary>
         private static string Decode(byte[] bytes)
         {
             using (var reader = new StreamReader(new MemoryStream(bytes), new System.Text.UTF8Encoding(false, true), true))
                 return reader.ReadToEnd();
         }
 
-        // Create with Move (no overwrite). Replace only the exact input checked by the caller.
+        /// <summary>
+        /// 一時ファイルを経由してプリセットを原子的に書き込む。
+        /// 新規作成は上書きしない Move で行い、置き換えは呼び出し元が検査した内容と現在のファイルが完全に一致する場合だけ行う。
+        /// </summary>
+        /// <param name="path">書き込み先のパス。</param>
+        /// <param name="observed">呼び出し元が検査した既存の内容。新規作成なら null。</param>
+        /// <param name="xml">書き込む XML。</param>
         internal static void CommitFile(string path, byte[] observed, string xml)
         {
             string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -216,6 +265,11 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>
+        /// 既存ファイルを検査してからプリセットを書き込む。現行版として読めないファイルは上書きせず、理由を <see cref="LastResult"/> に残す。
+        /// 起動時は、未変更の v13 初期出力だけを更新し、有効な既存ファイルには触れない。
+        /// </summary>
+        /// <returns>書き込めた場合、または起動時に有効な既存ファイルを維持した場合は true。</returns>
         private static bool Write(string name, SPCRSkirtConfig config, WriteMode mode)
         {
             LastResult = name;
@@ -225,6 +279,7 @@ namespace SPCRSkirt.Config
                 string path = Path.Combine(PresetsDirectory, name + ".xml");
                 byte[] observed = null;
                 try { observed = File.ReadAllBytes(path); }
+                // 新規作成を許可するのは、ファイルが本当に存在しない場合だけである。
                 catch (FileNotFoundException) { } // Only genuine absence permits creation.
 
                 if (observed != null)
@@ -256,6 +311,7 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>設定をプリセットとして保存し、一覧を更新する。名前が安全でない場合や、既存ファイルが保護対象の場合は失敗する。</summary>
         public static bool SavePreset(string presetName, SPCRSkirtConfig config)
         {
             Replaced = false;
@@ -266,6 +322,8 @@ namespace SPCRSkirt.Config
             return saved;
         }
 
+        /// <summary>内蔵プリセットを既定値へ戻す。非対応・破損などで復元できないファイルはスキップし、<see cref="LastResult"/> に列挙する。</summary>
+        /// <returns>すべて復元できたら true。</returns>
         public static bool ResetDefaultPresets()
         {
             var skipped = new List<string>();

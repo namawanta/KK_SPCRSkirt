@@ -8,7 +8,10 @@ using SaveMap = System.Collections.Generic.Dictionary<string, ExtensibleSaveForm
 
 namespace SPCRSkirt.Config
 {
-    // A short-lived snapshot for one UI operation. Never retained by a clothes-keyed cache.
+    /// <summary>
+    /// 衣装の ExtData へ設定を原子的に保存するクラス。
+    /// インスタンスは 1 回の UI 操作の間だけ使う短命なスナップショットで、衣装をキーとするキャッシュには保持しない。
+    /// </summary>
     internal sealed class ClothesPersistence
     {
         private static MethodInfo _serialize, _deserialize;
@@ -16,6 +19,10 @@ namespace SPCRSkirt.Config
         private readonly Permit _permitA, _permitB;
         private bool _used;
 
+        /// <summary>
+        /// 編集時点の保存先 2 件の状態を記録し、それぞれの上書き許可証を発行する。
+        /// 2 件が同じ衣装なら 1 件として扱う。
+        /// </summary>
         internal ClothesPersistence(ChaFileClothes a, ChaFileClothes b, int generation, ManualAction action, string id)
         {
             _a = a;
@@ -24,6 +31,7 @@ namespace SPCRSkirt.Config
             _permitB = Observe(_b, generation, action, id);
         }
 
+        /// <summary>ExtendedSave が衣装に付加した生バイト列を取得する。プロパティが見つからなければ例外を投げる。</summary>
         private static byte[] Raw(ChaFileClothes target)
         {
             var property = Traverse.Create(target).Property(ExtendedSave.ExtendedSaveDataPropertyName);
@@ -31,6 +39,10 @@ namespace SPCRSkirt.Config
             return (byte[])property.GetValue();
         }
 
+        /// <summary>
+        /// 保存先の現在の状態を読み取り、上書き許可証を発行する。
+        /// 明示操作でない場合、対象の拡張データがない場合、読み取りに失敗した場合は null を返す。
+        /// </summary>
         private static Permit Observe(ChaFileClothes target, int generation, ManualAction action, string id)
         {
             if (target == null || !Explicit(action)) return null;
@@ -50,6 +62,18 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>
+        /// 設定 XML を衣装へ保存する。保存先が 2 件あり、別々の衣装なら両方へ書き込む。
+        /// 上書き許可は 1 回限りで、使用済みの場合や単独保存の場合は無効として扱う。
+        /// </summary>
+        /// <param name="a">1 件目の保存先。</param>
+        /// <param name="b">2 件目の保存先。単独保存では使わない。</param>
+        /// <param name="single">1 件目だけに保存するか。</param>
+        /// <param name="id">拡張データの ID。</param>
+        /// <param name="xml">保存する設定 XML。null なら既存データの検査だけを行い、書き込まない。</param>
+        /// <param name="generation">現在の衣装の世代番号。許可証の照合に使う。</param>
+        /// <param name="edit">編集時に発行した上書き許可。不要なら null。</param>
+        /// <param name="report">保存先のラベルと問題の内容を受け取る通知先。成功時の内容は null。</param>
         internal static void Save(ChaFileClothes a, ChaFileClothes b, bool single, string id, string xml,
             int generation, ClothesPersistence edit, Action<string, string> report)
         {
@@ -63,6 +87,7 @@ namespace SPCRSkirt.Config
                 Write(b, "B", id, xml, generation, edit, report);
         }
 
+        /// <summary>拡張データ全体を ExtendedSave の非公開メソッドで MessagePack へ変換する。空の結果は例外とする。</summary>
         private static byte[] Encode(SaveMap values)
         {
             if (_serialize == null)
@@ -73,6 +98,10 @@ namespace SPCRSkirt.Config
             return bytes;
         }
 
+        /// <summary>
+        /// 読み戻した拡張データが、保存しようとした内容と完全に一致するか検証する。
+        /// 自分の設定だけでなく、他プラグインのデータが変わっていないことも確認する。不一致なら例外を投げる。
+        /// </summary>
         private static void Verify(SaveMap map, SaveMap proposed, byte[] expected, string id, string xml, int version)
         {
             if (map == null || map.Count != proposed.Count || !map.TryGetValue(id, out var plugin) || plugin?.data == null ||
@@ -87,6 +116,10 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>
+        /// 保存先 1 件へ設定を書き込む。非対応・破損した既存データは、有効な上書き許可がない限り維持する。
+        /// 書き込み前に変換結果を検証し、保存先が途中で変わっていないことも確認する。書き込み後は読み戻して再検証する。
+        /// </summary>
         private static void Write(ChaFileClothes target, string label, string id, string xml, int generation,
             ClothesPersistence edit, Action<string, string> report)
         {
@@ -119,7 +152,7 @@ namespace SPCRSkirt.Config
                 var next = new SaveMap(map) { [id] = update };
                 var bytes = Encode(next);
 
-                // Verify the proposed bytes without asking Extensions.SetExtendedData to read again.
+                // Extensions.SetExtendedData に再読込させず、書き込む予定のバイト列を直接検証する。
                 if (_deserialize == null)
                     _deserialize = AccessTools.Method(typeof(ExtendedSave), "MessagePackDeserialize", null, new[] { typeof(SaveMap) });
                 if (_deserialize == null) throw new MissingMethodException("ExtendedSave.MessagePackDeserialize");

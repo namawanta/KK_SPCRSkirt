@@ -7,8 +7,13 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>
+    /// <c>SpcrSkirtGui</c> のコライダーウィンドウを描画する部分。
+    /// グループ別の使用部位、キャラ共通の部位別の微調整、Surface Force の設定を扱う。
+    /// </summary>
     public partial class SpcrSkirtGui
     {
+        // 部位の切り替えボタンを 3 列で並べる順序（23 部位）
         private static readonly BodyColliderPartMask[] ColliderGridOrder =
         {
             BodyColliderPartMask.Head, BodyColliderPartMask.Neck, BodyColliderPartMask.Chest,
@@ -21,16 +26,22 @@ namespace SPCRSkirt.UI
             BodyColliderPartMask.CalfR, BodyColliderPartMask.Floor
         };
 
+        /// <summary>キャラ共通のコライダー調整値（半径の倍率と加算値・長さの倍率・摩擦）をコピー・貼り付けするための一時保管。</summary>
         private sealed class GlobalColliderClipboard
         {
+            /// <summary>全部位の半径に掛ける倍率。</summary>
             public float GlobalRadiusScale;
+            /// <summary>全部位の半径に加える値。</summary>
             public float GlobalRadiusOffset;
+            /// <summary>全部位の長さに掛ける倍率。</summary>
             public float GlobalLengthScale;
+            /// <summary>コライダーの摩擦。</summary>
             public float ColliderFriction;
         }
 
         private GlobalColliderClipboard _globalColliderClipboard;
 
+        /// <summary>コライダーウィンドウの本体を描画し、変更があれば対象キャラへ反映する。</summary>
         private void DrawCollidersWindow(int id)
         {
             bool xuaBlocked = AutoTranslatorGuard.Begin();
@@ -58,7 +69,7 @@ namespace SPCRSkirt.UI
                     bool changed = false;
                     bool rebuildNeeded = false;
 
-                    // Top toolbar: wheel hint + Refit Colliders
+                    // 上部のツールバー: ホイール操作のヒントとコライダーの再フィット
                     GUILayout.BeginHorizontal(_theme.HintBarStyle);
                     GUILayout.Label(Loc.T("common.wheelHint", "Wheel on slider: Change (Shift:fine / Ctrl:coarse)"), _theme.SmallMutedClippedStyle, GUILayout.ExpandWidth(true));
                     if (GUILayout.Button(Loc.T("col.refitBtn", "Refit Colliders"), _theme.PrimaryButtonStyle, GUILayout.Width(136f), GUILayout.Height(21f)))
@@ -72,10 +83,10 @@ namespace SPCRSkirt.UI
 
                     float prevScrollY = BeginSliderScrollPane(_collidersScrollGuard, alwaysShowVertical: true);
 
-                    // Section 1: Group Colliders [groupId] (Left 3-col toggles + Right T-Pose preview)
+                    // セクション 1: グループのコライダー [groupId]（左に 3 列の切り替えボタン、右に T-Pose プレビュー）
                     DrawGroupCollidersSection(cfg, ref changed);
 
-                    // Section 2: Colliders [Character Global] (Global + 14-part accordions + Mute + CPR)
+                    // セクション 2: コライダー [キャラ共通]（全体設定 + 14 部位のアコーディオン + ミュート + C/P/R）
                     DrawSectionCard("Colliders", Loc.T("col.globalSection", "Colliders [Character Global]"), cfg, baseline, CopySection_Colliders, () =>
                     {
                         bool c = false;
@@ -102,7 +113,7 @@ namespace SPCRSkirt.UI
                         return c;
                     }, ref changed, ref rebuildNeeded);
 
-                    // Section 3: Surface Force [Character Global]
+                    // セクション 3: Surface Force [キャラ共通]
                     DrawSectionCard("ColliderBridge", Loc.T("col.surfaceForceSection", "Surface Force [Character Global]"), cfg, baseline, CopySection_ColliderBridge, () =>
                     {
                         bool c = false;
@@ -149,6 +160,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>コライダーウィンドウのヘッダー（タイトル・バージョン・対象キャラとグループ・閉じるボタン）を描画する。</summary>
         private void DrawCollidersWindowHeader(SpcrSkirtCharaController target)
         {
             GUILayout.BeginHorizontal(_theme.CompactHeaderStyle);
@@ -170,6 +182,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
         }
 
+        /// <summary>選択中のグループで使う部位の切り替え・プリセット・Outer Push と、T-Pose プレビューを描画する。</summary>
         private void DrawGroupCollidersSection(SPCRSkirtConfig cfg, ref bool changed)
         {
             cfg.EnsureGroupsNormalized();
@@ -191,8 +204,8 @@ namespace SPCRSkirt.UI
 
             GUILayout.BeginHorizontal();
 
-            // Left column: 3-column 23-part toggle buttons + 5 presets + Outer Push
-            // Compute explicit uniform width per column so all 3 columns align cleanly.
+            // 左列: 23 部位の切り替えボタン（3 列）+ プリセット 5 種 + Outer Push
+            // 3 列がきれいに揃うよう、列ごとに同じ幅を明示的に計算する
             float leftAvailWidth = Mathf.Max(220f, _collidersWindowRect.width - 36f - 16f - 192f - 8f);
             float colGap = GUI.skin.horizontalSlider != null ? 4f : 4f;
             float colWidth = Mathf.Floor((leftAvailWidth - colGap * 2f) / 3f);
@@ -245,7 +258,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(5f);
 
-            // 5 Presets (2 rows aligned to the exact same 3 columns)
+            // プリセット 5 種（上と同じ 3 列に揃えた 2 行）
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(Loc.T("col.preset.lowerBody", "Lower Body"), _theme.MiniButtonStyle, GUILayout.Width(colWidth), GUILayout.ExpandWidth(false), GUILayout.Height(21f)))
             {
@@ -284,7 +297,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(5f);
 
-            // Hand / Forearm Outer Push (L2)
+            // 手・前腕の Outer Push（L2）
             GUIStyle outerStyle = group.UseHandArmOuterPusher ? _theme.PartToggleOnStyle : _theme.PartToggleOffStyle;
             string outerLabel = Loc.F("col.outerPush", "Hand / Forearm Outer Push (L2): {0}", group.UseHandArmOuterPusher ? "ON" : "OFF");
             if (GUILayout.Button(outerLabel, outerStyle, GUILayout.Width(leftAvailWidth), GUILayout.ExpandWidth(false), GUILayout.Height(23f)))
@@ -313,7 +326,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(8f);
 
-            // Right column (~192px): Display-only T-Pose color wireframe preview
+            // 右列（約 192px）: 表示専用の T-Pose カラーワイヤープレビュー
             GUILayout.BeginVertical(GUILayout.Width(192f));
             int onCount = CountActiveParts(group.ColliderMask);
             GUILayout.BeginHorizontal();
@@ -347,6 +360,8 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>キャラ共通のコライダー調整値を編集する「Global」アコーディオンを描画する。C/P/R ボタンと床のミュートも含む。</summary>
+        /// <returns>値が変更されたか。</returns>
         private bool DrawGlobalColliderAccordion(CharacterColliderConfig col, CharacterColliderConfig colBase)
         {
             bool c = false;
@@ -404,7 +419,7 @@ namespace SPCRSkirt.UI
                 c |= DrawFloatSlider(Loc.T("col.lengthScale", "Length Scale"), ref col.GlobalLengthScale, 0.2f, 1.8f, colBase.GlobalLengthScale, "colGlobLS", labelWidth: 120f);
                 c |= DrawFloatSlider(Loc.T("col.friction", "Friction"), ref col.ColliderFriction, 0f, 1f, colBase.ColliderFriction, "colGlobFric", labelWidth: 120f);
 
-                // Floor master mute row
+                // 床コライダーのミュート行
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(Loc.T("col.floorCollider", "Floor Collider"), _theme.LabelStyle, GUILayout.ExpandWidth(true));
                 c |= DrawMasterMuteButton(col, BodyColliderPartMask.Floor, Loc.T("col.mute", "Mute"), 56f);
@@ -415,6 +430,18 @@ namespace SPCRSkirt.UI
             return c;
         }
 
+        /// <summary>部位 1 組分のアコーディオンを描画する。見出しにミュートと C/P/R ボタン、展開時に微調整スライダーを表示する。</summary>
+        /// <param name="partKey">開閉状態と入力欄を識別するキー。</param>
+        /// <param name="partLabel">見出しに表示する部位名。</param>
+        /// <param name="tuning">編集する微調整値。null なら新しく作る。</param>
+        /// <param name="baseline">リセット時に戻す既定値。</param>
+        /// <param name="partA">ミュート対象の部位。左右がある場合は左側。</param>
+        /// <param name="partB">右側の部位。左右の区別がない場合は None。</param>
+        /// <param name="hasLength">長さの倍率を編集できる部位か。false なら貼り付けでも長さを変更しない。</param>
+        /// <param name="minRadiusScale">半径の倍率の下限。</param>
+        /// <param name="maxRadiusScale">半径の倍率の上限。</param>
+        /// <param name="col">ミュート状態を保持するキャラ共通の設定。</param>
+        /// <returns>値が変更されたか。</returns>
         private bool DrawColliderPartAccordion(
             string partKey,
             string partLabel,
@@ -440,7 +467,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.BeginVertical(_theme.SubCardStyle);
 
-            // Header row: ▶/▼ PartLabel + [Mute] (or [Mute L] [Mute R]) + [C][P][R]
+            // 見出し行: ▶/▼ 部位名 + [Mute]（左右がある場合は [Mute L] [Mute R]）+ [C][P][R]
             GUILayout.BeginHorizontal();
             if (GUILayout.Button((expanded ? "▼ " : "▶ ") + partLabel, _theme.AccordionHeaderStyle, GUILayout.ExpandWidth(true)))
             {
@@ -516,6 +543,8 @@ namespace SPCRSkirt.UI
             return c;
         }
 
+        /// <summary>指定した部位をキャラ全体で無効にするミュートボタンを描画する。</summary>
+        /// <returns>ボタンが押され、ミュート状態が切り替わったか。</returns>
         private bool DrawMasterMuteButton(CharacterColliderConfig col, BodyColliderPartMask bit, string label, float width)
         {
             bool muted = (col.DisabledParts & bit) != 0;
@@ -528,6 +557,7 @@ namespace SPCRSkirt.UI
             return false;
         }
 
+        /// <summary>部位 1 つ分の表示名を、現在の言語で返す。</summary>
         private static string GetColliderPartDisplayName(BodyColliderPartMask part)
         {
             switch (part)
@@ -559,6 +589,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>マスクに含まれる部位の数を数える。</summary>
         private static int CountActiveParts(BodyColliderPartMask mask)
         {
             int count = 0;

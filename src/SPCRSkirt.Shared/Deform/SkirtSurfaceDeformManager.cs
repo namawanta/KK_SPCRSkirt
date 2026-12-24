@@ -8,23 +8,42 @@ using UnityEngine;
 
 namespace SPCRSkirt.Deform
 {
+    /// <summary>
+    /// 第 2 層（L2）表面変形の登録管理とフレーム駆動。
+    /// 自キャラ・他キャラ・Studio のコライダーを登録ごとにまとめ、各デフォーマへ渡して 1 フレーム進める。
+    /// </summary>
     public class SkirtSurfaceDeformManager : MonoBehaviour
     {
+        /// <summary>L2 デフォーマ 1 件分の登録情報と、そのデフォーマへ渡すコライダーの作業領域。</summary>
         public sealed class Registration
         {
+            /// <summary>デフォーマを所有する SPCR インスタンス。</summary>
             internal SkirtSpcrInstance Owner;
+            /// <summary>駆動対象のデフォーマ。</summary>
             public SkirtMeshDeformer Deformer;
+            /// <summary>自グループのコライダー公開元。</summary>
             public ColliderBridge Bridge;
+            /// <summary>所有グループの L1 コントローラ。</summary>
             public SPCRJointDynamicsController Controller;
+            /// <summary>変形に使う設定。</summary>
             public SPCRSkirtConfig Config;
+            /// <summary>所有キャラ。</summary>
             public ChaControl Character;
+            /// <summary>次の更新で残留変形をリセットするか。</summary>
             public bool ForceResetResidual;
+            /// <summary>同じ SMR をめぐる所有権の優先度。</summary>
             public int Priority;
+            /// <summary>最後に確認した L1 の Settle 世代。変化を検出すると残留変形をリセットする。</summary>
             public int LastObservedSettleGeneration;
+            /// <summary>マネージャに登録中か。登録解除後は false。</summary>
             public bool IsActiveRegistration;
+            /// <summary>フレーム冒頭に 1 回だけ評価した、このフレームで稼働可能かどうかの判定結果。</summary>
             internal bool CachedOperationalForTick;
+            /// <summary>デフォーマへ渡すコライダー。OuterPusher を先頭に並べ、有効なのは <see cref="SceneColliderCount"/> 件。</summary>
             public SurfaceColliderInfo[] SceneColliders = new SurfaceColliderInfo[0];
+            /// <summary><see cref="SceneColliders"/> の有効件数。</summary>
             public int SceneColliderCount;
+            /// <summary><see cref="SceneColliders"/> の先頭に並ぶ OuterPusher の件数。</summary>
             public int SceneOuterPusherCount;
         }
 
@@ -34,17 +53,28 @@ namespace SPCRSkirt.Deform
         /// </summary>
         internal sealed class CharacterSupplierRecord
         {
+            /// <summary>供給元キャラのコントローラ。</summary>
             public SpcrSkirtCharaController Controller;
+            /// <summary>供給元キャラ。</summary>
             public ChaControl Character;
+            /// <summary>供給に使う共有プール。共有プール供給でなければ null。</summary>
             public CharacterColliderPool Pool;
+            /// <summary>直近のフレーム評価で確定した供給方式。切り替わりの検出に使う。</summary>
             public OtherCharacterSupplyMode LastSupplyMode;
+            /// <summary>現在のフレームの供給方式。</summary>
             public OtherCharacterSupplyMode CurrentMode;
+            /// <summary>直近のフレーム評価時点のプール初期化世代。プールがなければ 0。</summary>
             public int LastPoolInitGeneration;
+            /// <summary>このフレームで供給する四肢コライダー。プールが所有する配列への参照。</summary>
             public SurfaceColliderInfo[] SnapshotColliders;
+            /// <summary>先頭に並ぶ OuterPusher の件数。</summary>
             public int SnapshotOuterCount;
+            /// <summary>有効な四肢コライダー数。</summary>
             public int SnapshotCount;
+            /// <summary>このフレームで供給できるスナップショットがあるか。</summary>
             public bool SnapshotActive;
 
+            /// <summary>スナップショットを空にする。供給方式とプールへの参照は変更しない。</summary>
             public void ClearSnapshot()
             {
                 SnapshotColliders = null;
@@ -81,21 +111,35 @@ namespace SPCRSkirt.Deform
         private float _avgFrameMs;
         private bool _isIdle = true;
 
+        /// <summary>現在のマネージャ。未生成なら null。</summary>
         public static SkirtSurfaceDeformManager Instance { get { return _instance; } }
+        /// <summary>マネージャを生成済みか。</summary>
         public static bool IsCreated { get { return _instance != null; } }
 
+        /// <summary>直近のフレーム処理時間（ミリ秒）。</summary>
         public float LastFrameMs { get; private set; }
+        /// <summary>指数移動平均で平滑化したフレーム処理時間（ミリ秒）。</summary>
         public float AvgFrameMs { get { return _avgFrameMs; } }
+        /// <summary>登録中のデフォーマ数。</summary>
         public int RegisteredCount { get { return _registrations.Count; } }
+        /// <summary>登録ごとのコライダー件数のうち、直近のフレームでの最大値。</summary>
         public int SceneColliderCount { get { return _sceneColliderCount; } }
+        /// <summary>登録ごとの OuterPusher 件数のうち、直近のフレームでの最大値。</summary>
         public int SceneOuterPusherCount { get { return _sceneOuterPusherCount; } }
+        /// <summary>キャラに属さない Studio 側コライダーの件数。</summary>
         public int StudioColliderCount { get { return _studioColliderCount; } }
+        /// <summary>全デフォーマのアクティブ頂点数の合計。</summary>
         public int ActiveVertexCount { get; private set; }
+        /// <summary>Rest 状態のデフォーマ数。</summary>
         public int StateRestCount { get; private set; }
+        /// <summary>Active 状態のデフォーマ数。</summary>
         public int StateActiveCount { get; private set; }
+        /// <summary>Settled 状態のデフォーマ数。</summary>
         public int StateSettledCount { get; private set; }
+        /// <summary>Suspended 状態のデフォーマ数。</summary>
         public int StateSuspendedCount { get; private set; }
 
+        /// <summary>マネージャがなければ、シーン遷移でも破棄されない GameObject として生成する。</summary>
         public static void EnsureCreated()
         {
             if (_instance != null) return;
@@ -105,6 +149,7 @@ namespace SPCRSkirt.Deform
             _instance = go.AddComponent<SkirtSurfaceDeformManager>();
         }
 
+        /// <summary>全登録を解除し、供給スナップショットを空にしてマネージャを破棄する。</summary>
         public static void DestroyInstance()
         {
             if (_instance == null) return;
@@ -124,6 +169,7 @@ namespace SPCRSkirt.Deform
             if (go != null) Destroy(go);
         }
 
+        /// <summary>次の更新で DynamicBoneCollider を再探索させる。</summary>
         private static void RequestImmediateStudioRescan()
         {
             if (_instance != null)
@@ -132,6 +178,8 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>全供給元のスナップショットと現在の供給方式を空にする。</summary>
+        /// <param name="resetLastModes">直近の供給方式とプール初期化世代も初期化するか。</param>
         private static void ClearAllSupplierSnapshots(bool resetLastModes)
         {
             for (int i = 0; i < SupplierRegistry.Count; i++)
@@ -148,6 +196,11 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>キャラの生存・表示・SPCR の構築状態・プールの状態から、四肢コライダーの供給方式を判定する。</summary>
+        /// <param name="controller">判定するキャラのコントローラ。</param>
+        /// <param name="character">供給元キャラ。コントローラが破棄済みなら null。</param>
+        /// <param name="pool">コントローラが保持するプール。なければ null。</param>
+        /// <param name="poolInitGen">利用可能なプールの初期化世代。利用できなければ 0。</param>
         private static OtherCharacterSupplyMode EvaluateSingleSupplierMode(
             SpcrSkirtCharaController controller,
             out ChaControl character,
@@ -171,6 +224,10 @@ namespace SPCRSkirt.Deform
                 poolAlive);
         }
 
+        /// <summary>
+        /// キャラを四肢コライダーの供給元として登録し、現在の状態を反映する。
+        /// 供給方式かプール世代の変化により再探索が必要なら、次の更新で実行させる。
+        /// </summary>
         internal static void SyncCharacterSupplier(SpcrSkirtCharaController controller)
         {
             if (ReferenceEquals(controller, null) || controller == null) return;
@@ -223,6 +280,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>キャラを供給元の登録から外し、外した場合は再探索を要求する。</summary>
         internal static void UnregisterCharacterSupplier(SpcrSkirtCharaController controller)
         {
             if (ReferenceEquals(controller, null)) return;
@@ -250,6 +308,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>プールの初期化を受け、対応する供給元の古いスナップショットを空にして再探索を要求する。</summary>
         internal static void NotifyPoolInitialized(ChaControl chaControl, CharacterColliderPool pool)
         {
             if (pool == null) return;
@@ -266,6 +325,7 @@ namespace SPCRSkirt.Deform
             RequestImmediateStudioRescan();
         }
 
+        /// <summary>プールの破棄を受け、そのプールを参照する供給元から参照とスナップショットを外す。該当があれば再探索を要求する。</summary>
         internal static void NotifyPoolDisposed(CharacterColliderPool pool)
         {
             if (pool == null) return;
@@ -288,6 +348,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>指定した SMR を変形中の登録を探す。なければ null。</summary>
         internal static Registration FindOwner(SkinnedMeshRenderer renderer)
         {
             if (_instance == null || renderer == null) return null;
@@ -297,6 +358,14 @@ namespace SPCRSkirt.Deform
             return null;
         }
 
+        /// <summary>デフォーマを登録し、次の更新で再探索させる。同じ SMR が登録済みの場合は例外を送出する。</summary>
+        /// <param name="owner">デフォーマを所有する SPCR インスタンス。</param>
+        /// <param name="deformer">登録するデフォーマ。</param>
+        /// <param name="bridge">自グループのコライダー公開元。</param>
+        /// <param name="controller">所有グループの L1 コントローラ。</param>
+        /// <param name="config">変形に使う設定。</param>
+        /// <param name="character">所有キャラ。</param>
+        /// <param name="priority">所有権の優先度。</param>
         internal static Registration Register(
             SkirtSpcrInstance owner,
             SkirtMeshDeformer deformer,
@@ -328,6 +397,7 @@ namespace SPCRSkirt.Deform
             return registration;
         }
 
+        /// <summary>デフォーマの登録を解除する。解除した場合は、次の更新で再探索させる。</summary>
         public static void Unregister(SkirtMeshDeformer deformer)
         {
             if (deformer == null) return;
@@ -353,6 +423,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>指定したデフォーマの残留変形を、次の更新でリセットさせる。</summary>
         public static void RequestForceResetResidual(SkirtMeshDeformer deformer)
         {
             if (_instance == null || deformer == null) return;
@@ -368,6 +439,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>登録中の全デフォーマの残留変形を、次の更新でリセットさせる。</summary>
         public static void RequestForceResetResidualAll()
         {
             if (_instance == null) return;
@@ -389,15 +461,20 @@ namespace SPCRSkirt.Deform
             _instance = this;
         }
 
+        /// <summary>マネージャが存在すれば 1 フレーム分の更新を行う。</summary>
         public static void TickLateUpdateIfAlive()
         {
             if (_instance == null) return;
             _instance.TickLateUpdate();
         }
 
+        /// <summary>
+        /// 1 フレーム分の更新を行う。供給元の確定、コライダーの探索と形状更新、登録ごとの集約、デフォーマの駆動の順に処理する。
+        /// デフォーマの更新で例外が出た場合は、そのデフォーマだけを休止して残りを続ける。
+        /// </summary>
         internal void TickLateUpdate()
         {
-            // L2 diagnostics: one outer "Manager" interval plus non-overlapping children. Zero work when OFF.
+            // L2 診断: 外側の Manager 区間 1 つと、互いに重ならない内訳区間を計測する。診断が OFF の間は計測しない。
             bool record = SkirtPipelineDiagnostics.Enabled;
             int l2Session = 0;
             long outerStart = 0, mark = 0;
@@ -549,6 +626,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>前回の計測点からの経過 tick 数を返し、計測点を現在へ進める。</summary>
         private static long TakeInterval(ref long mark)
         {
             long now = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -557,6 +635,7 @@ namespace SPCRSkirt.Deform
             return ticks;
         }
 
+        /// <summary>登録が 0 件になったときに、統計・供給スナップショット・探索結果を空にする。</summary>
         private void ResetIdleState()
         {
             LastFrameMs = 0f;
@@ -597,6 +676,11 @@ namespace SPCRSkirt.Deform
             _isIdle = true;
         }
 
+        /// <summary>
+        /// 供給元の登録を現在の全コントローラと同期し、このフレームの供給方式を確定する。
+        /// 共有プール供給で、かつ稼働可能な他キャラの消費者がいる場合だけ、四肢コライダーのスナップショットを用意する。
+        /// 1 キャラの更新で例外が出ても、残りのキャラの処理は続ける。
+        /// </summary>
         private void SyncAndEvaluateSuppliersForTick(int frameCount)
         {
             var controllers = SpcrSkirtCharaController.AllControllers;
@@ -716,6 +800,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>全登録の稼働可否をフレーム冒頭に 1 回だけ評価して保持する。</summary>
         private void CacheRegistrationOperationalForTick()
         {
             var list = _registrations;
@@ -732,6 +817,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>供給元とは別のキャラに、稼働可能な登録があるか。</summary>
         private bool HasOperationalExternalConsumerFor(ChaControl supplierCharacter)
         {
             if (!IsCharacterAlive(supplierCharacter)) return false;
@@ -748,6 +834,7 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>全登録について、デフォーマへ渡すコライダーを集約する。</summary>
         private void BuildSceneColliderCache()
         {
             var list = _registrations;
@@ -757,6 +844,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// 自グループ、共有プール供給の他キャラ、Studio、通常の DynamicBone 供給の他キャラの順にコライダーを集約する。
+        /// 全供給元の OuterPusher を先に並べ、通常の押し出し用コライダーをその後ろへ同じ順で並べる。
+        /// </summary>
         private void BuildRegistrationColliders(Registration registration)
         {
             ColliderBridge own = registration.Bridge;
@@ -887,6 +978,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>登録のコライダー配列が不足する場合に拡張する。既存の内容は引き継がない。</summary>
         private static void EnsureRegistrationCapacity(Registration registration, int needed)
         {
             if (registration.SceneColliders.Length >= needed) return;
@@ -895,11 +987,16 @@ namespace SPCRSkirt.Deform
             registration.SceneColliders = new SurfaceColliderInfo[next];
         }
 
+        /// <summary>どちらも生存しており、互いに異なるキャラか。</summary>
         private static bool AreDistinctAliveCharacters(ChaControl a, ChaControl b)
         {
             return IsCharacterAlive(a) && IsCharacterAlive(b) && !ReferenceEquals(a, b) && a != b;
         }
 
+        /// <summary>
+        /// シーン内の DynamicBoneCollider を探索し、Studio 側と他キャラ側に分けて保持する。
+        /// 床、内側向きのコライダー、共有プールで供給するキャラ、他キャラの四肢以外の部位は除外する。
+        /// </summary>
         private void ScanStudioColliderSources()
         {
             var found = FindObjectsOfType<DynamicBoneCollider>();
@@ -942,6 +1039,7 @@ namespace SPCRSkirt.Deform
             _otherCharSourceCount = otherCount;
         }
 
+        /// <summary>Studio のオブジェクト数が変化した場合に、即時の再探索を要求する。</summary>
         private void UpdateStudioScanTrigger()
         {
             if (!Studio.Studio.IsInstance()) return;
@@ -957,6 +1055,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>探索済みの Studio 側コライダーから、現在の姿勢の形状を構築する。</summary>
         private void UpdateStudioColliderGeometry()
         {
             EnsureStudioCapacity(_studioSourceCount);
@@ -972,6 +1071,7 @@ namespace SPCRSkirt.Deform
             _studioColliderCount = count;
         }
 
+        /// <summary>探索済みの他キャラ側コライダーから、現在の姿勢の形状を所有キャラとともに構築する。</summary>
         private void UpdateOtherCharacterGeometry()
         {
             EnsureOtherColliderCapacity(_otherCharSourceCount);
@@ -996,6 +1096,7 @@ namespace SPCRSkirt.Deform
             _otherColliderCount = count;
         }
 
+        /// <summary>外部の DynamicBoneCollider 1 件を L2 用の形状へ変換する。床とみなすもの、またはワールド半径が 20 以上のものは false を返す。</summary>
         private bool TryBuildStudioCollider(DynamicBoneCollider dbc, BodyColliderPartMask cachedNamePart, out SurfaceColliderInfo info)
         {
             info = default(SurfaceColliderInfo);
@@ -1038,13 +1139,15 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>L1 側のブリッジ経路で処理済みのコライダーか。経路の廃止により常に false を返す。</summary>
         private bool IsBridgedByAnyRegistration(DynamicBoneCollider dbc)
         {
-            // キャラ本体向けのブリッジ経路は完全廃止されたため、
-            // SPCR キャラ配下のコライダーは IsRegisteredCharacter 側で除外する。
+            // キャラ本体向けのブリッジ経路は完全廃止されたため、該当するコライダーはない。
+            // 共有プールで供給するキャラのコライダーは IsSuppliedBySharedPool 側で除外する。
             return false;
         }
 
+        /// <summary>このフレームの四肢コライダーを、共有プールから供給するキャラか。</summary>
         private static bool IsSuppliedBySharedPool(ChaControl character)
         {
             if (!IsCharacterAlive(character)) return false;
@@ -1071,6 +1174,7 @@ namespace SPCRSkirt.Deform
                    (part & BodyColliderPartMask.ArmsHandsPreset) != 0;
         }
 
+        /// <summary>キャラとその GameObject が、どちらも破棄されていないか。</summary>
         private static bool IsCharacterAlive(ChaControl character)
         {
             if (ReferenceEquals(character, null) || character == null) return false;
@@ -1078,12 +1182,14 @@ namespace SPCRSkirt.Deform
             return !ReferenceEquals(go, null) && go != null;
         }
 
+        /// <summary>キャラが生存しており、表示中かつ階層上でも有効か。</summary>
         internal static bool IsCharacterVisible(ChaControl character)
         {
             if (!IsCharacterAlive(character)) return false;
             return character.visibleAll && character.gameObject.activeInHierarchy;
         }
 
+        /// <summary>Studio 側の形状配列が不足する場合に拡張する。</summary>
         private void EnsureStudioCapacity(int needed)
         {
             if (_studioColliders.Length >= needed) return;
@@ -1092,6 +1198,7 @@ namespace SPCRSkirt.Deform
             _studioColliders = new SurfaceColliderInfo[next];
         }
 
+        /// <summary>Studio 側の探索結果配列が不足する場合に拡張する。</summary>
         private void EnsureStudioSourceCapacity(int needed)
         {
             if (_studioSources.Length >= needed) return;
@@ -1101,6 +1208,7 @@ namespace SPCRSkirt.Deform
             _studioSourceParts = new BodyColliderPartMask[next];
         }
 
+        /// <summary>他キャラ側の探索結果配列が不足する場合に拡張する。</summary>
         private void EnsureOtherSourceCapacity(int needed)
         {
             if (_otherCharSources.Length >= needed) return;
@@ -1111,6 +1219,7 @@ namespace SPCRSkirt.Deform
             _otherCharSourceParts = new BodyColliderPartMask[next];
         }
 
+        /// <summary>他キャラ側の形状配列と所有キャラ配列が不足する場合に拡張する。</summary>
         private void EnsureOtherColliderCapacity(int needed)
         {
             if (_otherColliders.Length >= needed) return;

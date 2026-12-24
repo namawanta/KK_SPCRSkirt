@@ -6,32 +6,53 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>衣装またはアクセサリから検出した、スカート候補スロット 1 件分の情報。UI 表示、分離判定、グループ構築で共有する。</summary>
     public sealed class SkirtSlotInfo
     {
+        /// <summary>設定の保存にも使うスロット識別キー（例: "Cloth:1"、"Acc:3"、"Mod:Acc:3:..."）。</summary>
         public string SlotKey;
+        /// <summary>UI 用の表示名。</summary>
         public string DisplayName;
+        /// <summary>衣装またはアクセサリの品名。取得できない場合は空文字。</summary>
         public string ItemName = string.Empty;
+        /// <summary>スロットのルート GameObject。所有者不明の保護用スロットでは null。</summary>
         public GameObject SlotRoot;
 
         // ---- B1/B2 所有者・Include 保護情報 ----
+        /// <summary>最近接境界で決まる所有者。</summary>
         public SkirtSlotOwner Owner = SkirtSlotOwner.Unknown;
+        /// <summary>Include 設定により駆動対象から外れているか。</summary>
         public bool ExcludedByInclude;
+        /// <summary>ボーンの保護判定だけに使う観測用スロットか。駆動や UI の対象にはしない。</summary>
         public bool IsHiddenProtectionOnly;
 
         // ---- 2 系統分離モデル（系統 B のみ有意） ----
+        /// <summary>スロットの種別（系統 A の共有ボディスカート、または系統 B の独立スロット）。</summary>
         public SkirtSlotKind Kind = SkirtSlotKind.SharedBodySkirt;
+        /// <summary>取り付け先の部位分類。</summary>
         public SkirtAttachRegion AttachRegion = SkirtAttachRegion.Unknown;
+        /// <summary>チェーンの並び（Ring / OpenSheet など）。</summary>
         public SkirtChainTopology Topology = SkirtChainTopology.Unknown;
+        /// <summary>所有する衣装またはアクセサリの番号。不明な場合は -1。</summary>
         public int OwnerSlotIndex = -1;
+        /// <summary>チェーンの数。</summary>
         public int ChainCount;
+        /// <summary>チェーンの根に、放射方向の広がりがあるか。</summary>
         public bool HasSpread = true;
+        /// <summary>元から有効な DynamicBone があるか。SPCR が休止させたものも有効とみなす。</summary>
         public bool DbEnabled = true;
+        /// <summary>ユーザーの指定がない場合に、物理の対象から外すか。</summary>
         public bool DefaultExclude;
+        /// <summary>既定で除外した理由などを表す診断用の文字列。</summary>
         public string DiagnosticReason = string.Empty;
+        /// <summary>スロットを構成する DynamicBone。</summary>
         public readonly List<DynamicBone> SourceDynamicBones = new List<DynamicBone>();
+        /// <summary>チェーンの根ボーン。</summary>
         public readonly List<Transform> ChainRoots = new List<Transform>();
+        /// <summary>最近接境界の判定により、処理対象として許可した SMR。</summary>
         public readonly List<SkinnedMeshRenderer> PermittedRenderers = new List<SkinnedMeshRenderer>();
 
+        /// <summary>系統 B の独立スロットか。</summary>
         public bool IsIndependent { get { return Kind != SkirtSlotKind.SharedBodySkirt; } }
 
         /// <summary>
@@ -42,15 +63,25 @@ namespace SPCRSkirt.Core
             get { return DefaultExclude ? string.Empty : PhysicsGroupIds.Default; }
         }
 
+        /// <summary>体側のスカートボーンを参照する SMR（系統 A）。</summary>
         public readonly List<SkinnedMeshRenderer> SkirtRenderers = new List<SkinnedMeshRenderer>();
+        /// <summary>SMR が参照する体側のスカートボーン（系統 A）。</summary>
         public readonly HashSet<Transform> ReferencedSkirtBones = new HashSet<Transform>();
+        /// <summary>スカートボーンの参照状況を階層深度別にまとめた診断用の文字列。</summary>
         public string WeightProfileSummary = string.Empty;
     }
 
+    /// <summary>
+    /// 体側の共用スカートボーンをスロット専用に複製し、SMR の割り当てを複製側へ張り替えるハンドル。
+    /// <see cref="Dispose"/> で元の割り当てへ戻し、複製ボーンを破棄する。
+    /// </summary>
     public sealed class DetachedSlotHandle : IDisposable
     {
+        /// <summary>分離対象のスロットキー。複数スロットをまとめた場合は結合キー。</summary>
         public string SlotKey { get; private set; }
+        /// <summary>複製したチェーンの根ボーン。</summary>
         public List<Transform> ChainRoots { get; } = new List<Transform>();
+        /// <summary>割り当てを張り替えた SMR。</summary>
         public List<SkinnedMeshRenderer> Renderers { get; } = new List<SkinnedMeshRenderer>();
 
         private readonly Dictionary<Transform, Transform> _origToClone = new Dictionary<Transform, Transform>();
@@ -59,20 +90,29 @@ namespace SPCRSkirt.Core
             new SkirtDetachedTransaction<GameObject, SkinnedMeshRenderer, Transform>();
         private bool _temporarilyRestored;
 
+        /// <summary>元のボーンから複製ボーンへの対応表。</summary>
         internal Dictionary<Transform, Transform> OrigToClone => _origToClone;
 
+        /// <summary>元のボーンに対応する複製ボーンを取得する。複製が破棄済みの場合は false。</summary>
         public bool TryGetClonedBone(Transform original, out Transform cloned)
         {
             cloned = null;
             return original != null && _origToClone.TryGetValue(original, out cloned) && cloned != null;
         }
 
+        /// <summary>複製ボーンに対応する元のボーンを取得する。元のボーンが破棄済みの場合は false。</summary>
         public bool TryGetOriginalBone(Transform cloned, out Transform original)
         {
             original = null;
             return cloned != null && _cloneToOrig.TryGetValue(cloned, out original) && original != null;
         }
 
+        /// <summary>複数スロットの SMR と参照ボーンを 1 つにまとめ、共通の複製ボーンへ分離する。</summary>
+        /// <param name="combinedKey">結合後のスロットキー。</param>
+        /// <param name="slots">まとめるスロット。</param>
+        /// <param name="originalSkirtTop"><see cref="Create"/> へそのまま渡す、元のスカート最上位ボーン。</param>
+        /// <param name="minCloneDepth">根を 0 として、最低限複製する深度。0 以下なら追加しない。</param>
+        /// <returns>分離したハンドル。安全に分離できない場合は null。</returns>
         public static DetachedSlotHandle CreateCombined(
             string combinedKey,
             List<SkirtSlotInfo> slots,
@@ -98,6 +138,14 @@ namespace SPCRSkirt.Core
             return Create(synthetic, originalSkirtTop, minCloneDepth);
         }
 
+        /// <summary>
+        /// スロットが参照するスカートボーンを複製し、対象 SMR をすべて複製側へ張り替える。
+        /// 1 枚でも張り替えられない場合は、すべて元に戻して null を返す。
+        /// </summary>
+        /// <param name="slot">分離するスロット。</param>
+        /// <param name="originalSkirtTop">元のスカート最上位ボーン（現在の処理では未使用）。</param>
+        /// <param name="minCloneDepth">根を 0 として、最低限複製する深度。0 以下なら追加しない。</param>
+        /// <returns>分離したハンドル。対象がない場合や、安全に分離できない場合は null。</returns>
         public static DetachedSlotHandle Create(
             SkirtSlotInfo slot,
             Transform originalSkirtTop,
@@ -106,7 +154,7 @@ namespace SPCRSkirt.Core
             if (slot == null) return null;
             if (slot.SkirtRenderers.Count == 0 || slot.ReferencedSkirtBones.Count == 0) return null;
 
-            // Collect deduplicated requested SMRs in deterministic hierarchy order.
+            // 要求された SMR を重複なく集め、決定論的な階層順に並べる。
             var requestedRenderers = new List<SkinnedMeshRenderer>(slot.SkirtRenderers.Count);
             var seenSmrs = new HashSet<SkinnedMeshRenderer>();
             for (int r = 0; r < slot.SkirtRenderers.Count; r++)
@@ -117,14 +165,14 @@ namespace SPCRSkirt.Core
             if (requestedRenderers.Count == 0) return null;
             SkirtDetectionMergeLogic.SortByOrderKey(requestedRenderers, SkirtDetector.BuildComponentOrderKey);
 
-            // Collect bindposes from the slot's renderers so cloning while posed/moving recovers the rest pose.
+            // ポーズ中や動作中に複製しても Rest 姿勢を復元できるよう、スロットの SMR からバインド姿勢を集める。
             var bindPoses = new Dictionary<Transform, Matrix4x4>();
             for (int r = 0; r < requestedRenderers.Count; r++)
             {
                 SkirtSmrSnapshot.CollectPose(requestedRenderers[r], bindPoses);
             }
 
-            // Collect all needed cf_j_sk_* / cm_j_sk_* bones (referenced + their skirt-bone ancestors).
+            // 必要な cf_j_sk_* / cm_j_sk_* ボーン（参照されたボーンと、その祖先のスカートボーン）をすべて集める。
             var needed = new HashSet<Transform>();
             var chainRootSet = new HashSet<Transform>();
             var chainRoots = new List<Transform>();
@@ -149,7 +197,7 @@ namespace SPCRSkirt.Core
 
             if (chainRoots.Count == 0) return null;
 
-            // Add +1 immediate child tip bone for each leaf in needed so SPCR end-effectors can rotate.
+            // SPCR の末端ボーンが回転できるよう、needed の各末端に直下の子（先端ボーン）を 1 段だけ加える。
             var extraTips = new List<Transform>();
             foreach (var b in needed)
             {
@@ -187,7 +235,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // Sort chain roots deterministically by full hierarchy sibling index path.
+            // チェーンの根を、階層全体の sibling index パスで決定論的に並べる。
             SkirtDetectionMergeLogic.SortByOrderKey(chainRoots, SkirtDetector.BuildTransformOrderKey);
 
             string sanitizedKey = (slot.SlotKey ?? "slot").Replace(':', '_');
@@ -269,6 +317,8 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>SMR のボーン割り当てを、元のボーンと複製ボーンの間で一時的に切り替える（FK 休止/復帰用）。</summary>
+        /// <param name="restored">true で元のボーン、false で複製ボーンを割り当てる。</param>
         public void SetTemporarilyRestored(bool restored)
         {
             if (_transaction.IsDisposed || _temporarilyRestored == restored) return;
@@ -282,6 +332,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>SMR の割り当てを元のボーンへ戻し、複製ボーンを破棄する。途中の失敗は警告ログに残して続行する。繰り返し呼んでも安全。</summary>
         public void Dispose()
         {
             if (_transaction.IsDisposed) return;
@@ -306,6 +357,7 @@ namespace SPCRSkirt.Core
             _cloneToOrig.Clear();
         }
 
+        /// <summary>指定した深度までのスカートボーンを、参照の有無にかかわらず複製対象へ加える。</summary>
         private static void AddNeededSkirtDescendantsUpToDepth(
             Transform bone,
             int depth,
@@ -321,6 +373,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>複製対象の子ボーンを再帰的に複製し、元と複製の対応表へ登録する。</summary>
         private static void CloneHierarchyRecursive(
             Transform origParent,
             Transform cloneParent,
@@ -350,6 +403,10 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// チェーンの根の初期ローカル姿勢を複製へ設定する。
+        /// バインド姿勢、中間の親をまたいだ祖先のバインド姿勢、標準階層での既定姿勢の順に試し、どれも使えなければ現在の姿勢を写す。
+        /// </summary>
         private static void CopyChainRootLocalTransform(
             Transform origRoot,
             Transform dst,
@@ -363,7 +420,7 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            // Walk up intermediate dummy parents (e.g. cf_d_sk_XX_00 -> cf_d_sk_top -> cf_j_waist02) to find a bindposed ancestor.
+            // 中間のダミー親（例: cf_d_sk_XX_00 -> cf_d_sk_top -> cf_j_waist02）をさかのぼり、バインド姿勢を持つ祖先を探す。
             if (bindPoses.TryGetValue(origRoot, out var childBind) && IsInvertible(childBind))
             {
                 Matrix4x4 intermediateMat = Matrix4x4.identity;
@@ -387,7 +444,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // Standard KKS rest pose of cf_j_sk_XX_00 under cf_d_sk_XX_00 is identity.
+            // KKS の標準 Rest 姿勢では、cf_d_sk_XX_00 の下にある cf_j_sk_XX_00 は単位姿勢になる。
             if (origRoot.parent != null &&
                 (origRoot.parent.name.StartsWith("cf_d_sk_", StringComparison.Ordinal) ||
                  origRoot.parent.name.StartsWith("cm_d_sk_", StringComparison.Ordinal)))
@@ -403,6 +460,7 @@ namespace SPCRSkirt.Core
             dst.localScale = origRoot.localScale;
         }
 
+        /// <summary>子ボーンの初期ローカル姿勢を複製へ設定する。バインド姿勢を使えない場合は、現在の姿勢を写す。</summary>
         private static void CopyChildLocalTransform(
             Transform orig,
             Transform dst,
@@ -422,6 +480,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>ボーンと親のバインド行列から、親に対する初期ローカル姿勢を求める。どちらかがない、または逆行列を求められない場合は false。</summary>
         internal static bool TryGetBindPoseLocal(
             Transform orig,
             Dictionary<Transform, Matrix4x4> bindPoses,
@@ -442,6 +501,7 @@ namespace SPCRSkirt.Core
             return TryDecomposeTRS(localMat, out pos, out rot, out scale);
         }
 
+        /// <summary>ローカル行列を位置・回転・スケールへ分解する。いずれかの軸の長さがほぼ 0 なら false。</summary>
         private static bool TryDecomposeTRS(
             Matrix4x4 localMat,
             out Vector3 pos,
@@ -471,6 +531,7 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>安全に逆行列を求められる行列か。</summary>
         private static bool IsInvertible(Matrix4x4 m)
         {
             float det = m.determinant;
@@ -483,8 +544,10 @@ namespace SPCRSkirt.Core
         }
     }
 
+    /// <summary>系統 A（体側の共用スカートボーンを参照するスロット）を走査し、駆動対象と保護観測対象に分けて収集する。</summary>
     public static class SkirtSlotScanner
     {
+        /// <summary>Include 設定を適用せずに全スロットを走査し、表示中の対象スロットを返す。</summary>
         public static List<SkirtSlotInfo> ScanSkirtSlots(ChaControl chaControl)
         {
             var permitted = new List<SkirtSlotInfo>();
@@ -494,6 +557,15 @@ namespace SPCRSkirt.Core
             return permitted;
         }
 
+        /// <summary>
+        /// 全衣装・アクセサリを走査し、Include 設定に応じて駆動対象と保護観測対象へ振り分ける。
+        /// 所有者を特定できない SMR が使うスカートボーンも、保護観測対象に加える。
+        /// </summary>
+        /// <param name="chaControl">対象キャラ。</param>
+        /// <param name="config">キャラ共通の設定。null の場合は全スロットを Include ON とみなす。</param>
+        /// <param name="boundaryMap">最近接スロット境界マップ。</param>
+        /// <param name="permittedOutput">駆動対象スロットの出力先。</param>
+        /// <param name="observedProtectedOutput">保護のためだけに観測するスロットの出力先。</param>
         public static void ScanSkirtSlots(
             ChaControl chaControl,
             SPCRSkirtConfig config,
@@ -583,6 +655,10 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// 1 スロットを調べ、表示中かつ Include ON なら駆動対象、Include OFF なら保護観測対象へ加える。
+        /// Include OFF または明示的に未所属のスロットは、非表示の SMR や根だけの参照まで含めて保護ボーンを集める。
+        /// </summary>
         private static void ScanSingleSharedSlot(
             ChaControl chaControl,
             SPCRSkirtConfig config,
@@ -656,6 +732,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>衣装スロットの品名を返す。取得できない場合は空文字。</summary>
         public static string ResolveClothItemName(ChaControl chaControl, int slotIdx)
         {
             if (chaControl == null || slotIdx < 0) return string.Empty;
@@ -673,6 +750,7 @@ namespace SPCRSkirt.Core
             return string.Empty;
         }
 
+        /// <summary>アクセサリスロットの品名を返す。ロード済みの情報を優先し、なければコーディネート情報からリストを引く。取得できない場合は空文字。</summary>
         public static string ResolveAccessoryItemName(ChaControl chaControl, int slotIdx)
         {
             if (chaControl == null || slotIdx < 0) return string.Empty;
@@ -722,6 +800,14 @@ namespace SPCRSkirt.Core
             return string.Empty;
         }
 
+        /// <summary>スロット配下の SMR を調べ、参照するスカートボーンと診断用のウェイト集計をまとめる。該当する SMR がなければ null。</summary>
+        /// <param name="slotKey">スロットキー。</param>
+        /// <param name="label">表示名に使うスロット名。</param>
+        /// <param name="slotRoot">スロットのルート GameObject。</param>
+        /// <param name="expectedOwner">このスロットの所有者。最近接境界の所有者が異なる SMR は除外する。</param>
+        /// <param name="boundaryMap">最近接スロット境界マップ。</param>
+        /// <param name="includeInactiveRenderers">非表示や無効の SMR も調べるか。</param>
+        /// <param name="requireDepthOneOrMore">true の場合は、根より下のスカートボーンを参照する SMR だけを採用し、0.05 未満のウェイトは参照とみなさない。</param>
         private static SkirtSlotInfo InspectSlot(
             string slotKey,
             string label,
@@ -865,6 +951,7 @@ namespace SPCRSkirt.Core
             return info;
         }
 
+        /// <summary>1 つの SMR が参照するスカートボーンを集め、スロット情報へ加える。該当するボーンがあり、<paramref name="info"/> が null なら新しく作る。</summary>
         private static void CollectReferencedSkirtBonesFromSmr(
             SkinnedMeshRenderer smr,
             bool isExcludedNonSlotHierarchy,
@@ -925,6 +1012,7 @@ namespace SPCRSkirt.Core
             info.SkirtRenderers.Add(smr);
         }
 
+        /// <summary>スロットが参照するスカートボーンの最大深度を返す。参照がない場合は -1。</summary>
         internal static int ComputeDeepestReferencedSkirtDepth(SkirtSlotInfo slot)
         {
             if (slot == null || slot.ReferencedSkirtBones.Count == 0) return -1;
@@ -938,6 +1026,7 @@ namespace SPCRSkirt.Core
             return deepest;
         }
 
+        /// <summary>複数スロットを通した、参照スカートボーンの最大深度を返す。参照がない場合は -1。</summary>
         internal static int ComputeDeepestReferencedSkirtDepth(IList<SkirtSlotInfo> slots)
         {
             if (slots == null || slots.Count == 0) return -1;
@@ -950,6 +1039,7 @@ namespace SPCRSkirt.Core
             return deepest;
         }
 
+        /// <summary>スカートボーンの階層深度を返す。親がスカートボーンでない根を 0 とする。</summary>
         internal static int GetBodySkirtBoneDepth(Transform bone)
         {
             int depth = 0;
@@ -962,6 +1052,7 @@ namespace SPCRSkirt.Core
             return depth;
         }
 
+        /// <summary>体側の共用スカートボーン名（cf_j_sk_ / cm_j_sk_ で始まる名前）か。</summary>
         public static bool IsBodySkirtBoneName(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;

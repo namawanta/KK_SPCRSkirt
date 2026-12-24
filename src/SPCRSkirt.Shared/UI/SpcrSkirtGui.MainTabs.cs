@@ -10,13 +10,18 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>
+    /// <c>SpcrSkirtGui</c> のメインウィンドウ右側（Basic / Advanced / Settings タブ）を描画する部分。
+    /// グループ単位の物理設定に加え、表示言語・プリセット・グループ・キャラ共通の設定を扱う。
+    /// </summary>
     public partial class SpcrSkirtGui
     {
+        /// <summary>右ペイン全体を描画する。上部に操作ボタンとタブ切り替え、その下に選択中のタブを表示する。</summary>
         private void DrawRightPane(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
         {
             GUILayout.BeginVertical(GUILayout.ExpandWidth(true), GUILayout.ExpandHeight(true));
 
-            // Top 1-row bar: Wheel hint + Settle / Warp / Reset / Rebuild
+            // 上部の 1 行バー: ホイール操作のヒント + Settle / Warp / Reset / Rebuild
             GUILayout.BeginHorizontal(_theme.HintBarStyle);
             GUILayout.Label(Loc.T("common.wheelHint", "Wheel on slider: Change (Shift:fine / Ctrl:coarse)"), _theme.SmallMutedClippedStyle, GUILayout.ExpandWidth(true));
             if (GUILayout.Button(Loc.T("action.settle", "Settle"), _theme.ButtonStyle, GUILayout.Width(54f), GUILayout.Height(21f))) target.SettleAll();
@@ -25,7 +30,7 @@ namespace SPCRSkirt.UI
             if (GUILayout.Button(Loc.T("action.rebuild", "Rebuild"), _theme.PrimaryButtonStyle, GUILayout.Width(66f), GUILayout.Height(21f))) target.RebuildNow();
             GUILayout.EndHorizontal();
 
-            // 3-tab segment bar: Basic | Advanced | Settings
+            // 3 タブのセグメントバー: Basic | Advanced | Settings
             MainTab prevTab = _currentTab;
             GUILayout.BeginHorizontal(_theme.TabContainerStyle);
             if (GUILayout.Button(Loc.T("tabs.basic", "Basic"), _currentTab == MainTab.Basic ? _theme.TabActiveStyle : _theme.TabInactiveStyle)) _currentTab = MainTab.Basic;
@@ -59,6 +64,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>Basic タブを描画する。選択中グループの基本的な物理設定と風を編集し、変更があれば確定する。</summary>
         private void DrawBasicTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
         {
             string groupId = _selectedGroupId;
@@ -154,6 +160,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>Advanced タブを描画する。選択中グループのソルバー・カーブ・拘束・辺の衝突・Settle・疑似的な波を編集し、変更があれば確定する。</summary>
         private void DrawAdvancedTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
         {
             string groupId = _selectedGroupId;
@@ -292,22 +299,23 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>Settings タブを描画する。変更内容に応じて、物理の再構築または設定の確定だけを行う。</summary>
         private void DrawSettingsTab(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
         {
             var baseline = _defaultConfigBaseline;
             bool changed = false;
             bool rebuildNeeded = false;
 
-            // Card 0: Interface (Language & AutoTranslator Guard)
+            // カード 0: インターフェース（言語と AutoTranslator ガード）
             DrawInterfaceCard();
 
-            // Card 1: Create / Manage Presets
+            // カード 1: プリセットの作成・管理
             DrawCreatePresetCard(cfg);
 
-            // Card 2: Physics Groups
+            // カード 2: 物理グループ
             DrawGroupsSection(target, cfg, ref changed, ref rebuildNeeded);
 
-            // Card 3: Surface Deform (Layer 2)
+            // カード 3: Surface Deform（Layer 2）
             DrawSectionCard("SurfaceDeform", Loc.T("settings.deform.title", "Surface Deform (Layer 2) [Character Global]"), cfg, baseline, CopySection_SurfaceDeform, () =>
             {
                 bool c = false;
@@ -337,7 +345,7 @@ namespace SPCRSkirt.UI
                 return c;
             }, ref changed, ref rebuildNeeded);
 
-            // Card 4: Detection & Tracking
+            // カード 4: 検出と追従
             DrawSectionCard("Detection", Loc.T("settings.detection.title", "Detection & Tracking [Character Global]"), cfg, baseline, CopySection_Detection, () =>
             {
                 bool r = false;
@@ -363,7 +371,7 @@ namespace SPCRSkirt.UI
                 return false;
             }, ref changed, ref rebuildNeeded, sectionRequiresRebuild: true);
 
-            // Card 5: Capture
+            // カード 5: キャプチャ
             DrawSectionCard("Capture", Loc.T("settings.capture.title", "Capture [Character Global]"), cfg, baseline, CopySection_Capture, () =>
             {
                 return DrawToggle(Loc.T("settings.capture.exactStep", "Exact Capture Step (VideoExport)"), ref cfg.UseExactCaptureStep, baseline.UseExactCaptureStep);
@@ -379,6 +387,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>表示言語の選択・言語ファイルの再読み込み・AutoTranslator の抑止を設定するカードを描画する。</summary>
         private void DrawInterfaceCard()
         {
             GUILayout.BeginVertical(_theme.CardStyle);
@@ -393,7 +402,7 @@ namespace SPCRSkirt.UI
             _theme.DrawDivider();
             GUILayout.Space(4f);
 
-            // Row 1: Language dropdown + Reload Lang
+            // 1 行目: 言語のドロップダウン + 言語ファイルの再読み込み
             string configuredLang = SpcrSkirtPlugin.UiLanguage != null
                 ? SpcrLocalizationCore.NormalizeConfiguredLanguage(SpcrSkirtPlugin.UiLanguage.Value)
                 : SpcrLocalization.ConfiguredLanguage;
@@ -426,7 +435,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(4f);
 
-            // Row 2: Block AutoTranslator toggle
+            // 2 行目: AutoTranslator を抑止するトグル
             if (SpcrSkirtPlugin.BlockAutoTranslator != null)
             {
                 bool nextBlock = _theme.DrawToggleSwitch(
@@ -445,6 +454,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>言語の選択肢として、先頭の自動と、利用可能な言語を列挙する。</summary>
         private static List<DropdownOption> BuildLanguageSelectorOptions(string currentConfigured)
         {
             List<string> available = SpcrLocalization.GetAvailableLanguages();
@@ -466,6 +476,7 @@ namespace SPCRSkirt.UI
             return list;
         }
 
+        /// <summary>選択中グループの物理設定からのプリセット保存、既存プリセットの削除、組み込みプリセットの復元を行うカードを描画する。</summary>
         private void DrawCreatePresetCard(SPCRSkirtConfig cfg)
         {
             var presets = PresetManager.GetPresetNames();
@@ -481,7 +492,7 @@ namespace SPCRSkirt.UI
             _theme.DrawDivider();
             GUILayout.Space(4f);
 
-            // Row 1: New preset name + Save Preset
+            // 1 行目: 新しいプリセット名 + 保存
             GUILayout.BeginHorizontal();
             _newPresetName = GUILayout.TextField(_newPresetName ?? string.Empty, _theme.TextFieldStyle, GUILayout.ExpandWidth(true));
             if (GUILayout.Button(Loc.T("settings.preset.saveBtn", "Save Preset"), _theme.PrimaryButtonStyle, GUILayout.Width(108f)))
@@ -505,7 +516,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(4f);
 
-            // Row 2: Existing preset dropdown + Protected Delete (with inline YES/NO confirm)
+            // 2 行目: 既存プリセットのドロップダウン + 保護付きの削除（その場で YES/NO を確認）
             bool isBuiltIn = PresetManager.IsBuiltInPreset(_deletePresetCandidate);
             string candidateLabel = string.IsNullOrEmpty(_deletePresetCandidate)
                 ? Loc.T("common.parenNone", "(None)")
@@ -564,7 +575,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(4f);
 
-            // Row 3: Restore Built-in
+            // 3 行目: 組み込みプリセットの復元
             GUILayout.BeginHorizontal();
             GUILayout.Label(
                 Loc.T("settings.preset.builtInNote", "Built-in presets (MMDD_PleatedSkirt, MMDD_FlareSkirt, TightSkirt, SoftCloth) are protected."),
@@ -585,6 +596,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>左ペインで選択中のプリセット名を返す。選択がなければ空文字列。</summary>
         private string GetSelectedPresetName(IList<string> presets)
         {
             if (presets == null || presets.Count == 0) return string.Empty;
@@ -595,6 +607,10 @@ namespace SPCRSkirt.UI
             return string.Empty;
         }
 
+        /// <summary>
+        /// プリセット一覧の更新後に、同じ名前のプリセットを選び直す。
+        /// 見つからない場合は、選択番号を一覧の範囲内に収める。
+        /// </summary>
         private void RestoreSelectedPresetByName(string prevName)
         {
             var updated = PresetManager.GetPresetNames();
@@ -622,6 +638,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>削除候補のプリセットが一覧にない場合は、先頭のプリセットへ切り替え、削除の確認を取り消す。</summary>
         private void EnsureDeletePresetCandidateValid(IList<string> presets)
         {
             if (presets == null || presets.Count == 0)
@@ -642,6 +659,7 @@ namespace SPCRSkirt.UI
             _confirmingPresetDelete = false;
         }
 
+        /// <summary>削除候補の選択肢を作る。組み込みプリセットには保護されている旨を付ける。</summary>
         private List<DropdownOption> BuildPresetDeleteOptions(IList<string> presets)
         {
             var list = new List<DropdownOption>(presets.Count);
@@ -656,6 +674,12 @@ namespace SPCRSkirt.UI
             return list;
         }
 
+        /// <summary>
+        /// 物理グループの一覧と、グループの追加・削除・個別設定を描画する。
+        /// Weight Cleanup の強さは <c>changed</c> を使わず、この中で直接設定を確定する。
+        /// </summary>
+        /// <param name="changed">設定の確定が必要な変更があった場合に true になる。</param>
+        /// <param name="rebuildNeeded">物理の再構築が必要な変更があった場合に true になる。</param>
         private void DrawGroupsSection(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, ref bool changed, ref bool rebuildNeeded)
         {
             cfg.EnsureGroupsNormalized();
@@ -678,7 +702,7 @@ namespace SPCRSkirt.UI
 
                 GUILayout.BeginVertical(_theme.SubCardStyle);
 
-                // Header: DisplayName [GroupId] + Default (protected) / Delete
+                // 見出し: 表示名 [GroupId] + Default（保護）または削除ボタン
                 GUILayout.BeginHorizontal();
                 string title = string.IsNullOrEmpty(grp.DisplayName) ? grp.GroupId : grp.DisplayName;
                 GUILayout.Label($"{title} [{grp.GroupId}]", _theme.BoldLabelStyle, GUILayout.ExpandWidth(true));
@@ -708,7 +732,7 @@ namespace SPCRSkirt.UI
                 }
                 GUILayout.EndHorizontal();
 
-                // Display Name + Read-only Preset label
+                // 表示名 + 読み取り専用のプリセット表示
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(Loc.T("settings.groups.displayName", "Display Name"), _theme.SmallMutedStyle, GUILayout.Width(86f));
                 string nextName = GUILayout.TextField(grp.DisplayName ?? string.Empty, _theme.TextFieldStyle, GUILayout.ExpandWidth(true));
@@ -737,7 +761,7 @@ namespace SPCRSkirt.UI
                 GUILayout.Label(presetReadout, _theme.MutedLabelStyle, GUILayout.ExpandWidth(true));
                 GUILayout.EndHorizontal();
 
-                // 2 Group flags only (Hand/Arm Outer Push moved to Colliders window)
+                // グループのフラグは 2 つだけ（Hand/Arm Outer Push はコライダーウィンドウへ移動済み）
                 GUILayout.BeginHorizontal();
                 bool nextAllowGrab = _theme.DrawToggleSwitch(Loc.T("settings.groups.allowGrab", "Allow Grab"), grp.AllowGrab, compact: true);
                 if (nextAllowGrab != grp.AllowGrab)
@@ -757,7 +781,7 @@ namespace SPCRSkirt.UI
                 GUILayout.FlexibleSpace();
                 GUILayout.EndHorizontal();
 
-                // Movable Limit Radius: OFF / ON segment + DrawFloatSlider when ON (real-time, no rebuild)
+                // Movable Limit Radius: OFF / ON のセグメント + ON のときだけスライダーを表示（即時反映・再構築なし）
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(Loc.T("settings.groups.movableLimit", "Movable Limit Radius"), _theme.LabelStyle, GUILayout.Width(156f));
                 bool limitOff = grp.MovableLimitRadius < 0f;
@@ -844,7 +868,7 @@ namespace SPCRSkirt.UI
                     GUILayout.Label(Loc.T("settings.groups.weightCleanupHint", "  Applies on release (0.15s debounce)."), _theme.SmallMutedStyle);
                 }
 
-                // Execution Order: Default / AfterDefault
+                // 実行順: Default / AfterDefault
                 GUILayout.BeginHorizontal();
                 GUILayout.Label(Loc.T("settings.groups.execOrder", "Execution Order"), _theme.LabelStyle, GUILayout.Width(156f));
                 if (GUILayout.Button(Loc.T("settings.groups.orderDefault", "Default"), grp.ExecutionOrder == 0 ? _theme.SegActiveStyle : _theme.SegInactiveStyle, GUILayout.Width(76f)))
@@ -871,7 +895,7 @@ namespace SPCRSkirt.UI
                 GUILayout.EndVertical();
             }
 
-            // Add Group row
+            // グループの追加行
             GUILayout.Space(4f);
             GUILayout.BeginHorizontal();
             _newGroupName = GUILayout.TextField(_newGroupName ?? string.Empty, _theme.TextFieldStyle, GUILayout.ExpandWidth(true));
@@ -908,6 +932,8 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>表示名から、既存のグループと重複しないグループ ID を作る。重複する場合は末尾に番号を付ける。</summary>
+        /// <returns>作成した ID。使える文字がない場合や、空き番号がない場合は null。</returns>
         private static string CreateGroupId(SPCRSkirtConfig cfg, string displayName)
         {
             if (cfg == null) return null;
@@ -923,6 +949,7 @@ namespace SPCRSkirt.UI
             return null;
         }
 
+        /// <summary>表示名から、グループ ID に使える文字（ASCII の英数字と「_」）だけを取り出す。</summary>
         private static string SanitizeGroupId(string displayName)
         {
             if (CompatString.IsNullOrWhiteSpace(displayName)) return string.Empty;
@@ -938,6 +965,8 @@ namespace SPCRSkirt.UI
             return sb.ToString();
         }
 
+        /// <summary>グループを削除し、参照していたスロットを OFF に、Grab の対象グループを自動に戻す。</summary>
+        /// <returns>削除できたか。Default グループは保護されているため常に false。</returns>
         private static bool DeleteGroup(SPCRSkirtConfig cfg, string groupId)
         {
             if (cfg == null || string.IsNullOrEmpty(groupId)) return false;
@@ -981,6 +1010,8 @@ namespace SPCRSkirt.UI
             return true;
         }
 
+        /// <summary>Timeline で動く値を表示へ反映するため、グループの現在の実値を返す。取得できなければ設定値を返す。</summary>
+        /// <param name="fallback">実値を取得できない場合に使う設定値。</param>
         private static float ResolveRuntimeFloat(SpcrSkirtCharaController target, string groupId, string paramId, float fallback)
         {
             if (target != null && target.TryGetTimelineGroupFloat(groupId, paramId, out float runtimeVal))
@@ -990,6 +1021,8 @@ namespace SPCRSkirt.UI
             return fallback;
         }
 
+        /// <summary>Timeline で動く値を表示へ反映するため、グループの現在のベクトル値を返す。取得できなければ設定値を返す。</summary>
+        /// <param name="fallback">実値を取得できない場合に使う設定値。</param>
         private static Vector3 ResolveRuntimeVector(SpcrSkirtCharaController target, string groupId, string paramId, Vector3 fallback)
         {
             if (target != null && target.TryGetTimelineGroupVector(groupId, paramId, out Vector3 runtimeVal))

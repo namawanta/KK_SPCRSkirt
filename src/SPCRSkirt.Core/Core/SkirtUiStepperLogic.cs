@@ -7,26 +7,38 @@ namespace SPCRSkirt.Core
     public static class SkirtUiStepperLogic
     {
         // ---- MaxDepth（左ペイン スロット）----
+        /// <summary>Max Depth の Auto を表す値。</summary>
         public const int AutoDepth = 0;
+        /// <summary>手動指定できる Max Depth の最小値。</summary>
         public const int MinManualDepth = 2;
+        /// <summary>手動指定できる Max Depth の最大値。</summary>
         public const int MaxExplicitDepth = 16;
 
         // ---- ChainIndex（Grab ウィンドウ）----
+        /// <summary>Chain Index の Auto を表す値。</summary>
         public const int AutoChainIndex = -1;
+        /// <summary>手動指定できる Chain Index の最大値。</summary>
         public const int MaxChainIndex = 63;
 
+        /// <summary>ステッパーの操作種別。</summary>
         public enum StepperStep
         {
+            /// <summary>Auto へ戻す。</summary>
             Auto = 0,
+            /// <summary>値を 1 減らす（[&lt;]）。</summary>
             Decrement = 1,
+            /// <summary>値を 1 増やす（[&gt;]）。</summary>
             Increment = 2
         }
 
         /// <summary>OuterPush (L2) ボタン ON 時の無効理由。None は警告不要（OFF または有効）。</summary>
         public enum OuterPushInactiveReason
         {
+            /// <summary>警告不要（ボタン OFF、または実際に有効）。</summary>
             None = 0,
+            /// <summary>Surface Deform (L2) がグローバルまたはグループで OFF。</summary>
             SurfaceDeformOff = 1,
+            /// <summary>前腕・手のコライダーがすべて無効。</summary>
             OuterPusherCollidersOff = 2
         }
 
@@ -57,6 +69,7 @@ namespace SPCRSkirt.Core
             return ClampDepth(currentDepth + delta);
         }
 
+        /// <summary>手動指定の範囲 [<see cref="MinManualDepth"/>, <see cref="MaxExplicitDepth"/>] へ収める。</summary>
         private static int ClampDepth(int value)
         {
             if (value < MinManualDepth) return MinManualDepth;
@@ -110,6 +123,7 @@ namespace SPCRSkirt.Core
             return StepAroundBase(currentChainIndex, step, maxIdx, canWrap);
         }
 
+        /// <summary>基準インデックスから 1 つ進める／戻す。ラップ可能なら両端を接続し、不可なら 0..maxIdx の端で止める。</summary>
         private static int StepAroundBase(int baseIndex, StepperStep step, int maxIdx, bool canWrap)
         {
             if (canWrap)

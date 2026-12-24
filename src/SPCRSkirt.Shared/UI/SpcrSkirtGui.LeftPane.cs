@@ -8,8 +8,13 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>
+    /// <c>SpcrSkirtGui</c> のメインウィンドウ左側（スロット一覧）を描画する部分。
+    /// グループの選択、プリセットの読み込み、スロットの所属グループと最大深さの変更を扱う。
+    /// </summary>
     public partial class SpcrSkirtGui
     {
+        /// <summary>左ペイン全体を描画する。上部に Edit / Assign タブ、下部に Colliders / Grab ウィンドウを開くボタンを置く。</summary>
         private void DrawLeftPane(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, string selectedSlotLabel)
         {
             var slots = target.DetectedSkirtSlots;
@@ -17,7 +22,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.BeginVertical(GUILayout.Width(LeftPaneWidth), GUILayout.ExpandHeight(true));
 
-            // Top 2-tab switch: Edit | Assign (N)
+            // 上部の 2 タブ切り替え: Edit | Assign (N)
             GUILayout.BeginHorizontal(_theme.TabContainerStyle);
             if (GUILayout.Button(Loc.T("tabs.edit", "Edit"), _leftTab == LeftTab.Edit ? _theme.TabActiveStyle : _theme.TabInactiveStyle))
             {
@@ -44,7 +49,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(4f);
 
-            // Bottom fixed 2-column sub-window launchers: Colliders | Grab
+            // 下部に固定した 2 列のサブウィンドウ起動ボタン: Colliders | Grab
             GUILayout.BeginHorizontal();
             var colBtnStyle = _showCollidersWindow ? _theme.LauncherActiveStyle : _theme.ButtonStyle;
             if (GUILayout.Button(Loc.T("subwin.colliders", "Colliders"), colBtnStyle, GUILayout.ExpandWidth(true), GUILayout.Height(28f)))
@@ -62,6 +67,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>Edit タブを描画する。グループの選択、グループへのプリセット適用、所属スロットの一覧を表示する。</summary>
         private void DrawLeftEditPanel(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
@@ -72,7 +78,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
 
-            // 1. Header row: Slots + Editing badge
+            // 1. 見出し行: Slots と編集中バッジ
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T("left.slots", "Slots"), _theme.SectionTitleStyle, GUILayout.ExpandWidth(false));
             GUILayout.FlexibleSpace();
@@ -81,7 +87,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(3f);
 
-            // 2. Group selector row (GuiDropdown)
+            // 2. グループの選択行（GuiDropdown）
             cfg.EnsureGroupsNormalized();
             int currentGroupSlotCount = CountSlotsInGroup(cfg, slots, _selectedGroupId);
             var currentGrp = cfg.FindGroup(_selectedGroupId);
@@ -109,7 +115,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(3f);
 
-            // 3. Group-level Preset bar (directly below Group selector; works even on empty groups)
+            // 3. グループ単位のプリセットバー（グループ選択の直下に置き、空のグループでも使える）
             var presets = PresetManager.GetPresetNames();
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T("left.preset", "Preset"), _theme.SmallMutedStyle, GUILayout.Width(64f));
@@ -162,11 +168,11 @@ namespace SPCRSkirt.UI
             _theme.DrawDivider();
             GUILayout.Space(4f);
 
-            // 4. Search filter
+            // 4. 検索フィルター
             DrawSearchFilterRow(ref _editSlotFilter, "Filter slots...");
             GUILayout.Space(4f);
 
-            // 5. Assigned slots list (vertical scroll, alwaysShowVertical: true)
+            // 5. 所属スロットの一覧（縦スクロール。スクロールバーは常に表示）
             Event preEditEv = Event.current;
             if (preEditEv.type != EventType.Layout)
             {
@@ -218,13 +224,14 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>Assign タブを描画する。未所属のスロットを、単独チェーンのアクセサリーとそれ以外に分けて一覧表示する。</summary>
         private void DrawLeftAssignPanel(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
         {
             const float innerWidth = LeftPaneWidth - 20f;
 
             GUILayout.BeginVertical(_theme.CardStyle, GUILayout.ExpandHeight(true));
 
-            // 1. Header row
+            // 1. 見出し行
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T("left.unassignedSlots", "Unassigned Slots"), _theme.SectionTitleStyle, GUILayout.ExpandWidth(true));
             GUILayout.Label(Loc.T("left.offToAssign", "OFF -> Assign group"), _theme.SmallMutedStyle, GUILayout.ExpandWidth(false));
@@ -232,7 +239,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.Space(4f);
 
-            // 2. Search filter
+            // 2. 検索フィルター
             DrawSearchFilterRow(ref _assignSlotFilter, "Filter unassigned...");
             GUILayout.Space(4f);
 
@@ -248,7 +255,7 @@ namespace SPCRSkirt.UI
                 else otherCount++;
             }
 
-            // 3. Two-tier collapsible list
+            // 3. 2 区分の折りたたみ一覧
             Event preAssignEv = Event.current;
             if (preAssignEv.type != EventType.Layout)
             {
@@ -335,6 +342,9 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>検索フィルターの入力行を描画する。入力がある間だけ消去ボタンを表示する。</summary>
+        /// <param name="filterText">編集するフィルター文字列。</param>
+        /// <param name="hintLabel">入力のヒント（現在の処理では未使用）。</param>
         private void DrawSearchFilterRow(ref string filterText, string hintLabel)
         {
             GUILayout.BeginHorizontal();
@@ -351,6 +361,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
         }
 
+        /// <summary>グループに所属するスロットのカードを描画する。所属グループと最大深さ（Max Depth）を変更できる。</summary>
         private void DrawAssignedSlotCard(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot, string currentGroupId)
         {
             int maxDepth = cfg.GetSlotMaxDepth(slot.SlotKey);
@@ -358,7 +369,7 @@ namespace SPCRSkirt.UI
 
             GUILayout.BeginVertical(isSelected ? _theme.SlotSelectedStyle : _theme.SlotNormalStyle);
 
-            // Top row: Slot title + Group dropdown (OFF + all groups)
+            // 上段: スロット名とグループのドロップダウン（OFF + 全グループ）
             GUILayout.BeginHorizontal();
             string prefix = isSelected ? "● " : "○ ";
             if (GUILayout.Button(prefix + slot.DisplayName, _theme.SlotTitleStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true)))
@@ -377,14 +388,14 @@ namespace SPCRSkirt.UI
                 buttonStyle: _theme.DropdownButtonStyle);
             GUILayout.EndHorizontal();
 
-            // Optional 1-line clothing/accessory item name
+            // 衣装・アクセサリーのアイテム名（ある場合だけ 1 行で表示）
             if (!string.IsNullOrEmpty(slot.ItemName) &&
                 !string.Equals(slot.ItemName, slot.DisplayName, StringComparison.Ordinal))
             {
                 GUILayout.Label(slot.ItemName, _theme.SmallMutedClippedStyle, GUILayout.ExpandWidth(true));
             }
 
-            // Middle row: Max Depth stepper [Auto] [<] value [>] (Auto shows measured built depth)
+            // 中段: Max Depth のステッパー [Auto] [<] 値 [>]（Auto のときは構築時の実際の深さを表示）
             int builtMaxDepth = 0;
             bool hasBuiltMaxDepth = target.TryGetSlotBuiltMaxDepth(slot.SlotKey, out builtMaxDepth);
             bool depthIsAuto = maxDepth == SkirtUiStepperLogic.AutoDepth;
@@ -433,7 +444,7 @@ namespace SPCRSkirt.UI
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
-            // Bottom row: Badges (if any)
+            // 下段: バッジ（ある場合のみ）
             string badges = BuildSlotBadges(slot);
             if (!string.IsNullOrEmpty(badges))
             {
@@ -452,6 +463,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>未所属のスロットのカードを描画する。ドロップダウンからグループを選ぶと割り当てる。</summary>
         private void DrawUnassignedSlotCard(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot)
         {
             bool isSelected = string.Equals(slot.SlotKey, _selectedSlotKey, StringComparison.Ordinal);
@@ -504,6 +516,8 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>スロットの所属グループを変更し、物理を再構築する。割り当てた場合は、そのグループとスロットを選択状態にする。</summary>
+        /// <param name="groupId">割り当て先のグループ ID。空なら OFF（未所属）にする。</param>
         private void AssignSlotGroup(SpcrSkirtCharaController target, SPCRSkirtConfig cfg, SkirtSlotInfo slot, string groupId)
         {
             if (slot == null || cfg == null) return;
@@ -530,6 +544,9 @@ namespace SPCRSkirt.UI
                 : Loc.F("status.slotAssigned", "Assigned '{0}' to group [{1}].", slot.DisplayName, nextId);
         }
 
+        /// <summary>スロットの最大深さを変更し、物理を再構築する。</summary>
+        /// <param name="currentGroupId">現在の所属グループ。割り当て情報を新しく作る場合に引き継ぐ。</param>
+        /// <param name="newDepth">新しい最大深さ。自動にする場合は <c>SkirtUiStepperLogic.AutoDepth</c>。</param>
         private void CommitSlotMaxDepth(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
@@ -537,8 +554,8 @@ namespace SPCRSkirt.UI
             string currentGroupId,
             int newDepth)
         {
-            // Preserve resolved GroupId when a SlotAssignments entry is created for the first time
-            // so changing MaxDepth never drops the slot to GroupId = "" (OFF).
+            // SlotAssignments の項目を初めて作るときは、解決済みの GroupId を引き継ぐ。
+            // MaxDepth の変更だけで GroupId = ""（OFF）に落ちるのを防ぐため。
             bool wasUnassignedEntry = cfg.FindSlotAssignment(slotKey) == null;
             var assignment = cfg.GetOrCreateSlotAssignment(slotKey);
             if (assignment == null) return;
@@ -550,6 +567,7 @@ namespace SPCRSkirt.UI
             target.RebuildManualEdit(cfg, rescanSlotsWhenDisabled: false);
         }
 
+        /// <summary>グループ選択用に、所属スロット数付きの全グループの選択肢を作る。</summary>
         private List<DropdownOption> BuildGroupSelectorOptions(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
         {
             cfg.EnsureGroupsNormalized();
@@ -566,6 +584,7 @@ namespace SPCRSkirt.UI
             return list;
         }
 
+        /// <summary>スロットの割り当て先として、先頭の OFF（未所属）と全グループの選択肢を作る。</summary>
         private static List<DropdownOption> BuildSlotAssignmentOptions(SPCRSkirtConfig cfg, string currentGroupId)
         {
             cfg.EnsureGroupsNormalized();
@@ -583,12 +602,14 @@ namespace SPCRSkirt.UI
             return list;
         }
 
+        /// <summary>グループの表示名（なければ ID）と所属スロット数をつなげた文字列を作る。</summary>
         private static string FormatGroupOptionLabel(PhysicsGroupConfig grp, string groupId, int slotCount)
         {
             string name = (grp != null && !string.IsNullOrEmpty(grp.DisplayName)) ? grp.DisplayName : groupId;
             return $"{name} ({slotCount})";
         }
 
+        /// <summary>グループの表示名（なければ ID）を返す。未所属なら「OFF」。</summary>
         private static string ResolveGroupShortName(SPCRSkirtConfig cfg, string groupId)
         {
             if (string.IsNullOrEmpty(groupId)) return "OFF";
@@ -605,6 +626,7 @@ namespace SPCRSkirt.UI
             return SkirtDetectionMergeLogic.IsSlotActiveInUi(slot.Owner, slot.SlotKey, flags, slot.ExcludedByInclude);
         }
 
+        /// <summary>グループ内で最初に見つかった、UI で選択可能なスロットを選択する。なければ選択を解除する。</summary>
         private void SelectFirstSlotInGroup(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots, string groupId)
         {
             if (slots != null)
@@ -622,6 +644,7 @@ namespace SPCRSkirt.UI
             _selectedSlotKey = string.Empty;
         }
 
+        /// <summary>UI で選択可能なスロットのうち、指定したグループに所属する数を数える。</summary>
         private static int CountSlotsInGroup(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots, string groupId)
         {
             if (cfg == null || slots == null) return 0;
@@ -637,6 +660,7 @@ namespace SPCRSkirt.UI
             return count;
         }
 
+        /// <summary>UI で選択可能なスロットのうち、どのグループにも所属しない数を数える。</summary>
         private static int CountUnassignedSlots(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
         {
             if (cfg == null || slots == null) return 0;
@@ -652,6 +676,7 @@ namespace SPCRSkirt.UI
             return count;
         }
 
+        /// <summary>表示名・スロットキー・アイテム名のいずれかがフィルターに部分一致するか（大文字・小文字は区別しない）。空のフィルターはすべてに一致する。</summary>
         private static bool MatchesSlotFilter(SkirtSlotInfo slot, string filter)
         {
             if (slot == null) return false;
@@ -677,11 +702,13 @@ namespace SPCRSkirt.UI
             return false;
         }
 
+        /// <summary>単独チェーンのアクセサリーとして分類するスロットか。</summary>
         private static bool IsSingleChainSlot(SkirtSlotInfo slot)
         {
             return slot != null && SkirtDetectionMergeLogic.IsSingleChainUiSlot(slot.IsIndependent, slot.ChainCount);
         }
 
+        /// <summary>独立スロットの取り付け部位・OpenSheet・無効状態を示すバッジ文字列を作る。独立スロットでなければ空文字列。</summary>
         private static string BuildSlotBadges(SkirtSlotInfo slot)
         {
             if (slot == null || !slot.IsIndependent) return string.Empty;

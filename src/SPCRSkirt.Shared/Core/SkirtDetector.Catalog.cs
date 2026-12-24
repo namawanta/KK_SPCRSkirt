@@ -26,14 +26,20 @@ namespace SPCRSkirt.Core
 
         /// <summary>駆動許可済み（Include ON かつ有効所有者）の候補 DB。</summary>
         internal readonly List<DynamicBone> CandidateDbs = new List<DynamicBone>();
+        /// <summary><see cref="CandidateDbs"/> のうち、根またはその子孫が標準スカートボーン名を持つ DB。</summary>
         internal readonly HashSet<DynamicBone> StandardDbs = new HashSet<DynamicBone>();
 
         /// <summary>保護集合・フィルタ参照用の全非髪 DB と最近接境界所有者マップ（B1 / B2 / R03）。</summary>
         internal readonly List<DynamicBone> AllObservedDbs = new List<DynamicBone>();
+        /// <summary><see cref="AllObservedDbs"/> のうち、根またはその子孫が標準スカートボーン名を持つ DB。</summary>
         internal readonly List<DynamicBone> AllStandardDbs = new List<DynamicBone>();
+        /// <summary>DB ごとの、最近接スロット境界から決めた所有者。</summary>
         internal readonly Dictionary<DynamicBone, SkirtSlotOwner> DbOwners = new Dictionary<DynamicBone, SkirtSlotOwner>();
+        /// <summary>駆動を許可していない独立系 DB が動かすボーン。保護対象として扱う。</summary>
         internal readonly HashSet<Transform> ObservedProtectedIndependentBones = new HashSet<Transform>();
+        /// <summary>最近接の所有スロットを引くための境界マップ。</summary>
         internal SkirtSlotBoundaryMap<Transform> BoundaryMap;
+        /// <summary>トップス・ボトムス・アクセサリの Include 設定。</summary>
         internal SkirtIncludeFlags IncludeFlags = SkirtIncludeFlags.AllIncluded;
 
         /// <summary>系統 A → 系統 B の順の駆動許可済み統合ビュー（UI 表示用）。</summary>
@@ -46,14 +52,21 @@ namespace SPCRSkirt.Core
         }
     }
 
+    /// <summary>スカート検出のうち、全候補スロットのカタログ構築と、系統 B（独立ボーン群）のグループ化を受け持つ部分。</summary>
     public static partial class SkirtDetector
     {
+        /// <summary>系統 B の候補を所有する衣装またはアクセサリの情報。</summary>
         private sealed class OwnerInfo
         {
+            /// <summary>所有スロットのルート GameObject。</summary>
             public GameObject Root;
+            /// <summary>独立スロットの種別（衣装またはアクセサリ）。</summary>
             public SkirtSlotKind Kind;
+            /// <summary>境界判定で使う所有者。</summary>
             public SkirtSlotOwner Owner;
+            /// <summary>衣装またはアクセサリのスロット番号。</summary>
             public int Index;
+            /// <summary>UI 表示用の所有者名。</summary>
             public string Label;
         }
 
@@ -147,6 +160,7 @@ namespace SPCRSkirt.Core
             return map;
         }
 
+        /// <summary>DynamicBone の根から、m_Exclusions のサブツリーを除いた全ボーンを収集する。</summary>
         private static void CollectDbDrivenTransforms(DynamicBone db, HashSet<Transform> output)
         {
             if (db == null || db.m_Root == null || output == null) return;
@@ -162,6 +176,7 @@ namespace SPCRSkirt.Core
             CollectSubtreeSkippingExclusions(db.m_Root, exclusions, output, 0);
         }
 
+        /// <summary>除外ボーンと収集済みボーンで打ち切りながら、サブツリーを再帰的に収集する。</summary>
         private static void CollectSubtreeSkippingExclusions(
             Transform node,
             HashSet<Transform> exclusions,
@@ -355,6 +370,10 @@ namespace SPCRSkirt.Core
             return catalog;
         }
 
+        /// <summary>
+        /// DynamicBone の根の直下から、チェーンの根になれる子を収集する。
+        /// 子を持たないボーン、m_Exclusions の対象、除外キーワードに一致する名前は対象外。根自体が除外対象なら空を返す。
+        /// </summary>
         private static List<Transform> CollectValidChildChains(DynamicBone db, SPCRSkirtConfig config)
         {
             var result = new List<Transform>();
@@ -383,6 +402,22 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>系統 B のスロット情報を作る。安定したキー、許可 SMR、取り付け先、トポロジ、腰との距離を求め、既定で除外するかを決める。</summary>
+        /// <param name="owner">所有する衣装またはアクセサリ。</param>
+        /// <param name="dbs">スロットを構成する DynamicBone。</param>
+        /// <param name="chainRoots">チェーンの根。階層順に並べ替えられる。</param>
+        /// <param name="keyTarget">スロットキーと表示名の基準にするボーン。</param>
+        /// <param name="attachProbe">取り付け先の判定を始めるボーン。null の場合は <paramref name="keyTarget"/> を使う。</param>
+        /// <param name="chaControl">対象キャラ。</param>
+        /// <param name="waistBone">腰ボーン。null の場合は腰との距離判定を省く。</param>
+        /// <param name="headBone">頭ボーン。null でもよい。</param>
+        /// <param name="attachMap">取り付け先ボーンと部位の対応。</param>
+        /// <param name="boundaryMap">最近接スロット境界マップ。</param>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="managedDbs">SPCR 自身が休止させている DynamicBone。元から有効だったものとして扱う。</param>
+        /// <param name="minRadial">自動採用に必要なチェーン数。</param>
+        /// <param name="usedKeys">使用済みのスロットキー。重複する場合は番号を付ける。</param>
+        /// <returns>作成したスロット。チェーンの根がない場合は null。</returns>
         private static SkirtSlotInfo CreateIndependentSlot(
             OwnerInfo owner,
             List<DynamicBone> dbs,
@@ -522,6 +557,7 @@ namespace SPCRSkirt.Core
             return new SkirtV3(v.x, v.y, v.z);
         }
 
+        /// <summary>ボーンから親方向へたどり、最初に見つかった登録済みボーンの部位を返す。見つからない場合は Unknown。</summary>
         private static SkirtAttachRegion ResolveAttachRegion(Transform probe, Dictionary<Transform, SkirtAttachRegion> map)
         {
             var cur = probe;
@@ -538,6 +574,7 @@ namespace SPCRSkirt.Core
         private static readonly HashSet<string> ValidAccessoryParentKeys =
             new HashSet<string>(Enum.GetNames(typeof(ChaAccessoryDefine.AccessoryParentKey)), StringComparer.Ordinal);
 
+        /// <summary>アクセサリの取り付けキーが頭の部位かをゲーム側の判定で調べる。未知のキーや例外では false。</summary>
         private static bool TryCheckPartsOfHead(string keyName)
         {
             if (string.IsNullOrEmpty(keyName) || !ValidAccessoryParentKeys.Contains(keyName)) return false;
@@ -602,6 +639,7 @@ namespace SPCRSkirt.Core
             return map;
         }
 
+        /// <summary>ボーンの部位を登録する。登録済みの場合は、既存の部位と統合する。</summary>
         private static void RegisterAttach(Dictionary<Transform, SkirtAttachRegion> map, Transform t, SkirtAttachRegion region)
         {
             if (t == null || region == SkirtAttachRegion.Unknown) return;
@@ -610,6 +648,10 @@ namespace SPCRSkirt.Core
             else map[t] = region;
         }
 
+        /// <summary>
+        /// 境界判定で決まった所有者から、ルート GameObject と表示名を解決する。
+        /// アクセサリが標準配列にない場合は、親方向で最も近い ChaAccessoryComponent から補う。解決できない場合は null。
+        /// </summary>
         private static OwnerInfo ResolveOwnerInfoFromBoundary(ChaControl chaControl, DynamicBone db, SkirtSlotOwner owner)
         {
             if (chaControl == null || db == null || !owner.IsValid) return null;
@@ -660,6 +702,7 @@ namespace SPCRSkirt.Core
             return null;
         }
 
+        /// <summary>GameObject 名 "ca_slotNN" からアクセサリのスロット番号を読み取る。形式が違う場合は -1。</summary>
         private static int ParseAccessorySlotIndex(string name)
         {
             const string prefix = "ca_slot";

@@ -6,35 +6,49 @@ namespace SPCRSkirt.Core
     /// <summary>スカート系スロットの所有形態（2 系統分離モデル）。</summary>
     public enum SkirtSlotKind
     {
+        /// <summary>系統 A: 体側共用ボーンを参照するスロット。</summary>
         SharedBodySkirt = 0,     // 系統A: 体側共用 cf_j_sk_* / cm_j_sk_* を参照
+        /// <summary>系統 B-1: 衣装側の独立ボーンを持つスロット。</summary>
         IndependentCloth = 1,    // 系統B-1: objClothes 配下の独立ボーン群
+        /// <summary>系統 B-2: アクセサリ側の独立ボーンを持つスロット。</summary>
         IndependentAccessory = 2 // 系統B-2: アクセサリ枠配下の独立ボーン群
     }
 
     /// <summary>アタッチ先の体領域分類。</summary>
     public enum SkirtAttachRegion
     {
+        /// <summary>分類できない、または未指定。</summary>
         Unknown = 0,
+        /// <summary>腰から下の領域。</summary>
         WaistLowerBody = 1,  // 腰・股・脚・足首系アタッチ（スカート既定候補）
+        /// <summary>頭部を除く上半身の領域。</summary>
         UpperBody = 2,       // 首・胸・背中・肩・腕・手系アタッチ（既定 Exclude）
+        /// <summary>頭部の領域。</summary>
         Head = 3             // 頭・髪・顔・耳・鼻・口・眼鏡系アタッチ（既定 Exclude）
     }
 
     /// <summary>チェーン根の 2D 配置トポロジ。</summary>
     public enum SkirtChainTopology
     {
+        /// <summary>未判別。</summary>
         Unknown = 0,
+        /// <summary>リング状の配置。</summary>
         Ring = 1,       // 円周・筒状（2D 放射配置）
+        /// <summary>開いたシート状の配置。</summary>
         OpenSheet = 2   // 直線・浅い弧・開いたシート状（1D 主軸配置）
     }
 
     /// <summary>Unity 非依存の簡易 3D ベクトル（オフラインテスト・.NET 3.5 互換）。</summary>
     public struct SkirtV3
     {
+        /// <summary>X 成分。</summary>
         public float X;
+        /// <summary>Y 成分。</summary>
         public float Y;
+        /// <summary>Z 成分。</summary>
         public float Z;
 
+        /// <summary>各成分を指定して生成する。</summary>
         public SkirtV3(float x, float y, float z)
         {
             X = x;
@@ -42,11 +56,13 @@ namespace SPCRSkirt.Core
             Z = z;
         }
 
+        /// <summary>成分ごとの差を返す。</summary>
         public static SkirtV3 operator -(SkirtV3 a, SkirtV3 b)
         {
             return new SkirtV3(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
         }
 
+        /// <summary>ベクトルの長さ。</summary>
         public float Magnitude
         {
             get { return (float)Math.Sqrt(X * X + Y * Y + Z * Z); }
@@ -56,11 +72,16 @@ namespace SPCRSkirt.Core
     /// <summary>Unity 非依存の簡易クォータニオン。</summary>
     public struct SkirtQuat
     {
+        /// <summary>X 成分（虚部）。</summary>
         public float X;
+        /// <summary>Y 成分（虚部）。</summary>
         public float Y;
+        /// <summary>Z 成分（虚部）。</summary>
         public float Z;
+        /// <summary>W 成分（実部）。</summary>
         public float W;
 
+        /// <summary>各成分を指定して生成する。</summary>
         public SkirtQuat(float x, float y, float z, float w)
         {
             X = x;
@@ -69,6 +90,7 @@ namespace SPCRSkirt.Core
             W = w;
         }
 
+        /// <summary>無回転を表す単位クォータニオン。</summary>
         public static SkirtQuat Identity
         {
             get { return new SkirtQuat(0f, 0f, 0f, 1f); }
@@ -77,7 +99,7 @@ namespace SPCRSkirt.Core
         /// <summary>ベクトルに逆回転（共役）を適用する。入力は単位クォータニオンを仮定。</summary>
         public SkirtV3 InverseRotate(SkirtV3 v)
         {
-            // q^-1 = conjugate for unit quaternion; rotate v by (-x,-y,-z,w).
+            // 単位クォータニオンでは q^-1 = 共役なので、(-x,-y,-z,w) で v を回転する。
             float qx = -X, qy = -Y, qz = -Z, qw = W;
             float tx = 2f * (qy * v.Z - qz * v.Y);
             float ty = 2f * (qz * v.X - qx * v.Z);
@@ -92,17 +114,26 @@ namespace SPCRSkirt.Core
     /// <summary>初期状態判定の結果（Unity / Config 非依存）。</summary>
     public struct SkirtDefaultModeDecision
     {
+        /// <summary>初期状態で除外（Exclude）するか。</summary>
         public bool Exclude;
+        /// <summary>判定理由を示す診断用の識別文字列。</summary>
         public string Reason;
     }
 
+    /// <summary>スロットのアタッチ先・腰との位置関係から、スカート候補としての初期状態を判定する純 C# ロジック。</summary>
     public static class SkirtSlotClassifier
     {
+        /// <summary>体幹基準長を算出できない場合の既定値。</summary>
         public const float DefaultTrunkLength = 0.50f;
+        /// <summary>腰近傍とみなす正規化高さの下限。</summary>
         public const float WindowYMin = -0.90f;
+        /// <summary>腰近傍とみなす正規化高さの上限。</summary>
         public const float WindowYMax = 0.60f;
+        /// <summary>腰近傍とみなす正規化水平距離の上限。</summary>
         public const float WindowHorizontalMax = 0.70f;
+        /// <summary>腰近傍とみなす正規化 3D 距離の上限。</summary>
         public const float WindowDistanceMax = 0.95f;
+        /// <summary>頭寄り判定の倍率。頭までの距離が「腰までの距離 × この値」未満なら腰近傍から除外する。</summary>
         public const float HeadCloserFactor = 1.15f;
 
         // ---- アタッチキー分類 -------------------------------------------------------------
@@ -177,6 +208,7 @@ namespace SPCRSkirt.Core
             return Priority(a) >= Priority(b) ? a : b;
         }
 
+        /// <summary>領域の除外優先度を返す（値が大きいほど優先）。</summary>
         private static int Priority(SkirtAttachRegion r)
         {
             switch (r)

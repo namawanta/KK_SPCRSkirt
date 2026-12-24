@@ -5,10 +5,10 @@ using UnityEngine;
 namespace SPCRSkirt.UI
 {
     /// <summary>
-    /// Official XUnity.AutoTranslator IMGUI guard.
-    /// Resolves ___XUnityAutoTranslator lazily on the first Begin() call (never in Awake),
-    /// caches Action delegates for DisableAutoTranslator / EnableAutoTranslator (zero per-frame GC),
-    /// and must ONLY be called inside window callback functions (never outside GUILayout.Window / GUI.Window).
+    /// XUnity.AutoTranslator（XUA）の公式な無効化・有効化メソッドを使い、IMGUI の自動翻訳を抑止するガード。
+    /// <c>___XUnityAutoTranslator</c> は <c>Awake</c> では探さず、最初の <c>Begin()</c> で遅延解決する。
+    /// <c>DisableAutoTranslator</c> / <c>EnableAutoTranslator</c> のデリゲートをキャッシュするため、毎フレームの GC は発生しない。
+    /// 必ずウィンドウのコールバック関数内だけで呼び出すこと（<c>GUILayout.Window</c> / <c>GUI.Window</c> の外側では使わない）。
     /// </summary>
     internal static class AutoTranslatorGuard
     {
@@ -17,6 +17,8 @@ namespace SPCRSkirt.UI
         private static Action _enable;
         private static int _depth;
 
+        /// <summary>自動翻訳の抑止を開始する。入れ子で呼び出した場合は、最も外側でだけ XUA を無効化する。</summary>
+        /// <returns>抑止を開始できたか。対になる <c>End</c> へそのまま渡す。設定で無効な場合や XUA を利用できない場合は false。</returns>
         public static bool Begin()
         {
             if (SpcrSkirtPlugin.BlockAutoTranslator != null && !SpcrSkirtPlugin.BlockAutoTranslator.Value)
@@ -50,6 +52,8 @@ namespace SPCRSkirt.UI
             return true;
         }
 
+        /// <summary>自動翻訳の抑止を終了する。最も外側の終了時に XUA を有効へ戻す。</summary>
+        /// <param name="active">対応する <c>Begin</c> の戻り値。false なら何もしない。</param>
         public static void End(bool active)
         {
             if (!active) return;
@@ -67,11 +71,15 @@ namespace SPCRSkirt.UI
                 }
                 catch
                 {
-                    // Never allow guard cleanup to break IMGUI window lifecycle.
+                    // ガードの後片付けの失敗で、IMGUI ウィンドウのライフサイクルを壊さない
                 }
             }
         }
 
+        /// <summary>
+        /// XUA のインスタンスを一度だけ探し、無効化・有効化メソッドをデリゲートへ結び付ける。
+        /// GameObject から見つからなければ、プラグイン型の静的メンバー <c>Current</c> から取得する。
+        /// </summary>
         private static void ResolveOnce()
         {
             _resolved = true;
@@ -96,10 +104,10 @@ namespace SPCRSkirt.UI
             }
             catch
             {
-                // Fall through to type fallback below.
+                // 失敗した場合は、下の型による取得へ進む
             }
 
-            // Fallback in case HideFlags.HideAndDontSave hides ___XUnityAutoTranslator from GameObject.Find.
+            // HideFlags.HideAndDontSave により ___XUnityAutoTranslator が GameObject.Find で見つからない場合の代替手段
             try
             {
                 Type pluginType = Type.GetType(
@@ -128,10 +136,11 @@ namespace SPCRSkirt.UI
             }
             catch
             {
-                // AutoTranslator not installed or incompatible; stay disabled permanently.
+                // AutoTranslator が未導入、または互換性がない。以後はガードを無効のままにする
             }
         }
 
+        /// <summary>対象が引数・戻り値なしの無効化・有効化メソッドを両方持つ場合だけ、デリゲートへ結び付ける。</summary>
         private static bool TryBindTarget(object target)
         {
             if (target == null) return false;

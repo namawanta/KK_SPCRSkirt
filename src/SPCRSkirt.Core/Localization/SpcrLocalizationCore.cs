@@ -8,16 +8,24 @@ using SPCRSkirt.Compat;
 namespace SPCRSkirt.Localization
 {
     /// <summary>
-    /// Unity-independent, .NET 3.5-compatible localization core:
-    /// flat JSON parser, language code normalization/candidate resolution,
-    /// 2-layer catalog merging, spcr.skirt.cfg [UI] Language pre-reader,
-    /// SystemLanguage name mapping, and safe string formatting.
+    /// Unity に依存しない .NET 3.5 互換のローカライズ共通ロジック。
+    /// フラット JSON の解析、言語コードの正規化と候補解決、2 層カタログの統合、
+    /// spcr.skirt.cfg の [UI] Language の先行読み取り、SystemLanguage 名の変換、安全な文字列整形を提供する。
     /// </summary>
     public static class SpcrLocalizationCore
     {
+        /// <summary>言語の自動判定を表す設定値。</summary>
         public const string AutoCode = "auto";
+        /// <summary>既定かつ最終フォールバックの言語コード。</summary>
         public const string DefaultLanguageCode = "en";
 
+        /// <summary>
+        /// 文字列値だけを持つ 1 階層の JSON オブジェクトを解析する。
+        /// 先頭の BOM、<c>//</c> と <c>/* */</c> のコメント、末尾のカンマを許容し、<c>_</c> で始まるキーは結果に含めない。
+        /// </summary>
+        /// <param name="json">解析する JSON 文字列。</param>
+        /// <param name="dict">解析結果。失敗時は null。同じキーが複数ある場合は後の値を採用する。</param>
+        /// <param name="error">失敗理由。成功時は null。</param>
         public static bool TryParseFlatJson(string json, out Dictionary<string, string> dict, out string error)
         {
             dict = null;
@@ -150,7 +158,7 @@ namespace SPCRSkirt.Localization
                     }
                     if (pos < len && json[pos] == '}')
                     {
-                        // Trailing comma allowed.
+                        // 末尾のカンマを許容する。
                         pos++;
                         break;
                     }
@@ -182,6 +190,7 @@ namespace SPCRSkirt.Localization
             return true;
         }
 
+        /// <summary>空白とコメントを読み飛ばす。ブロックコメントが閉じていない場合は false。</summary>
         private static bool SkipWhitespaceAndComments(string s, ref int pos, out string error)
         {
             error = null;
@@ -236,6 +245,7 @@ namespace SPCRSkirt.Localization
             return true;
         }
 
+        /// <summary>引用符で囲まれた JSON 文字列を 1 つ解析し、エスケープを展開する。成功時の <paramref name="pos"/> は閉じ引用符の次を指す。</summary>
         private static bool TryParseJsonString(string s, ref int pos, out string value, out string error)
         {
             value = null;
@@ -320,6 +330,7 @@ namespace SPCRSkirt.Localization
             return false;
         }
 
+        /// <summary>16 進数の 1 文字を数値へ変換する。無効な文字は -1。</summary>
         private static int HexValue(char c)
         {
             if (c >= '0' && c <= '9') return c - '0';
@@ -328,6 +339,10 @@ namespace SPCRSkirt.Localization
             return -1;
         }
 
+        /// <summary>
+        /// 言語コードを小文字・ハイフン区切りへ正規化する（例：<c>zh_CN</c> → <c>zh-cn</c>）。
+        /// 英数字と区切り以外の文字、先頭・末尾・連続の区切りを含む場合は空文字を返す。
+        /// </summary>
         public static string NormalizeCode(string code)
         {
             if (CompatString.IsNullOrWhiteSpace(code)) return string.Empty;
@@ -369,12 +384,17 @@ namespace SPCRSkirt.Localization
             return sb.ToString();
         }
 
+        /// <summary>設定ファイルの言語値を正規化する。空または無効な値は <see cref="AutoCode"/> とする。</summary>
         public static string NormalizeConfiguredLanguage(string code)
         {
             string norm = NormalizeCode(code);
             return string.IsNullOrEmpty(norm) ? AutoCode : norm;
         }
 
+        /// <summary>
+        /// 言語コードから、詳細なものから順に候補の一覧を作る（例：<c>zh-cn</c> → <c>zh-cn</c>, <c>zh</c>）。
+        /// 空・無効・<see cref="AutoCode"/> の場合は空の一覧を返す。
+        /// </summary>
         public static List<string> ResolveCandidateCodes(string requestedCode)
         {
             var list = new List<string>();
@@ -396,6 +416,7 @@ namespace SPCRSkirt.Localization
             return list;
         }
 
+        /// <summary>要求された言語の候補のうち、最初に利用可能なものを返す。該当がなければ正規化した <paramref name="fallbackCode"/> を返す。</summary>
         public static string SelectBestAvailableLanguage(
             string requestedCode,
             ICollection<string> availableCodes,
@@ -431,6 +452,7 @@ namespace SPCRSkirt.Localization
             return fallback;
         }
 
+        /// <summary><paramref name="overlay"/> の内容で <paramref name="target"/> を上書きする。空のキー・<c>_</c> で始まるキー・空の値は無視する。</summary>
         public static void MergeInto(IDictionary<string, string> target, IDictionary<string, string> overlay)
         {
             if (target == null || overlay == null) return;
@@ -442,6 +464,7 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary>英語の基準カタログへ <paramref name="overlays"/> を順に重ねた新しいカタログを作る。未翻訳のキーは英語のまま残る。</summary>
         public static Dictionary<string, string> BuildMergedCatalog(
             IDictionary<string, string> baselineEn,
             params IDictionary<string, string>[] overlays)
@@ -458,6 +481,10 @@ namespace SPCRSkirt.Localization
             return merged;
         }
 
+        /// <summary>
+        /// BepInEx の設定ファイルを直接読み、<c>[UI]</c> セクションの <c>Language</c> を正規化して返す。
+        /// ファイルや項目がない場合、または読み取りに失敗した場合は <see cref="AutoCode"/> を返す。
+        /// </summary>
         public static string PeekConfiguredLanguage(string cfgFilePath)
         {
             if (CompatString.IsNullOrWhiteSpace(cfgFilePath)) return AutoCode;
@@ -521,9 +548,9 @@ namespace SPCRSkirt.Localization
         }
 
         /// <summary>
-        /// Maps UnityEngine.SystemLanguage.ToString() to a normalized language code.
-        /// Returns empty string ONLY for Unknown/null/empty so the caller may fall back
-        /// to .NET culture exclusively when SystemLanguage is Unknown.
+        /// <c>UnityEngine.SystemLanguage.ToString()</c> の名前を正規化済みの言語コードへ変換する。
+        /// 空文字を返すのは Unknown / null / 空の場合だけとし、呼び出し側が .NET のカルチャへ
+        /// フォールバックするのを SystemLanguage が Unknown の場合に限定できるようにする。
         /// </summary>
         public static string MapLanguageName(string systemLanguageName)
         {
@@ -555,6 +582,7 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary>インバリアントカルチャで文字列を整形する。テンプレートが null なら空文字、引数がない場合や書式が不正な場合はテンプレートをそのまま返す。</summary>
         public static string Format(string template, params object[] args)
         {
             if (template == null) return string.Empty;

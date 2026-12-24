@@ -8,20 +8,23 @@ using SPCRSkirt.Localization;
 namespace SPCRSkirt.UI
 {
     /// <summary>
-    /// Native Windows Open / Save XML file dialogs via comdlg32.dll (GetOpenFileNameW / GetSaveFileNameW).
-    /// Safe managed P/Invoke (AllowUnsafeBlocks = false) compatible with both .NET 3.5 (KK) and .NET 4.6 (KKS).
-    /// Always sets OFN_NOCHANGEDIR so the game's working directory is never altered.
+    /// comdlg32.dll（<c>GetOpenFileNameW</c> / <c>GetSaveFileNameW</c>）による、Windows 標準の XML ファイル選択・保存ダイアログ。
+    /// マネージドの P/Invoke だけで実装し（<c>AllowUnsafeBlocks = false</c>）、.NET 3.5（KK）と .NET 4.6（KKS）の両方で動作する。
+    /// ゲームの作業ディレクトリを変えないよう、常に <c>OFN_NOCHANGEDIR</c> を指定する。
     /// </summary>
     internal static class NativeXmlFileDialog
     {
+        // パスを受け取るバッファーの文字数（終端の NUL を含む）
         private const int MaxFileChars = 2048;
 
+        // OPENFILENAME.Flags に指定する Win32 定数
         private const int OFN_OVERWRITEPROMPT = 0x00000002;
         private const int OFN_NOCHANGEDIR = 0x00000008;
         private const int OFN_PATHMUSTEXIST = 0x00000800;
         private const int OFN_FILEMUSTEXIST = 0x00001000;
         private const int OFN_EXPLORER = 0x00080000;
 
+        /// <summary>ダイアログの種類欄に使う、NUL 区切り・二重 NUL 終端のフィルター文字列を作る。</summary>
         private static string BuildXmlFilter()
         {
             string xmlDesc = Loc.T("dialog.xml.filterXml", "SPCR Skirt XML (*.xml)").Replace('\0', ' ');
@@ -29,6 +32,10 @@ namespace SPCRSkirt.UI
             return xmlDesc + "\0*.xml\0" + allDesc + "\0*.*\0\0";
         }
 
+        /// <summary>
+        /// Win32 の <c>OPENFILENAMEW</c> 構造体に対応するレイアウト。
+        /// フィールドの順序と型はネイティブ側と一致させる必要がある。
+        /// </summary>
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
         private struct OPENFILENAME
         {
@@ -62,15 +69,20 @@ namespace SPCRSkirt.UI
             public int FlagsEx;
         }
 
+        /// <summary>ファイルを開くダイアログを表示する Win32 API。</summary>
         [DllImport("comdlg32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool GetOpenFileNameW(ref OPENFILENAME ofn);
 
+        /// <summary>ファイルを保存するダイアログを表示する Win32 API。</summary>
         [DllImport("comdlg32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool GetSaveFileNameW(ref OPENFILENAME ofn);
 
+        /// <summary>呼び出し元スレッドのアクティブウィンドウを取得する Win32 API。</summary>
         [DllImport("user32.dll")]
         private static extern IntPtr GetActiveWindow();
 
+        /// <summary>キャラ名から保存時の既定ファイル名を作る。使えない文字は「_」へ置き換える。</summary>
+        /// <param name="charaName">キャラ名。空の場合は共通の既定名を返す。</param>
         public static string BuildDefaultSaveFileName(string charaName)
         {
             if (CompatString.IsNullOrWhiteSpace(charaName))
@@ -93,6 +105,10 @@ namespace SPCRSkirt.UI
             return safe + "_skirt.xml";
         }
 
+        /// <summary>読み込む XML を選ぶダイアログを表示する。</summary>
+        /// <param name="selectedPath">選択されたパス。選択されなかった場合は null。</param>
+        /// <param name="errorMessage">例外が発生した場合のメッセージ。それ以外（キャンセルを含む）は null。</param>
+        /// <returns>ファイルが選択されたか。</returns>
         public static bool OpenXml(out string selectedPath, out string errorMessage)
         {
             return ShowDialog(
@@ -104,6 +120,11 @@ namespace SPCRSkirt.UI
                 errorMessage: out errorMessage);
         }
 
+        /// <summary>XML の保存先を選ぶダイアログを表示する。既存ファイルを選んだ場合は上書きの確認を行う。</summary>
+        /// <param name="defaultFileName">最初に入力しておくファイル名。</param>
+        /// <param name="selectedPath">選択されたパス。選択されなかった場合は null。</param>
+        /// <param name="errorMessage">例外が発生した場合のメッセージ。それ以外（キャンセルを含む）は null。</param>
+        /// <returns>保存先が選択されたか。</returns>
         public static bool SaveXml(string defaultFileName, out string selectedPath, out string errorMessage)
         {
             return ShowDialog(
@@ -115,6 +136,10 @@ namespace SPCRSkirt.UI
                 errorMessage: out errorMessage);
         }
 
+        /// <summary>
+        /// 最初に表示するフォルダーを決め、なければ作成する。
+        /// 設定済みのフォルダーを使えない場合は既定の出力先、それも使えない場合は空文字列を返す。
+        /// </summary>
         private static string ResolveInitialDirectory()
         {
             string candidate = SpcrSkirtPlugin.ExportDirectory != null
@@ -131,7 +156,7 @@ namespace SPCRSkirt.UI
                 }
                 catch
                 {
-                    // Fall back to default export directory below.
+                    // 使えない場合は、下の既定の出力先へ切り替える
                 }
             }
 
@@ -147,6 +172,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>選択されたファイルのフォルダーを、次回の初期フォルダーとして設定へ保存する。</summary>
         private static void RememberDirectory(string filePath)
         {
             if (SpcrSkirtPlugin.ExportDirectory == null || string.IsNullOrEmpty(filePath)) return;
@@ -160,10 +186,11 @@ namespace SPCRSkirt.UI
             }
             catch
             {
-                // Ignore config write failures.
+                // 設定の書き込みに失敗しても無視する
             }
         }
 
+        /// <summary>開く・保存に共通のダイアログ処理。パス受け取り用のアンマネージドメモリは必ず解放する。</summary>
         private static bool ShowDialog(
             bool isSave,
             string defaultFileName,

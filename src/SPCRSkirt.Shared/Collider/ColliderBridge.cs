@@ -30,7 +30,10 @@ namespace SPCRSkirt.Collider
         private int _publishedSurfaceColliderCount;
         private SurfacePublicationToken _publishedToken;
 
-        // Only the owning character's pool may supply these bits. External hands stay unmarked.
+        /// <summary>
+        /// 自分の手を識別する L1 ジョブ用ビットを返す。手以外の部位は 0。
+        /// このビットを付与できるのは、そのキャラ自身のプールだけである。外部の手には付与しない。
+        /// </summary>
         internal static int SelfHandBit(BodyColliderPartMask part)
         {
             if (part == BodyColliderPartMask.HandL) return SPCRJointDynamicsJob.SelfLeftHand;
@@ -41,7 +44,9 @@ namespace SPCRSkirt.Collider
         /// <summary>このインスタンスが参照する共有プール。</summary>
         public CharacterColliderPool Pool => _pool;
 
+        /// <summary>参照中のプールのエントリ数。プールがなければ 0。</summary>
         public int BridgedCount => _pool != null ? _pool.EntryCount : 0;
+        /// <summary>参照中のプールの直近のフィット診断サマリ。プールがなければ空文字。</summary>
         public string LastFitSummary => _pool != null ? _pool.LastFitSummary : string.Empty;
 
         /// <summary>
@@ -80,6 +85,13 @@ namespace SPCRSkirt.Collider
         /// このインスタンスのグループ設定に合わせてコライダーを同期する。
         /// C# 側のジオメトリ計算はプールが 1 回だけ行う（重複計算の排除）。
         /// </summary>
+        /// <param name="controller">L1 のコライダー設定を配布するコントローラ。</param>
+        /// <param name="config">キャラ全体の設定。</param>
+        /// <param name="groupMask">グループで有効なコライダー部位のマスク。</param>
+        /// <param name="groupEnableSurfaceDeform">グループ設定で L2 が有効か。</param>
+        /// <param name="useHandArmOuterPusher">手・前腕の押し込み（OuterPusher）を L2 が使うか。</param>
+        /// <param name="hasSurfaceConsumer">L2 コライダーを利用するデフォーマが存在するか。</param>
+        /// <param name="timing">処理時間の計測結果。診断が有効な場合だけ加算する。</param>
         public void SyncEveryFrame(
             SPCRJointDynamicsController controller,
             SPCRSkirtConfig config,
@@ -91,7 +103,7 @@ namespace SPCRSkirt.Collider
         {
             if (_pool == null || controller == null || config == null) return;
 
-            // P-3a: without a consumer, publish an empty set before anything is searched or built.
+            // P-3a: 消費者がいない場合は、検索や構築を始める前に公開結果を空にする。
             bool buildSurface = SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(
                 SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild, hasSurfaceConsumer);
             ClearPublication();
@@ -128,6 +140,7 @@ namespace SPCRSkirt.Collider
             }
         }
 
+        /// <summary>公開読取参照とトークンを一括で差し替える。</summary>
         private void Publish(
             SurfaceColliderInfo[] colliders, bool[] isLimb, int count, SurfacePublicationToken token)
         {
@@ -137,11 +150,13 @@ namespace SPCRSkirt.Collider
             _publishedToken = token;
         }
 
+        /// <summary>公開読取参照を空にし、未公開の状態へ戻す。</summary>
         private void ClearPublication()
         {
             Publish(null, null, 0, default(SurfacePublicationToken));
         }
 
+        /// <summary>私有バッファの長さをプールのエントリ数に合わせる。</summary>
         private void EnsurePrivateCapacity()
         {
             int needed = _pool != null ? _pool.EntryCount : 0;
@@ -154,9 +169,17 @@ namespace SPCRSkirt.Collider
 
         /// <summary>
         /// 外部（他キャラ・Studio）の DynamicBoneCollider を第 2 層用に読むための
-        /// 最小ワールド変換ヘルパ。キャラ本体向けのブリッジ経路は廃止し、
-        /// この_world 変換のみ独立残置する。
+        /// 最小限のワールド変換ヘルパ。キャラ本体向けのブリッジ経路は廃止し、
+        /// このワールド変換だけを独立して残している。
         /// </summary>
+        /// <param name="dbc">対象の外部コライダー。</param>
+        /// <param name="config">半径と長さの補正に使う設定。null なら補正しない。</param>
+        /// <param name="cachedNamePart">名前から事前に分類した部位。</param>
+        /// <param name="center">ワールド空間の中心。</param>
+        /// <param name="rotation">軸を Y 方向とするワールド回転。</param>
+        /// <param name="worldRadius">補正後のワールド半径。Floor には設定による補正を適用しない。</param>
+        /// <param name="worldHeight">両端の球の中心間の距離。球とみなす場合は 0。</param>
+        /// <param name="resolvedPart">半径による Floor 判定を加えた最終的な部位。</param>
         public static void ComputeExternalDynamicBoneColliderWorldGeometry(
             DynamicBoneCollider dbc,
             SPCRSkirtConfig config,
@@ -200,7 +223,7 @@ namespace SPCRSkirt.Collider
                 worldRadius = Mathf.Max(0.0001f, dbc.m_Radius * scaleZ * globalScale * regScale + globalOffset + regOffset);
             }
 
-            // Exact KKS DynamicBoneCollider.Collide formula: half-length = (m_Height - m_Radius) * 0.5f
+            // KKS の DynamicBoneCollider.Collide と同じ式: 半長 = (m_Height - m_Radius) * 0.5f
             float halfLocal = (dbc.m_Height - dbc.m_Radius) * 0.5f;
             if (halfLocal <= 0f)
             {
@@ -251,7 +274,7 @@ namespace SPCRSkirt.Collider
 
         /// <summary>
         /// 事前分類マスク無しの後方互換ラッパ。名前分類をその場で 1 回行い、
-        /// <paramref name="cachedNamePart"/> 付き新オーバーロードへ委譲する。
+        /// <c>cachedNamePart</c> 付きのオーバーロードへ委譲する。
         /// 診断ダンプ（DumpDiagnosticsToLog）などホットパス外の呼び出し元専用。
         /// </summary>
         public static void ComputeExternalDynamicBoneColliderWorldGeometry(
@@ -268,6 +291,7 @@ namespace SPCRSkirt.Collider
                 out center, out rotation, out worldRadius, out worldHeight, out _);
         }
 
+        /// <summary>部位カテゴリ別の長さ倍率を返す。太ももと腰以外、または設定がない場合は 1。</summary>
         private static float GetRegionLengthScale(BodyMeshColliderFitter.ColliderCategory category, SPCRSkirtConfig config)
         {
             if (config == null || config.Colliders == null) return 1.0f;
@@ -281,7 +305,7 @@ namespace SPCRSkirt.Collider
 
         /// <summary>
         /// 外部（他キャラ・Studio）の <see cref="DynamicBoneCollider"/> を部位ビットへ写像する。
-        /// 外部コライダーはpool のフィット結果を持たないため、ここだけは名前から写像する。
+        /// 外部コライダーはプールのフィット結果を持たないため、ここだけは名前から写像する。
         /// ただし写像先は必ず <see cref="BodyColliderPartMask"/> とし、
         /// OuterPusher 判定はビット集合で行う（"arm" を含むだけの広域一致は禁止）。
         /// </summary>
@@ -297,17 +321,20 @@ namespace SPCRSkirt.Collider
             return SkirtGroupLogic.ClassifyExternalColliderPartByName(goName);
         }
 
+        /// <summary>GameObject 名で部位を分類し、半径による Floor 判定を加えて最終的な部位を返す。</summary>
         public static BodyColliderPartMask ClassifyPart(string goName, float rawRadius)
         {
             return SkirtGroupLogic.ResolveExternalColliderPart(ClassifyPartByName(goName), rawRadius);
         }
 
+        /// <summary>床として扱うコライダーか。</summary>
         public static bool IsFloorCollider(DynamicBoneCollider dbc)
         {
             if (dbc == null) return false;
             return (ClassifyPart(dbc) & BodyColliderPartMask.Floor) != 0;
         }
 
+        /// <summary>参照中のプールの診断情報を追記する。プールがなければ、その旨を記録する。</summary>
         public void AppendDiagnostics(StringBuilder sb, SPCRSkirtConfig config)
         {
             if (sb == null) return;
@@ -319,6 +346,7 @@ namespace SPCRSkirt.Collider
             sb.AppendLine($"    ColliderBridge: Pool=<none> Count=0");
         }
 
+        /// <summary>プールへの参照と私有バッファを手放し、公開結果を失効させる。</summary>
         public void Dispose()
         {
             // プールは SpcrSkirtCharaController が所有するため、ここでは破棄しない。

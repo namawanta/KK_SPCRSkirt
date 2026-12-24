@@ -14,17 +14,26 @@ using UnityEngine;
 
 namespace SPCR
 {
+    /// <summary>
+    /// SPCR 物理用の球／カプセルコライダー。<see cref="Height"/> が正ならカプセル、それ以外は球として扱う。
+    /// カプセルはローカル Y 軸方向に伸び、-Y 側の端が基準半径、+Y 側の端が <see cref="RadiusTailScale"/> 倍の半径になる。
+    /// </summary>
     public class SPCRJointDynamicsCollider : MonoBehaviour
     {
+        /// <summary>面衝突でカプセルが面に深く食い込んだときの、押し出し方向の強制方法。</summary>
         public enum ColliderForce
         {
+            /// <summary>方向を強制しない。</summary>
             Off,
+            /// <summary>カプセル軸の -Y 方向へ押し出す。</summary>
             Push,
+            /// <summary>カプセル軸の +Y 方向へ押し出す。</summary>
             Pull
         }
 
         [SerializeField, HideInInspector]
         private string uniqueGUIID;
+        /// <summary>コライダーを識別する GUID 文字列。未設定の場合は取得時に生成する。</summary>
         public string UniqueGUIID
         {
             get
@@ -35,8 +44,11 @@ namespace SPCR
             }
         }
 
+        /// <summary>スケールを掛ける前の半径。</summary>
         public float _Radius = 0.05f;
+        /// <summary>スケールを掛ける前の半径（<see cref="_Radius"/> の読み書き用）。</summary>
         public float RadiusRaw { get => _Radius; set => _Radius = value; }
+        /// <summary>ワールドスケール 3 成分の平均を掛けた半径。</summary>
         public float Radius
         {
             get
@@ -46,8 +58,11 @@ namespace SPCR
             }
         }
 
+        /// <summary>カプセルの +Y 側の端の半径倍率（-Y 側に対する比）。</summary>
         public float _RadiusTailScale = 1.0f;
+        /// <summary>+Y 側の端の半径倍率（<see cref="_RadiusTailScale"/> の読み書き用）。</summary>
         public float RadiusTailScaleRaw { get => _RadiusTailScale; set => _RadiusTailScale = value; }
+        /// <summary>+Y 側の端の半径倍率。</summary>
         public float RadiusTailScale
         {
             get
@@ -56,8 +71,11 @@ namespace SPCR
             }
         }
 
+        /// <summary>スケールを反映する前の、カプセルの軸の長さ。</summary>
         public float _Height = 0.0f;
+        /// <summary>スケールを反映する前の軸の長さ（<see cref="_Height"/> の読み書き用）。</summary>
         public float HeightRaw { get => _Height; set => _Height = value; }
+        /// <summary>軸の長さに、ローカル Y スケールの絶対値から 1 を引いた値を加えた長さ。</summary>
         public float Height
         {
             get
@@ -66,8 +84,11 @@ namespace SPCR
             }
         }
 
+        /// <summary>接触時の摩擦係数。</summary>
         public float _Friction = 0.5f;
+        /// <summary>摩擦係数（<see cref="_Friction"/> の読み書き用）。</summary>
         public float FrictionRaw { get => _Friction; set => _Friction = value; }
+        /// <summary>接触時の摩擦係数。</summary>
         public float Friction
         {
             get
@@ -76,18 +97,24 @@ namespace SPCR
             }
         }
 
+        /// <summary>内外を反転したコライダーか（ポイントを内側に閉じ込める）。</summary>
         public bool _IsInverseCollider = false;
 
+        /// <summary>面衝突時の押し出し方向の強制方法。</summary>
         public ColliderForce _SurfaceColliderForce = ColliderForce.Off;
 
+        /// <summary>姿勢の急変（スナップ）を監視する対象に含めるか。シリアライズしない。</summary>
         [System.NonSerialized]
         public bool _MonitorPoseSnap = true;
 
+        /// <summary><c>Awake</c> で保持した自身の Transform。</summary>
         public Transform RefTransform { get; private set; }
 
+        /// <summary>カプセルか（<see cref="Height"/> が正）。偽なら球。</summary>
         public bool IsCapsule { get { return Height > 0.0f; } }
 
 #if UNITY_EDITOR
+        /// <summary>エディタ上でコライダーを Gizmo 表示するか。</summary>
         public bool _ShowColiiderGizmo = true;
 #endif
 
@@ -96,6 +123,7 @@ namespace SPCR
             RefTransform = transform;
         }
 
+        /// <summary>コンポーネントのリセット時に、GUID が未設定なら生成する。</summary>
         public void Reset()
         {
             if (string.IsNullOrEmpty(uniqueGUIID))
@@ -107,6 +135,7 @@ namespace SPCR
             uniqueGUIID = System.Guid.NewGuid().ToString();
         }
 
+        /// <summary>GUID を差し替える。空文字列や現在と同じ値は無視する。</summary>
         public void SetUniqueID(string guiiId)
         {
             if (uniqueGUIID.Equals(guiiId) || System.String.IsNullOrEmpty(guiiId))
@@ -115,6 +144,7 @@ namespace SPCR
         }
 
 #if UNITY_EDITOR
+        /// <summary>所属する Controller の表示設定に従ってコライダーを描画し、カプセルなら押し出しの強制方向も矢印で示す。</summary>
         void OnDrawGizmos()
         {
             if (!_ShowColiiderGizmo)
@@ -178,6 +208,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>0 になったローカルスケール成分を 1 へ戻す。</summary>
         void ResetTransform()
         {
             if (transform.localScale.x == 0)
@@ -188,6 +219,7 @@ namespace SPCR
                 transform.localScale = new Vector3(transform.localScale.x, transform.localScale.y, 1);
         }
 
+        /// <summary>現在の Gizmo 行列の XZ 平面に円弧を描く。</summary>
         static void DrawWireArc(float radius, float angle)
         {
             Vector3 from = Vector3.forward * radius;
@@ -201,6 +233,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>指定した方向と長さの矢印を描く。</summary>
         static void DrawArrow(Vector3 pos, Vector3 direction, float height)
         {
             Gizmos.DrawLine(pos, pos + direction * height);
@@ -236,6 +269,7 @@ namespace SPCR
             Gizmos.DrawLine(arrowPos, left);
         }
 
+        /// <summary>球またはカプセルのワイヤーフレームを Gizmo で描く。</summary>
         public static void DrawColliderGizmo(bool IsCapsule, float Height, float Radius, float RadiusTailScale, Vector3 Pos, Quaternion Rot)
         {
             if (IsCapsule)

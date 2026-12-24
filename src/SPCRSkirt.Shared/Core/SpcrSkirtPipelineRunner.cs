@@ -6,9 +6,11 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>他の多くのスクリプトより先（Order -100）に、L1 物理の Update 段階を実行するランナー。</summary>
     [DisallowMultipleComponent, DefaultExecutionOrder(-100)]
     public sealed class SpcrSkirtEarlyRunner : MonoBehaviour
     {
+        /// <summary>早期 Update の実行を記録し、L1 物理の Update 段階を実行する。</summary>
         private void Update()
         {
             SpcrSkirtPipelineRunner.RecordEarlyUpdate();
@@ -16,38 +18,53 @@ namespace SPCRSkirt.Core
         }
     }
 
+    /// <summary>
+    /// 他の多くのスクリプトより後（Order 20000）に、キャラ単位の更新・UI 同期・L1 物理・解決済み Grab の同期・L2 変形を
+    /// 決まった順序で実行する常駐ランナー。
+    /// </summary>
     [DisallowMultipleComponent, DefaultExecutionOrder(20000)]
     public sealed class SpcrSkirtPipelineRunner : MonoBehaviour
     {
         private static SpcrSkirtPipelineRunner _instance;
         private static bool _loggedFirstActiveFrame;
 
-        // P1-2 × P2-3: UI 開口中のみ SpcrSkirtPlugin.Update が設定するオンデマンド同期ターゲット。
-        // LateUpdate(Order 20000) の TickAllLateUpdate 直後に 1 回だけ同期し、UI 閉鎖時・ランナー破棄時は null。
+        /// <summary>
+        /// P1-2 × P2-3: UI 開口中のみ <c>SpcrSkirtPlugin.Update</c> が設定するオンデマンド同期ターゲット。
+        /// <c>LateUpdate</c>（Order 20000）の <c>TickAllLateUpdate</c> 直後に 1 回だけ同期し、UI 閉鎖時・ランナー破棄時は null。
+        /// </summary>
         internal static SpcrSkirtCharaController ActiveUiSyncTarget;
 
+        /// <summary>常駐ランナーの唯一のインスタンス。未生成の場合は null。</summary>
         public static SpcrSkirtPipelineRunner Instance
         {
             get { return _instance; }
         }
 
+        /// <summary>常駐ランナーが生成済みか。</summary>
         public static bool IsCreated
         {
             get { return _instance != null; }
         }
 
+        /// <summary>早期 Update を最後に実行したフレーム番号。</summary>
         public static int LastEarlyUpdateFrame { get; private set; }
+        /// <summary>LateUpdate を最後に実行したフレーム番号。</summary>
         public static int LastLateUpdateFrame { get; private set; }
+        /// <summary>早期 Update の累計実行回数。</summary>
         public static long EarlyUpdateTickCount { get; private set; }
+        /// <summary>LateUpdate の累計実行回数。</summary>
         public static long LateUpdateTickCount { get; private set; }
+        /// <summary>直近の LateUpdate で <c>TickAllLateUpdate</c> が返した、稼働中のキャラ数。</summary>
         public static int LastCharaControllerTickCount { get; private set; }
 
+        /// <summary>早期 Update のフレーム番号と実行回数を記録する。</summary>
         internal static void RecordEarlyUpdate()
         {
             LastEarlyUpdateFrame = Time.frameCount;
             EarlyUpdateTickCount++;
         }
 
+        /// <summary>未生成であれば、早期ランナーと本ランナーを持つ常駐 GameObject を生成する。</summary>
         public static void EnsureCreated()
         {
             if (_instance != null) return;
@@ -58,6 +75,7 @@ namespace SPCRSkirt.Core
             _instance = go.AddComponent<SpcrSkirtPipelineRunner>();
         }
 
+        /// <summary>UI の同期ターゲットを外し、常駐 GameObject を破棄する。</summary>
         public static void DestroyInstance()
         {
             ActiveUiSyncTarget = null;
@@ -68,6 +86,7 @@ namespace SPCRSkirt.Core
             if (go != null) Destroy(go);
         }
 
+        /// <summary>自身を唯一のインスタンスとして登録する。登録済みのものが別にあれば、自身の GameObject を破棄する。</summary>
         private void Awake()
         {
             if (_instance != null && _instance != this)
@@ -78,12 +97,16 @@ namespace SPCRSkirt.Core
             _instance = this;
         }
 
+        /// <summary>
+        /// 1 フレーム分の処理を、キャラ単位の更新 → UI のオンデマンド同期 → L1 物理 → 解決済み Grab の同期 → L2 変形の順に実行する。
+        /// 診断の記録中は各段階の実時間も計測する。
+        /// </summary>
         private void LateUpdate()
         {
             LastLateUpdateFrame = Time.frameCount;
             LateUpdateTickCount++;
 
-            // Layer 2 frames follow Enabled + Session, not HasTraceWork, so the first Build frame is kept.
+            // L2 のフレーム記録は、最初の Build フレームを取りこぼさないよう、HasTraceWork ではなく Enabled と Session を基準にする。
             bool recordL2 = SkirtPipelineDiagnostics.Enabled;
             int l2Session = SkirtPipelineDiagnostics.Session;
             if (recordL2) SkirtLayer2Diagnostics.Recorder.BeginFrame(l2Session);
@@ -132,6 +155,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>ランナーの実行状況、対象キャラの DynamicBone 数、共存する他プラグインのコンポーネント数を診断ダンプへ追記する。</summary>
         public static void AppendDiagnostics(StringBuilder sb, ChaControl targetChara)
         {
             if (sb == null) return;
@@ -156,6 +180,7 @@ namespace SPCRSkirt.Core
             AppendCoexistingComponentSummary(sb);
         }
 
+        /// <summary>診断で個数を数える、共存コンポーネントの型名。</summary>
         private static readonly string[] CoexistingTypeNames =
         {
             "FKCtrl",
@@ -164,6 +189,7 @@ namespace SPCRSkirt.Core
             "SBPlugin"
         };
 
+        /// <summary>共存コンポーネントの個数を型名の完全一致で数え、1 件以上あるものを追記する。</summary>
         private static void AppendCoexistingComponentSummary(StringBuilder sb)
         {
             try
@@ -194,7 +220,7 @@ namespace SPCRSkirt.Core
             }
             catch
             {
-                // Best-effort diagnostics only.
+                // 診断専用の処理なので、失敗しても無視する。
             }
         }
     }

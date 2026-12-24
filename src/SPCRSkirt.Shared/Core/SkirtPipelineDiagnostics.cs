@@ -8,28 +8,52 @@ using SPCRSkirt.Deform;
 
 namespace SPCRSkirt.Core
 {
-    // Main-thread wall times, deliberately independent of overlapping IJob execution times.
+    /// <summary>
+    /// パイプライン各段階の所要時間と L1/L2 診断の記録状態を管理する。
+    /// メインスレッドの実時間を計測し、互いに重なり合う <c>IJob</c> の実行時間とは意図的に切り離している。
+    /// </summary>
     internal static class SkirtPipelineDiagnostics
     {
+        /// <summary>L2 診断で集計から除く予熱時間（秒）。</summary>
         private const int L2WarmupSeconds = 30;
+        /// <summary>診断の記録状態とセッション番号。</summary>
         internal static L1Capture Capture;
-        // P-3a / P-3b are read by ColliderBridge (synced from config / debug window).
+        /// <summary>
+        /// P-3a: L2 の消費者がいないとき、Surface 用コライダーの構築を省略するか。
+        /// BepInEx Config／Debug ウィンドウから同期され、<c>ColliderBridge</c> が参照する。
+        /// </summary>
         internal static bool SkipUnusedSurfaceBuild { get; set; }
+        /// <summary>
+        /// P-3b: Surface 用コライダーのキャッシュを共有するか。
+        /// BepInEx Config／Debug ウィンドウから同期され、<c>ColliderBridge</c> が参照する。
+        /// </summary>
         internal static bool ShareSurfaceColliderCache { get; set; }
+        /// <summary>診断の記録が有効か。</summary>
         internal static bool Enabled => Capture.Enabled;
+        /// <summary>現在の記録セッション番号。有効化のたびに 1 増える。</summary>
         internal static int Session => Capture.Session;
+        /// <summary>記録中に Timeline の Seek が呼ばれた累計回数。</summary>
         internal static int Seek { get; private set; }
         private static bool _seekHook;
         private static Func<long> _allocated;
         private static long _switchBytes, _switchTotal;
+        /// <summary>
+        /// 段階別の実時間。
+        /// <c>Early</c> は Update 段階、<c>Default</c> / <c>AfterDefault</c> は L1 の実行順序別の処理、<c>Chara</c> はキャラ単位の更新、
+        /// <c>Ui</c> は UI のオンデマンド同期、<c>Resolved</c> は解決済み Grab の同期、<c>Layer2</c> は L2 の更新、
+        /// <c>DeformSwitch</c> は Timeline による L2 の切り替えを表す。
+        /// </summary>
         internal static Timing Early, Default, AfterDefault, Chara, Ui, Resolved, Layer2, DeformSwitch;
 
+        /// <summary>1 区間の実行回数・合計時間・最大時間の累計。</summary>
         internal struct Timing
         {
             private long _start, _sum, _max;
             private int _count;
 
+            /// <summary>計測を開始する。</summary>
             internal void Start() { _start = Stopwatch.GetTimestamp(); }
+            /// <summary>計測を終了し、<see cref="Start"/> からの経過時間を累計へ加える。</summary>
             internal void End()
             {
                 long ticks = Stopwatch.GetTimestamp() - _start;
@@ -38,6 +62,7 @@ namespace SPCRSkirt.Core
                 ++_count;
             }
 
+            /// <summary>「回数/合計ミリ秒/最大ミリ秒」の形式で返す。</summary>
             public override string ToString()
             {
                 double ms = 1000.0 / Stopwatch.Frequency;
@@ -45,6 +70,10 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// 診断の記録を開始または停止する。状態が変わらない場合は何もしない。
+        /// 開始時は L2 の記録と段階別の累計を初期化し、L1 の記録と Timeline の Seek フックも有効にする。
+        /// </summary>
         internal static void Configure(bool enabled)
         {
             if (!Capture.Configure(enabled)) return;
@@ -74,6 +103,10 @@ namespace SPCRSkirt.Core
             Configure(true);
         }
 
+        /// <summary>
+        /// Timeline の <c>Seek</c> へ計数用のフックを取り付ける。
+        /// 記録が無効、取り付け済み、または Timeline が利用できない場合は何もしない。
+        /// </summary>
         internal static void TryHookSeek()
         {
             if (!Enabled || _seekHook || !Timeline.SpcrSkirtTimeline.IsAvailable) return;
@@ -96,23 +129,27 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary><c>Seek</c> の Harmony Prefix。記録中だけ呼び出し回数を数える。</summary>
         private static void OnSeek()
         {
             if (Enabled) ++Seek;
         }
 
+        /// <summary>Timeline による L2 切り替えの計測を開始する。対応環境ではスレッドの割り当てバイト数も控える。</summary>
         internal static void StartDeformSwitch()
         {
             _switchBytes = _allocated == null ? 0 : _allocated();
             DeformSwitch.Start();
         }
 
+        /// <summary>L2 切り替えの計測を終了し、増えた割り当てバイト数を累計へ加える。</summary>
         internal static void EndDeformSwitch()
         {
             DeformSwitch.End();
             if (_allocated != null) _switchTotal += _allocated() - _switchBytes;
         }
 
+        /// <summary>記録状態・段階別の実時間・L2 の集計を診断ダンプへ追記する。一度も記録していない場合は見出しだけを出力する。</summary>
         internal static void Append(StringBuilder sb)
         {
             string opt = (SPCRJointDynamicsJob.SkipRedundantInitialBroadphase ? "1" : "0")
