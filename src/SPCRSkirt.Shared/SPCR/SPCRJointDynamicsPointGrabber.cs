@@ -13,10 +13,12 @@ using UnityEngine;
 
 namespace SPCR
 {
+    /// <summary>半径内に入ったポイントを捕まえて引き寄せる、球状の Grabber コンポーネント。</summary>
     public class SPCRJointDynamicsPointGrabber : MonoBehaviour
     {
         [SerializeField, HideInInspector]
         private string uniqueGUIID;
+        /// <summary>Grabber を識別する GUID 文字列。未設定の場合は取得時に生成する。</summary>
         public string UniqueGUIID
         {
             get
@@ -34,9 +36,13 @@ namespace SPCR
         [SerializeField, Range(0.0f, 1.0f)]
         float _Force = 0.5f;
 
+        /// <summary><c>Awake</c> で保持した自身の Transform。</summary>
         public Transform RefTransform { get; private set; }
+        /// <summary>コンポーネントと Grabber 自体の両方が有効か。設定時は Grabber 側の有効フラグだけを変更する。</summary>
         public bool IsEnabled { get { return enabled && _IsEnabled; } set { _IsEnabled = value; } }
+        /// <summary>スケールを掛ける前の半径。</summary>
         public float RadiusRaw { get => _Radius; set => _Radius = value; }
+        /// <summary>ローカルスケールの絶対値の最大成分を掛けた半径。設定時はスケールを掛ける前の値として保存する。</summary>
         public float Radius
         {
             get
@@ -47,6 +53,7 @@ namespace SPCR
             }
             set { _Radius = value; }
         }
+        /// <summary>捕まえたポイントを引き寄せる強さ（1 回の更新で目標位置へ近づける割合）。</summary>
         public float Force { get { return _Force; } set { _Force = value; } }
 
         void Awake()
@@ -65,6 +72,7 @@ namespace SPCR
             Gizmos.DrawWireSphere(transform.position, Radius);
         }
 
+        /// <summary>半径の計算が破綻しないよう、0 になったローカルスケール成分を 1 へ戻す。</summary>
         void ResetTransform()
         {
             if (transform.localScale.x == 0)
@@ -76,6 +84,7 @@ namespace SPCR
         }
 #endif
 
+        /// <summary>コンポーネントのリセット時に、GUID が未設定なら生成する。</summary>
         public void Reset()
         {
             if (string.IsNullOrEmpty(uniqueGUIID))
@@ -87,6 +96,7 @@ namespace SPCR
             uniqueGUIID = System.Guid.NewGuid().ToString();
         }
 
+        /// <summary>GUID を差し替える。空文字列や現在と同じ値は無視する。</summary>
         public void SetUniqueId(string guiiid)
         {
             if (uniqueGUIID.Equals(guiiid) || System.String.IsNullOrEmpty(guiiid))

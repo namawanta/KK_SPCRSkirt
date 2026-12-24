@@ -31,40 +31,71 @@ using SPCR.KKCompat;
 
 namespace SPCR
 {
+    /// <summary>
+    /// SPCR 物理の計算本体（L1）。Job 用バッファを所有し、XPBD 拘束・接触・Grab ピン・角度制限・Settle を実行して、結果をボーンへ適用する。
+    /// JobSystem が使える環境（KKS）ではシミュレーションを Job として実行し、それ以外（KK）ではメインスレッドで実行する。
+    /// </summary>
     public partial class SPCRJointDynamicsJob
     {
         const float EPSILON = 0.001f;
         const float SQR_EPSILON = 1e-6f;
 
+        /// <summary>初期化とパラメータ更新で Controller から渡す、1 ポイント分の入力データ。</summary>
         public struct Point
         {
+            /// <summary>親ポイントの番号（無ければ -1）。</summary>
             public int Parent;
+            /// <summary>接続先の子ポイントの番号（無ければ -1）。</summary>
             public int Child;
+            /// <summary>ルートからの深さ（ルートは 0）。</summary>
             public int Depth;
+            /// <summary>可動範囲の基準 Transform の番号（使わない場合は -1）。</summary>
             public int MovableLimitIndex;
+            /// <summary>内外を反転したコライダーとの衝突を適用するか（0 / 1）。</summary>
             public int AppyInvertCollision;
+            /// <summary>自身または親のスケールにほぼ 0 の成分があるか（0 / 1）。1 の場合はボーンの位置を書き換えない。</summary>
             public int HasSingularParentScale;
+            /// <summary>元のアニメーション位置から動ける半径。負の値は制限なし。</summary>
             public float MovableLimitRadius;
+            /// <summary>可動重み。0 は固定点、1 は可動点。</summary>
             public float Weight;
+            /// <summary>質量。</summary>
             public float Mass;
+            /// <summary>1/60 秒あたりの速度の残存率（抵抗を差し引いた値）。</summary>
             public float Resistance;
+            /// <summary>元の姿勢へ戻す硬さ（0..1）。</summary>
             public float Hardness;
+            /// <summary>摩擦の倍率。</summary>
             public float FrictionScale;
+            /// <summary>擬似波の振幅の倍率。</summary>
             public float FakeWavePower;
+            /// <summary>擬似波の位相のずれ。</summary>
             public float FakeWaveFreq;
+            /// <summary>Rest 姿勢での親までの長さ。</summary>
             public float ParentLength;
+            /// <summary>横方向の構造拘束の、伸び剛性・縮み剛性・許容する余長。</summary>
             public float HorizontalTension, HorizontalCompression, HorizontalSlack;
+            /// <summary>せん断・縦曲げ・横曲げ・縦構造の各拘束の剛性。</summary>
             public float ShearStiffness, BendingVertical, BendingHorizontal, VerticalStiffness;
+            /// <summary>風力の倍率。</summary>
             public float WindForceScale;
+            /// <summary>衝突判定に使う半径。</summary>
             public float PointRadius;
+            /// <summary>角度制限の効き具合（0..1）。</summary>
             public float LimitPower;
+            /// <summary>倍率を適用済みの重力加速度。</summary>
             public Vector3 Gravity;
+            /// <summary>重力の倍率。</summary>
             public float GravityScale;
+            /// <summary>子へ向かうローカル空間のボーン軸。</summary>
             public Vector3 BoneAxis;
+            /// <summary>Rest 姿勢でのワールド位置。</summary>
             public Vector3 Position;
+            /// <summary>Rest 姿勢で親ポイントへ向かうベクトル（親が無ければ下向き）。</summary>
             public Vector3 Direction;
         }
 
+        /// <summary>シミュレーション中は変更しないポイントのパラメータ。各値の意味は <see cref="Point"/> と同じ。</summary>
         struct PointR
         {
             public int Parent;
@@ -85,69 +116,108 @@ namespace SPCR
             public float WindForceScale;
             public float FakeWavePower;
             public float FakeWaveFreq;
+            /// <summary>元のアニメーション位置へ寄せる割合（0..1）。</summary>
             public float ForceFadeRatio;
             public float PointRadius;
             public float LimitPower;
             public Vector3 Gravity;
             public float GravityScale;
             public Vector3 BoneAxis;
+            /// <summary>初期化時のローカルスケール。</summary>
             public Vector3 InitialLocalScale;
+            /// <summary>初期化時のローカル回転。ボーン姿勢の復元に使う。</summary>
             public Quaternion InitialLocalRotation;
+            /// <summary>初期化時のローカル位置。ボーン姿勢の復元に使う。</summary>
             public Vector3 InitialLocalPosition;
         }
 
+        /// <summary>シミュレーションで更新するポイントの状態。</summary>
         struct PointRW
         {
+            /// <summary>ボーンへ適用する位置。</summary>
             public Vector3 Position_ToTransform;
+            /// <summary>今回のフレームの、元のアニメーション位置。</summary>
             public Vector3 Position_CurrentTransform;
+            /// <summary>前回のフレームの、元のアニメーション位置。</summary>
             public Vector3 Position_PreviousTransform;
+            /// <summary>物理計算上の現在位置。</summary>
             public Vector3 Position_Current;
+            /// <summary>物理計算上の直前の位置。現在位置との差が速度を表す。</summary>
             public Vector3 Position_Previous;
+            /// <summary>最後に有効だった、親からのベクトル。親と重なったときの代替に使う。</summary>
             public Vector3 Direction_Previous;
+            /// <summary>擬似波で揺らす方向。</summary>
             public Vector3 FakeWindDirection;
+            /// <summary>捕まえている Grabber の番号（無ければ -1）。</summary>
             public int GrabberIndex;
+            /// <summary>Grabber の中心から保つ距離。</summary>
             public float GrabberDistance;
+            /// <summary>直近の接触で受けた摩擦。次のサブステップの減衰に使う。</summary>
             public float Friction;
         }
 
+        /// <summary>Job へ渡す距離拘束 1 本分のデータ。</summary>
         public struct Constraint
         {
+            /// <summary>辺とコライダーの衝突を判定するか（0 / 1）。</summary>
             public int IsCollision;
+            /// <summary>拘束の種別。</summary>
             public SPCRJointDynamicsController.ConstraintType Type;
+            /// <summary>一方の端のポイント番号。縦方向の構造拘束では親側。</summary>
             public int IndexA;
+            /// <summary>もう一方の端のポイント番号。縦方向の構造拘束では子側。</summary>
             public int IndexB;
+            /// <summary>拘束の基準長。</summary>
             public float Length;
         }
 
+        /// <summary>シミュレーション中は変更しないコライダーのパラメータ。</summary>
         struct ColliderR
         {
+            /// <summary>自キャラの手を表すビット。手以外は 0。</summary>
             public int SelfHand;
             public float Radius;
             public float RadiusTailScale;
             public float Height;
             public float Friction;
             public bool IsInverseCollider;
+            /// <summary>姿勢の急変の監視対象か（0 / 1）。Settle の太もも持ち上げの対象判定にも使う。</summary>
             public int MonitorPoseSnap;
             public SPCRJointDynamicsCollider.ColliderForce ForceType;
         }
 
+        /// <summary>毎フレーム更新するコライダーの姿勢と、衝突の大まかな判定（ブロードフェーズ）の結果。</summary>
         struct ColliderRW
         {
+            /// <summary>サブステップ時点の位置。球では中心、カプセルでは始点側の端。</summary>
             public Vector3 Position_Current;
+            /// <summary>サブステップ時点の、カプセルの始点から終点へのベクトル。</summary>
             public Vector3 Direction_Current;
+            /// <summary>今回のフレームの Transform の位置。サブステップでは前回の値との間を補間する。</summary>
             public Vector3 Position_CurrentTransform;
+            /// <summary>前回のフレームの Transform の位置。</summary>
             public Vector3 Position_PreviousTransform;
+            /// <summary>今回のフレームの Transform の回転。</summary>
             public Quaternion Direction_CurrentTransform;
+            /// <summary>前回のフレームの Transform の回転。</summary>
             public Quaternion Direction_PreviousTransform;
+            /// <summary>Gizmo 表示用のワールド→ローカル変換行列。</summary>
             public Matrix4x4 WorldToLocal;
+            /// <summary>Gizmo 表示用のローカル境界。</summary>
             public Bounds LocalBounds;
+            /// <summary>余白を含むワールド境界（AABB）の最小値。</summary>
             public Vector3 WorldBoundsMin;
+            /// <summary>余白を含むワールド境界（AABB）の最大値。</summary>
             public Vector3 WorldBoundsMax;
+            /// <summary>スカート全体の境界と重なり、詳細判定の対象になるか（0 / 1）。</summary>
             public int ActiveBroadphase;
+            /// <summary>衝突倍率を適用した半径。</summary>
             public float Radius;
+            /// <summary>このフレームで有効か（0 / 1）。</summary>
             public int Enabled;
         }
 
+        /// <summary>中心・回転・長さから、カプセルの始点と、始点から終点へのベクトルを求める。</summary>
         void ComputeCapsule(Vector3 SrcPos, Quaternion SrcRot, float SrcHeight, out Vector3 Head, out Vector3 Direction)
         {
             var dir = SrcRot * (Vector3.up * SrcHeight);
@@ -157,6 +227,7 @@ namespace SPCR
             Direction = dir;
         }
 
+        /// <summary>中心・回転・長さから、カプセルの始点と終点を求める。</summary>
         void ComputeCapsule_Pos(Vector3 SrcPos, Quaternion SrcRot, float SrcHeight, out Vector3 Head, out Vector3 Tail)
         {
             var dir = SrcRot * (Vector3.up * SrcHeight);
@@ -166,108 +237,168 @@ namespace SPCR
             Tail = head + dir;
         }
 
+        /// <summary>シミュレーション中は変更しない Grabber のパラメータ。</summary>
         struct GrabberR
         {
             public float Radius;
             public float Force;
         }
 
+        /// <summary>毎フレーム更新する Grabber の状態。</summary>
         struct GrabberRW
         {
             public int Enabled;
             public Vector3 Position;
         }
 
+        /// <summary>同時に使える Grab ピンのスロット数。</summary>
         public const int MaxGrabPins = 4;
+        /// <summary>自キャラの左手・右手を表すビット。</summary>
         public const int SelfLeftHand = 1, SelfRightHand = 2;
 
+        /// <summary>Grab ピン 1 スロット分の入力。</summary>
         public struct GrabPinR
         {
+            /// <summary>スロットが有効か（0 / 1）。</summary>
             public int Active;
+            /// <summary>固定するポイントの番号。</summary>
             public int PointIndex;
+            /// <summary>目標のワールド位置。</summary>
             public Vector3 TargetPosition;
+            /// <summary>固定の強さ（0..1）。1 で完全固定。</summary>
             public float Weight;
+            /// <summary>影響範囲で、元の姿勢へ戻す硬さに掛ける倍率（0..1）。</summary>
             public float ReleaseHardnessScale;
+            /// <summary>つかんでいる自キャラの手のビットと、目標の識別番号。</summary>
             public int SelfHand, TargetId;
         }
 
+        /// <summary>角度制限の設定。</summary>
         public struct AngleLimitConfig
         {
+            /// <summary>親子のボーンがなす角の上限（度）。負の値は制限なし。</summary>
             public float angleLimit;
+            /// <summary>親ボーンの現在の向きではなく、元のアニメーション姿勢の向きを基準にするか。</summary>
             public bool limitFromRoot;
         }
 
+        /// <summary>Controller が作成して Job へ渡す拘束テーブル。</summary>
         public sealed class ConstraintTable
         {
+            /// <summary>求解順に並んだ拘束。縦方向の構造拘束は末尾にまとめる。</summary>
             public Constraint[] Edges;
+            /// <summary>縦方向以外の拘束の数（縦方向の開始位置）と、基準長を記録した Rest 世代。</summary>
             public int NonVerticalCount, RestGeneration;
+            /// <summary>Grab の影響を横方向へ伝えるための隣接辺。</summary>
             public Xpbd.Edge[] Horizontal;
+            /// <summary>各チェーンのルートポイントの番号。</summary>
             public int[] Roots;
+            /// <summary>横方向が環状か、横方向の構造拘束を計算するか、縦方向を伸縮しない剛体とみなすか。</summary>
             public bool Loop, ComputeHorizontal, Rigid;
         }
 
+        /// <summary>サブステップ内でポイントごとに使う作業データ。サブステップをまたいで保持するのは <c>Stretch</c> だけ。</summary>
         struct PointWork
         {
+            /// <summary>
+            /// 開始位置・拘束を適用する前の予測位置・Grab による補正・接触による補正・解放に伴う移動。
+            /// 補正量は速度の再構築で取り除く。
+            /// </summary>
             public Vector3 Start, Free, GrabCompensation, ContactCompensation, ReleaseShift;
+            /// <summary>角度制限と可動範囲制限による補正の累積。</summary>
             public Vector3 AngleCompensation, LimitCompensation;
+            /// <summary>押し出し量が最大の接触法線と、それとは向きが異なる中で最大の接触法線。</summary>
             public Vector3 Normal0, Normal1;
+            /// <summary>各接触法線に対応する押し出し量。</summary>
             public float Normal0Mag, Normal1Mag;
+            /// <summary>縦方向の辺の伸び許容状態。</summary>
             public Xpbd.StretchState Stretch;
-            // The applied substep factor q, including intermediate path placements.
+            /// <summary>適用済みのサブステップ係数 q。経路の中間点への配置も含む。</summary>
             public float Drive;
+            /// <summary>Grab または解放による位置補正を受けたか。</summary>
             public bool HasGrabCorrection => Drive > 0f || ReleaseShift.sqrMagnitude > 0f;
+            /// <summary>このポイントからピンまでの残り経路で到達できる距離の下限と上限。</summary>
             public float RemainingMin, RemainingMax;
+            /// <summary>担当する Grab スロット（無ければ -1）と、割当長が完全固定ピンで確定済みか（0 / 1）。</summary>
             public int Slot, Locked;
         }
 
+        /// <summary>Grab ピンの解決状態。</summary>
         struct PinWork
         {
+            /// <summary>有効か・目標どおりに固定できないか・目標が補正されたか・直近に接触したコライダー番号 + 1（無ければ 0）。</summary>
             public int Valid, Missed, Clamped, NormalCollider;
+            /// <summary>補間後の入力目標・解決後の目標・前回の入力目標・直近の接触法線。</summary>
             public Vector3 Raw, Target, PreviousRaw, Normal;
+            /// <summary>前回の入力目標があるか（0 / 1）。</summary>
             public int HasPrevious;
+            /// <summary>実際に適用する固定の強さ。</summary>
             public float Weight;
         }
 
+        /// <summary>サブステップの求解後に残った誤差と診断値。サブステップごとに初期化する。</summary>
         struct Residual
         {
+            /// <summary>可動範囲・Grab ピン・接触・縦方向の最大残差。</summary>
             public float Limit, Pin, Contact, Vertical;
+            /// <summary>角度制限が働いた回数と、代替の回転軸を使った回数。</summary>
             public int AngleHitCount, AngleFallbackCount;
+            /// <summary>角度制限の補正前の最大角度（度）と、補正による最大移動量。</summary>
             public float MaxAngleBefore, MaxAngleShift;
+            /// <summary>緩和・RingAntiTwist・角度制限・接触の各段階の後の、縦方向の最大超過量。</summary>
             public float VResAfterRelax, VResAfterRing, VResAfterAngle, VResAfterContact;
+            /// <summary>再構築した速度の最大値。</summary>
             public float MaxReconstructedSpeed;
         }
 
-        // Only this owner (or an uncommitted pending owner) may dispose the buffers.
+        /// <summary>
+        /// Job が使う全バッファと要素数の所有者。
+        /// バッファを破棄してよいのは、この所有者（または確定前の pending 側の所有者）だけ。
+        /// </summary>
         struct Owned
         {
             public NativeArray<PointR> PointsR;
             public NativeArray<PointRW> PointsRW;
+            /// <summary>ボーンへ適用する位置の一覧。親子の位置を参照するために使う。</summary>
             public NativeArray<Vector3> PointsP2T;
             public NativeArray<Vector3> MovableLimitTargets;
             public NativeArray<Constraint> Constraints;
+            /// <summary>面衝突用の三角形のポイント番号。1 つの四角形につき 6 要素（三角形 2 つ）。</summary>
             public NativeArray<int> SurfaceConstraints;
             public NativeArray<ColliderR> CollidersR;
             public NativeArray<ColliderRW> CollidersRW;
+            /// <summary>P-2b の有効コライダー番号。前半は点用、後半は辺・面用。</summary>
             public NativeArray<int> ActiveColliders;
             public NativeArray<Plane> FlatPlanes;
             public NativeArray<GrabberR> GrabbersR;
             public NativeArray<GrabberRW> GrabbersRW;
             public NativeArray<GrabPinR> GrabPins;
+            /// <summary>非有限値から復帰した回数。</summary>
             public NativeArray<int> NanResetCounter;
             public NativeArray<L1Execution> Execution;
             public NativeArray<L1Pin> TracePins;
+            /// <summary>拘束ごとの XPBD の λ。サブステップごとに 0 へ戻す。</summary>
             public NativeArray<float> ConstraintLambdas;
+            /// <summary>横方向の隣接関係（CSR 形式）の、ポイントごとの開始位置。</summary>
             public NativeArray<int> HorizAdjStart;
+            /// <summary>横方向の隣接関係（CSR 形式）の、隣接ポイント番号。</summary>
             public NativeArray<int> HorizAdjIdx;
+            /// <summary>ポイントが属するチェーンの番号。</summary>
             public NativeArray<int> PointRootIds;
+            /// <summary>影響の伝播と経路の割り当てで使う作業用のポイント番号列。</summary>
             public NativeArray<int> Queue;
+            /// <summary>ポイントごとの Grab の影響状態。</summary>
             public NativeArray<Xpbd.GrabState> States;
             public NativeArray<PointWork> Work;
             public NativeArray<PinWork> Pins;
+            /// <summary>有効な Grab スロットを処理順に並べたもの。</summary>
             public NativeArray<int> Order;
             public NativeArray<Residual> Residuals;
+            /// <summary>ポイント・全拘束・縦方向以外の拘束・横方向の隣接要素・チェーンの数。</summary>
             public int PointCount, ConstraintCount, NonVerticalCount, AdjCount, RootCount;
+            /// <summary>コライダー・面衝突用の番号・平面・Grabber の要素数と、基準長の Rest 世代。</summary>
             public int ColliderCount, SurfaceCount, PlaneCount, GrabberCount, RestGeneration;
+            /// <summary>横方向が環状か、横方向の構造拘束を計算するか、縦方向を伸縮しない剛体とみなすか。</summary>
             public bool Loop, ComputeHorizontal, Rigid;
         }
 
@@ -277,22 +408,37 @@ namespace SPCR
         int _spreadHops = 2;
         int _publishedFrame = -1;
         int _pausedFrame = -1;
+        /// <summary>一時停止中のフレームで、指定スロットの Grab が保持されているか。</summary>
         public bool HasHeldGrab(int slot) => _bInitialized && (uint)slot < MaxGrabPins &&
             _pausedFrame == Time.frameCount && _published[slot].Valid != 0;
         readonly PinWork[] _published = new PinWork[MaxGrabPins];
+        /// <summary>計算結果を公開するたびに進む世代番号。</summary>
         public int GrabGeneration { get; private set; }
+        /// <summary>コライダーに阻まれて適用できなかった可動範囲制限の最大超過量。</summary>
         public float MovableLimitResidual { get; private set; }
+        /// <summary>Grab ピンの目標と実際の位置の最大誤差。</summary>
         public float GrabResidual { get; private set; }
+        /// <summary>接触の補正で解消しきれなかった最大の食い込み量。</summary>
         public float ContactResidual { get; private set; }
+        /// <summary>縦方向の許容長を超えた最大の伸び量。</summary>
         public float VerticalResidual { get; private set; }
+        /// <summary>角度制限が働いた回数。</summary>
         public int AngleHitCount { get; private set; }
+        /// <summary>角度制限で代替の回転軸を使った回数。</summary>
         public int AngleFallbackCount { get; private set; }
+        /// <summary>角度制限の対象となったボーンの、補正前の最大角度（度）。</summary>
         public float MaxAngleBefore { get; private set; }
+        /// <summary>角度制限によるポイントの最大移動量。</summary>
         public float MaxAngleShift { get; private set; }
+        /// <summary>拘束の緩和後の、縦方向の最大超過量。</summary>
         public float VResAfterRelax { get; private set; }
+        /// <summary>RingAntiTwist 適用後の、縦方向の最大超過量。</summary>
         public float VResAfterRing { get; private set; }
+        /// <summary>角度制限後の、縦方向の最大超過量。</summary>
         public float VResAfterAngle { get; private set; }
+        /// <summary>最終接触後の、縦方向の最大超過量。</summary>
         public float VResAfterContact { get; private set; }
+        /// <summary>速度の再構築で求めた最大の速さ。</summary>
         public float MaxReconstructedSpeed { get; private set; }
 
         bool _bInitialized = false;
@@ -316,8 +462,11 @@ namespace SPCR
         AngleLimitConfig _AngleLockConfig;
         float _FakeWaveCounter;
 
+        /// <summary>JobSystem が使える環境でも、シミュレーションをメインスレッドで実行するか。</summary>
         public static bool ForceMainThread = false;
+        /// <summary>P-2a: サブステップ冒頭の重複するブロードフェーズを省略するか。</summary>
         public static bool SkipRedundantInitialBroadphase = true;
+        /// <summary>P-2b: 有効なコライダーだけを事前に列挙して走査するか。</summary>
         public static bool CompactActiveColliders = true;
         private float _lastStepTime;
         private int _lastSubSteps;
@@ -329,21 +478,27 @@ namespace SPCR
         private System.Collections.Generic.List<RaisedCapsuleInfo> _settleRaisedCapsules = new System.Collections.Generic.List<RaisedCapsuleInfo>();
         private bool[] _settleResolved;
 
+        /// <summary>Settle で持ち上げ対象とする、水平に近い太もものカプセルの情報。</summary>
         private struct RaisedCapsuleInfo
         {
+            /// <summary>腰の中心に近い側の端。</summary>
             public Vector3 HipEnd;
+            /// <summary>腰の中心から遠い側の端。</summary>
             public Vector3 KneeEnd;
+            /// <summary>腰側の端から膝側の端へ向かう水平方向の単位ベクトル。</summary>
             public Vector3 ThighHorizDir;
             public float Radius;
             public float TailScale;
         }
 
+        /// <summary>全成分が有限値か。</summary>
         static bool IsFinite(Vector3 v)
         {
             return !float.IsNaN(v.x) && !float.IsNaN(v.y) && !float.IsNaN(v.z)
                 && !float.IsInfinity(v.x) && !float.IsInfinity(v.y) && !float.IsInfinity(v.z);
         }
 
+        /// <summary>ルートと先頭付近のポイントの状態をまとめた、デバッグ用の文字列を返す。計算中は待たずにその旨を返す。</summary>
         public string GetDebugTelemetry()
         {
             if (_scheduled) return "Simulation pending";
@@ -371,11 +526,21 @@ namespace SPCR
                 tipR.Gravity.x, tipR.Gravity.y, tipR.Gravity.z, tipR.Hardness, _AngleLockConfig.angleLimit, cstCount, rootBoneName);
         }
 
+        /// <summary>姿勢の急変を検出したか（理由は返さない）。</summary>
         public bool DetectPoseSnap(Transform rootTransform, float maxRootDist, float maxRootAngleDeg, float maxColliderAngleDeg)
         {
             return DetectPoseSnap(rootTransform, maxRootDist, maxRootAngleDeg, maxColliderAngleDeg, out _);
         }
 
+        /// <summary>
+        /// ルートの移動・回転、または監視対象のカプセル軸の回転がしきい値を超えたかを判定する。
+        /// 直前の Settle から 0.35 秒以内は検出しない。
+        /// </summary>
+        /// <param name="rootTransform">ルートの Transform。</param>
+        /// <param name="maxRootDist">ルートの移動距離のしきい値。0 以下は判定しない。</param>
+        /// <param name="maxRootAngleDeg">ルートの回転角のしきい値（度）。0 以下は判定しない。</param>
+        /// <param name="maxColliderAngleDeg">カプセル軸の回転角のしきい値（度）。0 以下は判定しない。</param>
+        /// <param name="reason">検出または抑止の理由。</param>
         internal bool DetectPoseSnap(Transform rootTransform, float maxRootDist, float maxRootAngleDeg,
             float maxColliderAngleDeg, out L1Reason reason)
         {
@@ -425,6 +590,19 @@ namespace SPCR
         /// <summary>true の場合 Settle の太もも持ち上げ（unbury）パスを抑止する。</summary>
         public bool DisableUnbury;
 
+        /// <summary>
+        /// 現在の姿勢に合わせて布を落ち着かせ、結果を即座にボーンへ適用する。
+        /// 初期姿勢への復元、コライダーの同期、太ももに埋まったポイントの持ち上げ、減衰付きの反復計算を、すべてメインスレッドで行う。
+        /// </summary>
+        /// <param name="rootTransform">ルートの Transform。</param>
+        /// <param name="settleSteps">反復回数（1..60 に制限）。持ち上げ対象が無い場合は最大 8 回。</param>
+        /// <param name="flareAngleDeg">追加の持ち上げ量を決める角度（度）。</param>
+        /// <param name="settleDamping">反復中の移動量に掛ける減衰率（0.3..0.98 に制限）。</param>
+        /// <param name="normalStepTime">最後の 1 回で使う、通常時のサブステップ時間（秒）。</param>
+        /// <param name="enableSurfaceCollision">面衝突を行うか。</param>
+        /// <param name="collisionScale">コライダー半径の倍率。</param>
+        /// <param name="relaxation">拘束緩和の反復回数。最後の 1 回以外は 3 以上にする。</param>
+        /// <param name="ringAntiTwist">腰まわりのねじれを打ち消す強さ。</param>
         public void Settle(
             Transform rootTransform,
             int settleSteps,
@@ -447,7 +625,7 @@ namespace SPCR
             for (int i = 0; i < MaxGrabPins; ++i) _owned.Pins[i] = default;
             for (int i = 0; i < _owned.PointCount; ++i) _owned.Work[i] = default;
 
-            // 1. Restore initial local transforms (except scale) so fixed roots and rest positions reflect current character pose
+            // 1. 初期ローカル姿勢（スケールを除く）へ戻し、固定ルートと Rest 位置へ現在のキャラ姿勢を反映する
             if (_PointTransforms != null && _owned.PointsR.IsCreated)
             {
                 for (int i = 0; i < _owned.PointCount; ++i)
@@ -460,7 +638,7 @@ namespace SPCR
                 }
             }
 
-            // 2. Capture current transform positions
+            // 2. 現在の Transform の位置を取得する
             for (int i = 0; i < _owned.PointCount; ++i)
             {
                 Vector3 pos = _PointTransforms[i] != null ? _PointTransforms[i].position : Vector3.zero;
@@ -473,7 +651,7 @@ namespace SPCR
                 _owned.PointsRW[i] = ptRW;
             }
 
-            // 3. Sync colliders, flat planes, and movable limit targets
+            // 3. コライダー・平面・可動範囲の基準位置を同期する
             if (_RefColliders != null && _owned.CollidersR.IsCreated && _owned.CollidersRW.IsCreated)
             {
                 int len = Mathf.Min(_RefColliders.Length, ColliderCount);
@@ -525,7 +703,7 @@ namespace SPCR
                 _owned.MovableLimitTargets[i] = limitTarget.position;
             }
 
-            // 4. Compute waist center & skirt up axis from fixed roots and first child segments
+            // 4. 固定ルートと最初の子までの区間から、腰の中心とスカートの上方向を求める
             Vector3 waistCenter = Vector3.zero;
             int fixedCount = 0;
             Vector3 restDownSum = Vector3.zero;
@@ -558,7 +736,7 @@ namespace SPCR
             bool allowLift = Vector3.Dot(skirtUp, Vector3.up) > 0.25f;
             Vector3 upAxis = allowLift ? Vector3.up : skirtUp;
 
-            // 5. Collect raised/horizontal thigh-like capsules (tilted > ~41 deg from vertical)
+            // 5. 持ち上がった（鉛直から約 41 度を超えて傾いた）太もも状のカプセルを集める
             _settleRaisedCapsules.Clear();
             if (allowLift && !DisableUnbury && _owned.CollidersR.IsCreated && _owned.CollidersRW.IsCreated)
             {
@@ -596,7 +774,7 @@ namespace SPCR
                 }
             }
 
-            // 6. Rest-preserving directional unbury (no distortion when standing in T-pose)
+            // 6. Rest 形状を保ったまま、方向を考慮して埋まりを解消する（T ポーズで立っているときは変形させない）
             int steps;
             float settleStepTime;
             if (_settleRaisedCapsules.Count == 0)
@@ -700,7 +878,7 @@ namespace SPCR
                 settleStepTime = 0.020f;
             }
 
-            // 7. Synchronously settle cloth onto colliders with gravity + damped Verlet
+            // 7. 重力と減衰付き Verlet 積分で、布をコライダーの上へ同期的に落ち着かせる
             float clampedDamping = Mathf.Clamp(settleDamping, 0.3f, 0.98f);
             float clampedColScale = Mathf.Clamp01(collisionScale);
             int settleRelax = Mathf.Max(3, relaxation);
@@ -736,7 +914,7 @@ namespace SPCR
                 job.Execute();
             }
 
-            // 7. Zero residual velocity and apply settled pose immediately to transforms
+            // 8. 残った速度を 0 にし、落ち着いた姿勢を即座に Transform へ適用する
             for (int i = 0; i < _owned.PointCount; ++i)
             {
                 var ptRW = _owned.PointsRW[i];
@@ -766,11 +944,25 @@ namespace SPCR
             if (_tracing) CompleteTrace();
         }
 
+        /// <summary>初期化済みか。</summary>
         public bool IsInitialized => _bInitialized;
+        /// <summary>拘束の数。</summary>
         public int ConstraintCount => _owned.ConstraintCount;
+        /// <summary>ポイントの数。</summary>
         public int PointCount => _owned.PointCount;
+        /// <summary>コライダーの数。</summary>
         public int ColliderCount => _owned.ColliderCount;
 
+        /// <summary>指定番号のコライダーの寸法・摩擦・有効状態などを更新する。実行中の Job があれば完了を待つ。</summary>
+        /// <param name="index">コライダー番号。</param>
+        /// <param name="radius">始点側の端の半径。</param>
+        /// <param name="height">カプセルの軸の長さ（球なら 0）。</param>
+        /// <param name="friction">摩擦係数。</param>
+        /// <param name="isInverse">内外を反転したコライダーか。</param>
+        /// <param name="forceType">面衝突時の押し出し方向の強制方法。</param>
+        /// <param name="enabled">このグループで有効にするか。</param>
+        /// <param name="radiusTailScale">終点側の端の半径倍率。</param>
+        /// <param name="selfHand">自キャラの手を表すビット。手以外は 0。</param>
         public void UpdateColliderParams(int index, float radius, float height, float friction, bool isInverse, SPCRJointDynamicsCollider.ColliderForce forceType, bool enabled, float radiusTailScale = 1.0f, int selfHand = 0)
         {
             if (!_bInitialized || !_owned.CollidersR.IsCreated || !_owned.CollidersRW.IsCreated) return;
@@ -792,6 +984,7 @@ namespace SPCR
             _ColliderGroupEnabled[index] = enabled ? (byte)1 : (byte)0;
         }
 
+        /// <summary>指定したポイントを元のアニメーション位置へ寄せる割合を設定する。</summary>
         public void SetPointDynamicsRatio(int Index, float Ratio)
         {
             if (!_bInitialized) return;
@@ -803,6 +996,7 @@ namespace SPCR
             _owned.PointsR[Index] = ptR;
         }
 
+        /// <summary>全ポイントの重力を、深さ別の倍率を保って更新する。</summary>
         public void SetGravityInPlace(Vector3 gravity)
         {
             if (!_bInitialized || !_owned.PointsR.IsCreated) return;
@@ -816,6 +1010,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>全ポイントの横方向の伸び剛性を更新する。0..1 に制限し、非有限値は 0.65 とする。</summary>
         public void SetHorizontalTensionInPlace(float value)
         {
             if (!_bInitialized) return;
@@ -829,6 +1024,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>全ポイントの横方向の縮み剛性を更新する。0..1 に制限し、非有限値は 0.45 とする。</summary>
         public void SetHorizontalCompressionInPlace(float value)
         {
             if (!_bInitialized) return;
@@ -842,6 +1038,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>Grab の最大到達倍率（1..1.3）と横方向の伝播ホップ数（0..3）を設定する。</summary>
         public void SetGrabGlobalTuning(float reachScale, int spreadHops)
         {
             _reachScale = float.IsNaN(reachScale) || float.IsInfinity(reachScale)
@@ -849,12 +1046,14 @@ namespace SPCR
             _spreadHops = Mathf.Clamp(spreadHops, 0, 3);
         }
 
+        /// <summary>両方の入力が有効で、同じポイント・目標・手を指しているか。</summary>
         static bool SameTarget(GrabPinR a, GrabPinR b)
         {
             return a.Active != 0 && b.Active != 0 && a.PointIndex == b.PointIndex &&
                 a.TargetId == b.TargetId && a.SelfHand == b.SelfHand;
         }
 
+        /// <summary>ピンの対象が変わった場合に、前回の解決状態と公開済みの結果を破棄する。目標位置だけの変更では破棄しない。</summary>
         public void InvalidatePin(int slot, GrabPinR old, GrabPinR next)
         {
             if (!_bInitialized || SameTarget(old, next) || (old.Active == 0 && next.Active == 0)) return;
@@ -863,6 +1062,7 @@ namespace SPCR
             _published[slot] = default;
         }
 
+        /// <summary>Job の計算結果（ピンと残差）を外部から読める値へ公開し、世代番号を進める。</summary>
         void Publish()
         {
             for (int i = 0; i < MaxGrabPins; ++i) _published[i] = _owned.Pins[i];
@@ -871,6 +1071,7 @@ namespace SPCR
             _publishedFrame = Time.frameCount;
         }
 
+        /// <summary>残差と診断値を公開プロパティへ反映する。</summary>
         void PublishResiduals(Residual residual)
         {
             MovableLimitResidual = residual.Limit;
@@ -888,6 +1089,13 @@ namespace SPCR
             MaxReconstructedSpeed = residual.MaxReconstructedSpeed;
         }
 
+        /// <summary>公開済みの Grab ピンの入力目標と解決後の目標を取得する。</summary>
+        /// <param name="slot">スロット番号。</param>
+        /// <param name="rawTarget">補間後の入力目標位置。</param>
+        /// <param name="resolvedTarget">到達範囲と接触を反映した目標位置。</param>
+        /// <param name="valid">ピンが有効か。</param>
+        /// <param name="allowPreviousFrame">前フレームに公開した結果も許可するか。</param>
+        /// <returns>利用できる結果がある場合は true。</returns>
         public bool TryGetGrabPinDebugInfo(int slot, out Vector3 rawTarget, out Vector3 resolvedTarget,
             out bool valid, bool allowPreviousFrame = false)
         {
@@ -904,6 +1112,7 @@ namespace SPCR
             return true;
         }
 
+        /// <summary>全スロットの Grab ピン入力を更新する。不足するスロットは解除する。</summary>
         public void SetGrabPins(GrabPinR[] pins)
         {
             if (!_bInitialized || !_owned.GrabPins.IsCreated) return;
@@ -923,17 +1132,20 @@ namespace SPCR
         }
 
 
+        /// <summary>0 で初期化した永続バッファを確保する。長さ 0 でも 1 要素を確保する。</summary>
         static NativeArray<T> Allocate<T>(int length) where T : struct
         {
             return new NativeArray<T>(Math.Max(1, length), Allocator.Persistent, NativeArrayOptions.ClearMemory);
         }
 
+        /// <summary>確保済みのバッファを破棄し、変数を既定値へ戻す。</summary>
         static void DisposeOne<T>(ref NativeArray<T> array) where T : struct
         {
             if (array.IsCreated) array.Dispose();
             array = default;
         }
 
+        /// <summary>所有する全バッファを破棄し、要素数も含めて既定値へ戻す。</summary>
         static void DisposeOwned(ref Owned p)
         {
             DisposeOne(ref p.PointsR);
@@ -965,6 +1177,14 @@ namespace SPCR
             p = default;
         }
 
+        /// <summary>拘束テーブル以外のバッファを、指定した要素数で確保する。</summary>
+        /// <param name="p">確保先。</param>
+        /// <param name="n">ポイント数。</param>
+        /// <param name="movable">可動範囲の基準 Transform の数。</param>
+        /// <param name="surfaces">面衝突用の番号の要素数。</param>
+        /// <param name="colliders">コライダー数。</param>
+        /// <param name="planes">平面の数。</param>
+        /// <param name="grabbers">Grabber の数。</param>
         static void AllocatePoints(ref Owned p, int n, int movable, int surfaces, int colliders, int planes, int grabbers)
         {
             p.PointCount = n;
@@ -995,6 +1215,7 @@ namespace SPCR
             p.Residuals = Allocate<Residual>(1);
         }
 
+        /// <summary>確定前の拘束テーブル。構築に成功した後で <see cref="Owned"/> 側と入れ替える。</summary>
         struct TablePending
         {
             public NativeArray<Constraint> Constraints;
@@ -1006,6 +1227,7 @@ namespace SPCR
             public bool Loop, ComputeHorizontal, Rigid;
         }
 
+        /// <summary>確定前または入れ替え後の拘束テーブルを破棄する。</summary>
         static void DisposeTable(ref TablePending t)
         {
             DisposeOne(ref t.Constraints);
@@ -1016,6 +1238,10 @@ namespace SPCR
             t = default;
         }
 
+        /// <summary>
+        /// 拘束・λ・チェーン番号・横方向の隣接関係（CSR）を検証しながら構築する。
+        /// 番号の範囲、縦方向の並び順、親が先になる順序などが不正な場合は <see cref="ArgumentException"/> を投げる。
+        /// </summary>
         static void BuildTablePending(ref TablePending t, NativeArray<PointR> pointsR, NativeArray<int> surfaceConstraints,
             int n, int surfaceCount, ConstraintTable table)
         {
@@ -1075,6 +1301,7 @@ namespace SPCR
             for (int i = 0; i < t.AdjCount; ++i) t.HorizAdjIdx[i] = idx[i];
         }
 
+        /// <summary>新規の <see cref="Owned"/> へ拘束テーブルを構築する。途中で失敗した場合は、確保したバッファを破棄する。</summary>
         static void BuildTable(ref Owned p, ConstraintTable table)
         {
             var t = new TablePending();
@@ -1099,6 +1326,7 @@ namespace SPCR
             finally { DisposeTable(ref t); }
         }
 
+        /// <summary>構築済みの拘束テーブルを現在のテーブルと入れ替え、公開済みの結果を消去する。古いテーブルは <paramref name="pending"/> へ移る。</summary>
         void SwapTable(ref TablePending pending)
         {
             var old = new TablePending
@@ -1128,6 +1356,7 @@ namespace SPCR
             PublishResiduals(default);
         }
 
+        /// <summary>構築済みの全バッファを現在のものと入れ替え、初期化世代を進める。古いバッファは <paramref name="pending"/> へ移る。</summary>
         void SwapOwned(ref Owned pending)
         {
             RetireTrace();
@@ -1140,6 +1369,7 @@ namespace SPCR
             PublishResiduals(default);
         }
 
+        /// <summary>入力データの調整値を <see cref="PointR"/> へ写す。初期姿勢・親までの長さ・ForceFadeRatio は変更しない。</summary>
         static PointR Parameters(Point src, PointR ptR)
         {
             ptR.Parent = src.Parent;
@@ -1174,6 +1404,20 @@ namespace SPCR
             return ptR;
         }
 
+        /// <summary>
+        /// 全バッファを新しく構築して初期化する。構築に成功した時点で一括して入れ替えるため、途中で失敗しても現在の状態は変わらない。
+        /// </summary>
+        /// <param name="RootBone">ルートの Transform。</param>
+        /// <param name="Points">ポイントの入力データ。</param>
+        /// <param name="PointTransforms">各ポイントの Transform。</param>
+        /// <param name="MovableLimitTargetTransforms">可動範囲の基準 Transform。</param>
+        /// <param name="Constraints">拘束テーブル。</param>
+        /// <param name="Colliders">衝突対象のコライダー。</param>
+        /// <param name="Grabbers">ポイントを引き寄せる Grabber。</param>
+        /// <param name="FlatPlanes">ポイントを留める平面の Transform。</param>
+        /// <param name="SurfaceConstraints">面衝突用の四角形。</param>
+        /// <param name="AngleLockConfig">角度制限の設定。</param>
+        /// <returns>初期化に成功した場合は true。</returns>
         public bool Initialize(
             Transform RootBone,
             Point[] Points, Transform[] PointTransforms, Transform[] MovableLimitTargetTransforms,
@@ -1306,6 +1550,7 @@ namespace SPCR
             finally { DisposeOwned(ref pending); }
         }
 
+        /// <summary>実行中の Job を待ってからボーンを初期ローカル姿勢へ戻し、全バッファを破棄する。</summary>
         public void Uninitialize()
         {
             if (!_bInitialized && !_retiring) return;
@@ -1339,6 +1584,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>実行中の Job の完了を待つ。JobSystem を使わない環境では何もしない。</summary>
         void WaitJob()
         {
 #if ENABLE_JOBSYSTEM
@@ -1348,6 +1594,9 @@ namespace SPCR
 #endif//ENABLE_JOBSYSTEM
         }
 
+        /// <summary>拘束テーブルを差し替え、ポイントとコライダーの状態を現在の Transform へリセットする。速度・Grab の解決状態・伸び許容は消去する。</summary>
+        /// <param name="table">現在の Rest 世代と一致する拘束テーブル。</param>
+        /// <param name="pins">設定し直す Grab ピンの入力。</param>
         public void Reset(ConstraintTable table, GrabPinR[] pins)
         {
             if (!_bInitialized) return;
@@ -1422,6 +1671,10 @@ namespace SPCR
             finally { DisposeTable(ref pending); }
         }
 
+        /// <summary>
+        /// 接続関係を変えずに、ポイントの調整値・角度制限・拘束テーブルを更新する。
+        /// ポイント数・親子関係・深さ・可動重み・Rest 世代のいずれかが変わっている場合は <see cref="ArgumentException"/> を投げる。
+        /// </summary>
         public void UpdateRuntimeParameters(Point[] points, AngleLimitConfig angles, ConstraintTable table)
         {
             if (!_bInitialized) return;
@@ -1444,7 +1697,7 @@ namespace SPCR
                 SwapTable(ref pending);
                 for (int i = 0; i < n; ++i)
                 {
-                    // ParentLength belongs to the captured rest generation.
+                    // ParentLength は、記録済みの Rest 世代に属する値なので変更しない。
                     _owned.PointsR[i] = Parameters(points[i], _owned.PointsR[i]);
                 }
                 _AngleLockConfig = angles;
@@ -1452,6 +1705,10 @@ namespace SPCR
             finally { DisposeTable(ref pending); }
         }
 
+        /// <summary>新しい Rest 世代の基準長へ更新する。伸び許容状態は、以前の長さを引き継ぐように換算する。古い世代の要求は無視する。</summary>
+        /// <param name="restPositions">Rest 姿勢でのポイント位置。</param>
+        /// <param name="parentLengths">Rest 姿勢での親までの長さ。</param>
+        /// <param name="restGeneration">Rest 世代番号。</param>
         public void RefreshConstraintLengths(Vector3[] restPositions, float[] parentLengths, int restGeneration)
         {
             WaitJob();
@@ -1460,7 +1717,7 @@ namespace SPCR
             for (int i = 0; i < _owned.PointCount; ++i)
             {
                 var pt = _owned.PointsR[i];
-                // Same-target raw samples are world positions, independent of rest length.
+                // 同じ対象の入力目標はワールド位置なので、Rest 長の変更には影響されない。
                 if (pt.ParentLength != parentLengths[i] && pt.Weight > 0f && pt.Parent >= 0)
                 {
                     var w = _owned.Work[i];
@@ -1482,6 +1739,7 @@ namespace SPCR
             _publishedFrame = -1;
         }
 
+        /// <summary>所有するバッファ・要素数・共通設定をシミュレーション Job へ割り当てる。</summary>
         void BindSolverArrays(ref JobExecuteSimulation job)
         {
             job.PointsR = _owned.PointsR;
@@ -1528,6 +1786,7 @@ namespace SPCR
             job.UseCompactColliders = CompactActiveColliders;
         }
 
+        /// <summary>可動範囲の基準位置を取得し、全ボーンを初期ローカル姿勢へ戻す。</summary>
         public void TransformInitialize()
         {
             if (!_bInitialized) return;
@@ -1547,11 +1806,13 @@ namespace SPCR
             }
         }
 
+        /// <summary>初期化処理の完了を待つ。</summary>
         public void WaitInitialize()
         {
             WaitJob();
         }
 
+        /// <summary>アニメーション適用後のボーン位置を取得し、前回の位置を履歴へ移す。</summary>
         public void PreSimulation()
         {
             if (!_bInitialized) return;
@@ -1564,6 +1825,24 @@ namespace SPCR
             }
         }
 
+        /// <summary>
+        /// 平面・Grabber・コライダーの状態を同期し、1 フレーム分のシミュレーションを開始する。
+        /// JobSystem が有効ならスケジュールだけを行い、無効またはメインスレッド指定時はその場で実行する。
+        /// </summary>
+        /// <param name="RootTransform">ルートの Transform。</param>
+        /// <param name="RootSlideLimit">今回許容するルートの移動量。負の値は制限なし。</param>
+        /// <param name="RootRotateLimit">今回許容するルートの回転角（度）。負の値は制限なし。</param>
+        /// <param name="StepTime">進める時間（秒）。0 以下は一時停止として扱う。</param>
+        /// <param name="SubSteps">サブステップ数。</param>
+        /// <param name="WindForce">風力。</param>
+        /// <param name="EnableSurfaceCollision">面衝突を行うか。</param>
+        /// <param name="BlendRatio">アニメーションへのブレンド率。</param>
+        /// <param name="IsFakeWave">擬似波を加えるか。</param>
+        /// <param name="FakeWaveSpeed">擬似波の速さ。</param>
+        /// <param name="FakeWavePower">擬似波の振幅。</param>
+        /// <param name="CollisionScale">コライダー半径の倍率。</param>
+        /// <param name="Relaxation">拘束緩和の反復回数。</param>
+        /// <param name="RingAntiTwist">腰まわりのねじれを打ち消す強さ。0 なら行わない。</param>
         public void Simulation(
             Transform RootTransform,
             float RootSlideLimit, float RootRotateLimit,
@@ -1593,7 +1872,7 @@ namespace SPCR
                 _FakeWaveCounter += FakeWaveSpeed * StepTime;
             }
 
-            // Plane
+            // 平面
             for (int i = 0; i < _FlatPlanesTransform?.Length; ++i)
             {
                 var flatPlane = _FlatPlanesTransform[i];
@@ -1603,7 +1882,7 @@ namespace SPCR
                 _owned.FlatPlanes[i] = plane;
             }
 
-            // Grabber
+            // Grabber（ポイントを引き寄せる球）
             {
                 for (int i = 0; i < _RefGrabbers.Length; ++i)
                 {
@@ -1622,7 +1901,7 @@ namespace SPCR
                 }
             }
 
-            // Collider
+            // コライダー
             {
                 for (int i = 0; i < _RefColliders.Length; ++i)
                 {
@@ -1646,7 +1925,7 @@ namespace SPCR
                 JobSchedule(_CollidersTransforms, Job);
             }
 
-            // Simulation
+            // シミュレーション
             {
                 var RootPosition = RootTransform.position;
                 var RootRotation = RootTransform.rotation;
@@ -1705,6 +1984,10 @@ namespace SPCR
             }
         }
 
+        /// <summary>
+        /// 1 フレーム分の全サブステップを実行するシミュレーション Job。
+        /// 各サブステップで、予測位置の計算、Grab ピンの解決、XPBD 拘束と接触の緩和、RingAntiTwist、角度制限、最終接触、可動範囲制限、速度の再構築を順に行う。
+        /// </summary>
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
@@ -1715,7 +1998,9 @@ namespace SPCR
             : Job, Xpbd.IGrabBuffers
 #endif//ENABLE_JOBSYSTEM
         {
+            /// <summary>一時停止中か。物理計算を行わず、ルートの移動と回転だけを全体へ反映する。</summary>
             [ReadOnly] public bool IsPaused;
+            /// <summary>進める時間（秒）。実行中にサブステップ 1 回分の時間へ書き換える。</summary>
             [ReadOnly] public float StepTime;
             [ReadOnly] public int SubSteps;
             [ReadOnly] public Vector3 RootPosition;
@@ -1728,6 +2013,7 @@ namespace SPCR
             public NativeArray<ColliderRW> CollidersRW;
             [ReadOnly] public NativeArray<ColliderR> CollidersR;
             public NativeArray<int> ActiveColliders;
+            /// <summary>コライダー半径の倍率。</summary>
             [ReadOnly] public float CollisionScale;
 
             public NativeArray<Vector3> PointsP2T;
@@ -1746,6 +2032,7 @@ namespace SPCR
             [ReadOnly] public int Relaxation;
             [ReadOnly] public NativeArray<Constraint> Constraints;
 
+            /// <summary>アニメーションへのブレンド率。</summary>
             [ReadOnly] public float BlendRatio;
             [ReadOnly] public bool IsFakeWave;
             [ReadOnly] public float FakeWaveSpeed;
@@ -1754,23 +2041,32 @@ namespace SPCR
             [ReadOnly] public AngleLimitConfig AngleLockConfig;
             [ReadOnly] public int MaxPointDepth;
             [ReadOnly] public float RingAntiTwist;
+            /// <summary>Settle の途中の反復か。元の姿勢への復元と Grabber を止め、移動量を減衰させる。</summary>
             [ReadOnly] public bool IsSettleMode;
+            /// <summary>Settle の途中でも角度制限を適用するか。</summary>
             [ReadOnly] public bool AllowAngleLimitInSettle;
             [ReadOnly] public float SettleDamping;
+            /// <summary>前回のサブステップ時間（秒）。最初のサブステップで速度を換算するために使う。</summary>
             [ReadOnly] public float PreviousStepTime;
+            /// <summary>診断値を記録するか。</summary>
             [ReadOnly] public bool Trace;
+            /// <summary>P-2a: サブステップ冒頭の重複するブロードフェーズを省略するか。</summary>
             [ReadOnly] public bool SkipInitialBroadphase;
+            /// <summary>P-2b: 有効なコライダーだけを事前に列挙して走査するか。</summary>
             [ReadOnly] public bool UseCompactColliders;
             public NativeArray<L1Execution> Execution;
             public NativeArray<L1Pin> TracePins;
             public NativeArray<int> NanResetCounter;
             public int PointCount, ConstraintCount, NonVerticalCount, RootCount;
             public int ColliderCount, SurfaceCount, PlaneCount, GrabberCount;
+            /// <summary>Grab の影響を伝える横方向のホップ数と、Settle の総反復回数（通常時は 0）。</summary>
             public int SpreadHops, SettleSteps;
+            /// <summary>Grab 時に許容する、自然長に対する最大到達倍率。</summary>
             public float ReachScale;
             public bool Loop, ComputeHorizontal, Rigid;
             public NativeArray<float> ConstraintLambdas;
             [ReadOnly] public NativeArray<int> HorizAdjStart, HorizAdjIdx, PointRootIds;
+            /// <summary>作業用のポイント番号列と、有効な Grab スロットの処理順。</summary>
             public NativeArray<int> Queue, Order;
             public NativeArray<Xpbd.GrabState> States;
             public NativeArray<PointWork> Work;
@@ -1783,24 +2079,37 @@ namespace SPCR
             int _traceActiveColliders, _traceBroadphasePassed;
             int _tracePointContacts, _traceEdgeContacts, _traceFaceContacts;
 
+            /// <summary>P-2b の列挙処理へ Job のバッファを渡すアダプタ。</summary>
             struct ColliderCompactAdapter : IColliderCompactSource
             {
                 public NativeArray<ColliderR> CollidersR;
                 public NativeArray<ColliderRW> CollidersRW;
                 public NativeArray<int> ActiveColliders;
+                /// <summary>コライダーが有効か。</summary>
                 public bool IsEnabled(int index) => CollidersRW[index].Enabled != 0;
+                /// <summary>自キャラの手のコライダーか。</summary>
                 public bool IsSelfHand(int index) => CollidersR[index].SelfHand != 0;
+                /// <summary>内外を反転したコライダーか。</summary>
                 public bool IsInverse(int index) => CollidersR[index].IsInverseCollider;
+                /// <summary>バッファの指定位置へコライダー番号を書き込む。</summary>
                 public void Write(int offset, int colliderIndex) => ActiveColliders[offset] = colliderIndex;
             }
 
+            /// <summary>親のポイント番号を返す。固定点は -1 とする。</summary>
             public int Parent(int i) => PointsR[i].Weight > 0 ? PointsR[i].Parent : -1;
+            /// <summary>所属するチェーンの番号を返す。</summary>
             public int RootId(int i) => PointRootIds[i];
+            /// <summary>横方向の CSR 隣接リストの開始位置を返す。</summary>
             public int Start(int i) => HorizAdjStart[i];
+            /// <summary>横方向の CSR 隣接リストの指定位置にあるポイント番号を返す。</summary>
             public int Neighbor(int j) => HorizAdjIdx[j];
+            /// <summary>探索キューの指定位置にあるポイント番号を返す。</summary>
             public int Queued(int i) => Queue[i];
+            /// <summary>探索キューの指定位置へポイント番号を書き込む。</summary>
             public void Enqueue(int i, int point) => Queue[i] = point;
+            /// <summary>ポイントの Grab の影響状態。</summary>
             public Xpbd.GrabState this[int i] { get => States[i]; set => States[i] = value; }
+            /// <summary>影響の伝播に使うピンを返す。無効なスロットのポイント番号は -1 とする。</summary>
             public Xpbd.Pin GetPin(int i)
             {
                 var pin = GrabPins[i];
@@ -1816,8 +2125,10 @@ namespace SPCR
             {
                 Execute();
             }
+            /// <summary>ルートの急な移動と回転の吸収量を求めた後、全サブステップを順に計算する。</summary>
             public void Execute()
 #else//ENABLE_JOBSYSTEM
+            /// <summary>ルートの急な移動と回転の吸収量を求めた後、全サブステップを順に計算する。</summary>
             public void Execute()
 #endif//ENABLE_JOBSYSTEM
             {
@@ -1880,10 +2191,8 @@ namespace SPCR
                     Vector3 RotateAxis;
                     RootDeltaRotation.ToAngleAxis(out TempAngle, out RotateAxis);
 
-                    /*
-                     * Fixed in 2022.1.X
-                     * QUATERNION TOANGLEAXIS DOES NOT DEAL WITH SINGULARITY AT (0, 0, 0, -1)
-                    */
+                    // Unity 2022.1.X で修正済みの問題への対処。
+                    // Quaternion.ToAngleAxis は (0, 0, 0, -1) の特異点を扱えない。
                     if (float.IsNaN(RotateAxis.x) || float.IsNaN(RotateAxis.y) || float.IsNaN(RotateAxis.z) ||
                         float.IsInfinity(RotateAxis.x) || float.IsInfinity(RotateAxis.y) || float.IsInfinity(RotateAxis.z))
                     {
@@ -1968,7 +2277,7 @@ namespace SPCR
                             residual.VResAfterAngle = ComputeMaxVerticalResidual();
                             Residuals[0] = residual;
                         }
-                        // Final contacts use individual AABBs, even outside the initial skirt bounds.
+                        // 最終接触では、最初に求めたスカート全体の境界の外にあっても、個別の AABB で判定する。
                         if (EnableSurfaceCollision) JobSurfaceCollision();
                         JobPointColliderUpdate(true);
                         if (Trace) TraceStretch(true);
@@ -1999,6 +2308,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>2 つの AABB が重なるか（接する場合を含む）。</summary>
             static bool OverlapsAABB(Vector3 minA, Vector3 maxA, Vector3 minB, Vector3 maxB)
             {
                 return minA.x <= maxB.x && maxA.x >= minB.x
@@ -2006,6 +2316,7 @@ namespace SPCR
                     && minA.z <= maxB.z && maxA.z >= minB.z;
             }
 
+            /// <summary>点が AABB の内側または境界上にあるか。</summary>
             static bool PointInAABB(Vector3 p, Vector3 minB, Vector3 maxB)
             {
                 return p.x >= minB.x && p.x <= maxB.x
@@ -2013,6 +2324,7 @@ namespace SPCR
                     && p.z >= minB.z && p.z <= maxB.z;
             }
 
+            /// <summary>全ポイントの衝突半径の最大値を返す。</summary>
             float ComputeMaxPointRadius()
             {
                 float maxPointRadius = 0.0f;
@@ -2023,6 +2335,7 @@ namespace SPCR
                 return maxPointRadius;
             }
 
+            /// <summary>全ポイントの現在位置と元のアニメーション位置を囲み、余白を加えた境界を求める。</summary>
             void ComputeSkirtBroadphaseBounds(out Vector3 minB, out Vector3 maxB, out float maxPointRadius)
             {
                 maxPointRadius = 0.0f;
@@ -2051,6 +2364,7 @@ namespace SPCR
                 maxB += margin;
             }
 
+            /// <summary>スカート全体の境界と重なるコライダーを、詳細判定の対象として記録する。反転コライダーは、有効なら常に対象とする。</summary>
             void RefreshBroadphase(Vector3 min, Vector3 max)
             {
                 for (int i = 0; i < ColliderCount; ++i)
@@ -2063,6 +2377,12 @@ namespace SPCR
                 }
             }
 
+            /// <summary>
+            /// 段ごとに Rest 姿勢からの平均的なねじれ角を求め、スカートの下方向の軸まわりに打ち消す。
+            /// Grab の影響が強いポイントほど補正を弱める。固定点が 4 未満の場合は行わない。
+            /// </summary>
+            /// <param name="StepDelta">フレーム内の補間位置（0..1）。</param>
+            /// <param name="strength">打ち消す割合（0..1）。</param>
             void ApplyRingAntiTwist(float StepDelta, float strength)
             {
                 Vector3 waistCenter = Vector3.zero;
@@ -2140,13 +2460,13 @@ namespace SPCR
                                 var rotCur = Quaternion.AngleAxis(angle, axis);
                                 var rotPrev = Quaternion.AngleAxis(angle * 0.7f, axis);
                                 var w = Work[i];
-                                // Start is the pending Position_Previous for this substep.
-                                // Rotate both histories here, then commit previous once in step 12.
+                                // Start は、このサブステップで確定する前の Position_Previous にあたる。
+                                // 両方の履歴をここで回転させ、手順 12 で直前の位置を 1 回だけ確定する。
                                 Vector3 rotatedStart = waistCenter + rotPrev * (w.Start - waistCenter);
                                 if (w.HasGrabCorrection)
                                 {
-                                    // Include the history rotation in the projected correction. A held
-                                    // point that ends back at Start must not retain the 0.7 rotation.
+                                    // 履歴の回転も、射影する補正量に含める。保持されたポイントが
+                                    // 最終的に Start へ戻った場合に、0.7 倍の回転を残さないようにする。
                                     w.GrabCompensation = rotCur * w.GrabCompensation + (rotatedStart - w.Start);
                                 }
                                 else w.Start = rotatedStart;
@@ -2162,6 +2482,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>スロット a を b より先に処理するか。浅いポイント、重みの大きいピン、番号の小さいスロットの順に優先する。</summary>
             bool Earlier(int a, int b)
             {
                 var x = GrabPins[a];
@@ -2171,6 +2492,11 @@ namespace SPCR
                 return x.Weight != y.Weight ? x.Weight > y.Weight : a < b;
             }
 
+            /// <summary>
+            /// サブステップの作業データを初期化し、有効な Grab ピンを選んで処理順に並べ、影響を周囲へ伝播する。
+            /// 同じポイントを指すピンが複数ある場合は、優先度が最も高い 1 つだけを残す。
+            /// </summary>
+            /// <param name="delta">フレーム内の補間位置（0..1）。前回から今回の入力目標へ補間する。</param>
             void PreparePins(float delta)
             {
                 Residuals[0] = default;
@@ -2218,6 +2544,7 @@ namespace SPCR
                     ComputeHorizontal, SpreadHops, MaxGrabPins);
             }
 
+            /// <summary>指定方向の単位ベクトルを返す。長さがほぼ 0 の場合は、直前の方向、Rest の方向、上方向の順に代替する。</summary>
             static Vector3 SafeUnit(Vector3 direction, Vector3 previous, Vector3 rest)
             {
                 if (direction.sqrMagnitude > 1e-12f) return direction / direction.magnitude;
@@ -2226,6 +2553,7 @@ namespace SPCR
                 return Vector3.up;
             }
 
+            /// <summary>ポイント <paramref name="i"/> を目標へ置いたとき、同じチェーンの別のピンとの距離が到達可能範囲に収まるか。</summary>
             bool Compatible(int i, Vector3 target, int other)
             {
                 if (RootId(i) != RootId(other)) return true;
@@ -2245,10 +2573,17 @@ namespace SPCR
                 return Mathf.Abs(d - interval.Distance) <= 1e-5f;
             }
 
+            /// <summary>
+            /// 各ピンの目標を、アンカーから到達できる範囲へ収めてポイントへ適用する。
+            /// アンカーは、固定ルートまたは途中にある完全固定ピンとする。
+            /// </summary>
+            /// <param name="contacts">
+            /// false なら仮の目標を適用するだけ。true なら目標をコライダーの外へ射影し、他のピンとの両立を確認して経路の長さを割り当てる。
+            /// </param>
             void ResolvePins(bool contacts)
             {
-                // Pass 1 prepared a single upper bound per edge. Only the contact pass allocates
-                // or locks paths, and any revised goal replaces the provisional blend from Free.
+                // パス 1 では、辺ごとに 1 つの上限長だけを用意する。経路の割り当てと確定は接触パスだけで行い、
+                // 目標が変わった場合は、Free からブレンドし直して仮の配置を置き換える。
                 for (int rank = 0; rank < _winnerCount; ++rank)
                 {
                     int slot = Order[rank];
@@ -2291,7 +2626,7 @@ namespace SPCR
                             pin.Normal = normal;
                             pin.NormalCollider = c + 1;
                         }
-                        // Body contact wins even if the reach interval is empty after projection.
+                        // 射影後に到達範囲から外れる場合でも、体との接触を優先する。
                         float d = (pin.Target - anchor).magnitude;
                         if (d < interval.Min - 1e-5f || d > interval.Max + 1e-5f) pin.Missed = 1;
                         for (int j = 0; j < rank; ++j)
@@ -2326,6 +2661,15 @@ namespace SPCR
                 }
             }
 
+            /// <summary>
+            /// ピンからアンカーまでの各辺へ伸びを割り当て、必要なら途中のポイントを経路に沿って配置する。
+            /// 確定済みの辺に達したら、そこで割り当てを止める。
+            /// </summary>
+            /// <param name="point">ピンのポイント番号。</param>
+            /// <param name="root">アンカーのポイント番号。</param>
+            /// <param name="goal">ピンの適用後の位置。</param>
+            /// <param name="path">経路長の累積。</param>
+            /// <param name="full">完全固定のピンか。true なら割当長を確定する。</param>
             void AllocatePath(int point, int root, Vector3 goal, Xpbd.ReachPath path, bool full)
             {
                 Vector3 span = goal - PointsRW[root].Position_Current;
@@ -2358,8 +2702,8 @@ namespace SPCR
                     for (int j = count - 1; j > 0; --j)
                         if (!placement.IsCollinear(ToCore(PointsRW[Queue[j]].Position_Current - cursor))) return;
                 }
-                // The endpoint was already blended in ResolvePins. Start every intermediate
-                // from Free, even if a higher priority full path supersedes a partial seed.
+                // 終点は ResolvePins でブレンド済み。優先度の高い完全固定の経路が部分固定の配置を
+                // 置き換える場合も、途中のポイントは必ず Free から始める。
                 for (int j = count - 1; j > 0; --j)
                 {
                     int i = Queue[j];
@@ -2376,8 +2720,10 @@ namespace SPCR
                 }
             }
 
+            /// <summary>Unity のベクトルを純 C# ロジック用のベクトルへ変換する。</summary>
             static Vec3f ToCore(Vector3 v) => new Vec3f(v.x, v.y, v.z);
 
+            /// <summary>Grab の解放後に許容伸びを段階的に縮め、縮めた分の移動を親から子へ伝える。速度から除く Grab 補正量もここで確定する。</summary>
             void ApplyRecovery()
             {
                 for (int i = 0; i < PointCount; ++i)
@@ -2389,19 +2735,20 @@ namespace SPCR
                     Vector3 inherited = Work[parent].ReleaseShift;
                     if (w.Drive < 1f && (shortening > 0f || inherited.sqrMagnitude > 0f))
                     {
-                        // Lerp(free + shift, target, q) = goal + (1 - q) * shift.
+                        // Lerp(free + shift, target, q) = goal + (1 - q) * shift
                         var shift = Xpbd.ComputeReleaseShift(ToCore(inherited),
                             ToCore(w.Free - PointsRW[parent].Position_Current), w.Stretch.Allocation, shortening, w.Drive);
                         w.ReleaseShift = new Vector3(shift.X, shift.Y, shift.Z);
                         SetPosition(i, PointsRW[i].Position_Current + w.ReleaseShift);
                     }
-                    // Measure the committed placement once, including any inherited release.
+                    // 引き継いだ解放移動も含めて、確定した配置を 1 回だけ計測する。
                     if (w.HasGrabCorrection)
                         w.GrabCompensation = PointsRW[i].Position_Current - w.Free;
                     Work[i] = w;
                 }
             }
 
+            /// <summary>完全固定のピンを、解決済みの目標位置へ戻す。</summary>
             void RestoreFullPins()
             {
                 for (int j = 0; j < _winnerCount; ++j)
@@ -2411,6 +2758,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>ポイントの現在位置だけを書き換える。</summary>
             void SetPosition(int i, Vector3 position)
             {
                 var point = PointsRW[i];
@@ -2418,6 +2766,7 @@ namespace SPCR
                 PointsRW[i] = point;
             }
 
+            /// <summary>角度制限による補正を累積する。非有限値は無視する。</summary>
             void CompensateAngle(int i, Vector3 offset)
             {
                 if (!IsFinite(offset)) return;
@@ -2426,6 +2775,7 @@ namespace SPCR
                 Work[i] = w;
             }
 
+            /// <summary>可動範囲制限による補正を累積する。非有限値は無視する。</summary>
             void CompensateLimit(int i, Vector3 offset)
             {
                 if (!IsFinite(offset)) return;
@@ -2434,6 +2784,7 @@ namespace SPCR
                 Work[i] = w;
             }
 
+            /// <summary>接触による補正を累積し、速度の補正に使う代表的な接触法線を最大 2 つ更新する。</summary>
             void CompensateContact(int i, Vector3 offset, Vector3 normal)
             {
                 float mag = offset.magnitude;
@@ -2442,7 +2793,7 @@ namespace SPCR
                 w.ContactCompensation += offset;
                 if (!IsFinite(normal) || normal.sqrMagnitude == 0f) normal = offset / mag;
 
-                // Keep the largest push and the largest distinct direction, even across relaxation passes.
+                // 緩和の反復をまたいで、最大の押し出しと、それとは向きが異なる中で最大の押し出しを保持する。
                 const float distinctDot = 0.7f;
                 bool distinct = Vector3.Dot(normal, w.Normal0) < distinctDot;
                 if (mag > w.Normal0Mag)
@@ -2468,6 +2819,7 @@ namespace SPCR
                 Work[i] = w;
             }
 
+            /// <summary>親までの距離が、自然長と割当長の大きい方を超えた量の最大値を返す。非有限の位置は除く。</summary>
             float ComputeMaxVerticalResidual()
             {
                 float maxRes = 0f;
@@ -2485,6 +2837,11 @@ namespace SPCR
                 return maxRes;
             }
 
+            /// <summary>
+            /// サブステップの移動量から Grab・接触・角度・可動範囲の各補正を取り除き、速度を表す直前の位置を再構築する。
+            /// 接触面へ向かう速度は消し、非有限の位置は元のアニメーション位置へ戻す。残差の集計と、次回へ引き継ぐ伸びの更新も行う。
+            /// </summary>
+            /// <param name="last">フレーム内の最後のサブステップか。true なら今回の入力目標を、次回の補間の始点として保存する。</param>
             void ReconstructVelocity(bool last)
             {
                 var residual = Residuals[0];
@@ -2569,6 +2926,10 @@ namespace SPCR
                 Residuals[0] = residual;
             }
 
+            /// <summary>
+            /// 親のボーンとなす角が上限を超えたポイントを、親を中心に回転させて戻す。
+            /// 完全固定のピンは対象外とし、Grab の影響を受けるポイントは上限を最大 175 度まで緩める。
+            /// </summary>
             void ApplyAngleLimit()
             {
                 var residual = Residuals[0];
@@ -2628,6 +2989,7 @@ namespace SPCR
                 Residuals[0] = residual;
             }
 
+            /// <summary>コライダーの姿勢をサブステップ時点へ補間し、半径とワールド境界を更新する。P-2a が無効なら、大まかな重なり判定も行う。</summary>
             void JobColliderUpdate(float StepDelta, Vector3 skirtMin, Vector3 skirtMax, float maxPointRadius)
             {
                 for (int index = 0; index < ColliderCount; ++index)
@@ -2657,18 +3019,18 @@ namespace SPCR
 #if UNITY_EDITOR
                     Vector3 Corner, Center;
 
-                    // Head
+                    // 始点側
                     Corner = Vector3.one * colR.Radius;
 
-                    // Current
+                    // 現在の姿勢
                     Center = colRW.WorldToLocal.MultiplyPoint(colRW.Position_Current);
                     colRW.LocalBounds.SetMinMax(Center - Corner, Center + Corner);
 
-                    // Tail
+                    // 終点側
                     if (colR.Height > EPSILON)
                     {
                         Corner = Vector3.one * colR.Radius * colR.RadiusTailScale;
-                        // Current
+                        // 現在の姿勢
                         Center = colRW.WorldToLocal.MultiplyPoint(colRW.Position_Current + colRW.Direction_Current);
                         var bounds = new Bounds();
                         bounds.SetMinMax(Center - Corner, Center + Corner);
@@ -2680,6 +3042,16 @@ namespace SPCR
                 }
             }
 
+            /// <summary>
+            /// 拘束を適用する前の予測位置を求める。
+            /// 固定点は元のアニメーション位置へ合わせ、可動点にはルート移動の吸収、慣性、外力、抵抗、摩擦、元の姿勢への復元、Grabber、平面を順に適用する。
+            /// </summary>
+            /// <param name="StepDelta">フレーム内の補間位置（0..1）。</param>
+            /// <param name="StepTimeSqr">サブステップ時間の 2 乗。</param>
+            /// <param name="dt60">1/60 秒を 1 とするサブステップ時間。</param>
+            /// <param name="velScale">前回とのサブステップ時間の違いを補正する速度倍率。</param>
+            /// <param name="RootSlideOffset">サブステップごとに吸収するルートの移動量。</param>
+            /// <param name="RootRotationOffset">サブステップごとに吸収するルートの回転。</param>
             void JobPointUpdatePass1(float StepDelta, float StepTimeSqr, float dt60, float velScale, Vector3 RootSlideOffset, Quaternion RootRotationOffset)
             {
                 for (int index = 0; index < PointCount; ++index)
@@ -2829,19 +3201,28 @@ namespace SPCR
                 }
             }
 
+            /// <summary>ポイントをつかんでいる自キャラの手と同じ手のコライダーか。該当する組み合わせは衝突させない。</summary>
             bool Excluded(int point, int collider)
             {
                 int slot = Work[point].Slot;
                 return slot >= 0 && (GrabPins[slot].SelfHand & CollidersR[collider].SelfHand) != 0;
             }
 
+            /// <summary>接触で動かす重みを返す。衝突させない組み合わせは 0 とする。</summary>
             float ContactWeight(int point, int collider)
             {
                 if (Excluded(point, collider)) return 0f;
-                // Kinematic pins have zero distance mass, but still participate in body contact.
+                // 完全固定のピンは、距離拘束では動かない（重み 0）が、体との接触では動かす。
                 return PointsR[point].Weight;
             }
 
+            /// <summary>位置がコライダーに食い込んでいれば表面へ射影する。反転コライダーでは内側へ戻す。</summary>
+            /// <param name="i">ポイント番号。</param>
+            /// <param name="c">コライダー番号。</param>
+            /// <param name="position">射影する位置。</param>
+            /// <param name="previous">中心軸上にあって方向が定まらない場合に使う、直前の法線。</param>
+            /// <param name="normal">接触法線。</param>
+            /// <returns>位置を補正した場合は true。</returns>
             bool ProjectContact(int i, int c, ref Vector3 position, Vector3 previous, out Vector3 normal)
             {
                 normal = Vector3.zero;
@@ -2880,6 +3261,14 @@ namespace SPCR
                 return true;
             }
 
+            /// <summary>最大 3 頂点へ分配する接触補正の倍率を求める。解消しきれない食い込みは残差へ記録する。</summary>
+            /// <param name="penetration">食い込み量。</param>
+            /// <param name="wa">頂点 A の可動重み。</param>
+            /// <param name="ba">頂点 A の重心座標。</param>
+            /// <param name="wb">頂点 B の可動重み。</param>
+            /// <param name="bb">頂点 B の重心座標。</param>
+            /// <param name="wc">頂点 C の可動重み。</param>
+            /// <param name="bc">頂点 C の重心座標。</param>
             float ContactScale(float penetration, float wa, float ba, float wb, float bb, float wc = 0f, float bc = 0f)
             {
                 float freeDenom = wa * ba * ba + wb * bb * bb + wc * bc * bc;
@@ -2895,6 +3284,7 @@ namespace SPCR
                 return scale;
             }
 
+            /// <summary>ポイントを接触方向へ押し出し、補正量を記録する。完全固定のピンでは、目標も押し出し後の位置へ更新する。</summary>
             void Push(int i, ref PointRW point, Vector3 dir, float amount)
             {
                 if (!(amount > 0f) || float.IsInfinity(amount)) return;
@@ -2912,6 +3302,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>面衝突用の全三角形と、反転コライダーを除く有効なコライダーとの接触を解く。</summary>
             void JobSurfaceCollision()
             {
                 if (UseCompactColliders)
@@ -2946,6 +3337,11 @@ namespace SPCR
                 }
             }
 
+            /// <summary>1 つの四角形（三角形 2 つ）とコライダー 1 つの接触を解き、押し出し量を重心座標に応じて 3 頂点へ分配する。</summary>
+            /// <param name="index">四角形の先頭の要素番号。</param>
+            /// <param name="i">コライダー番号。</param>
+            /// <param name="colR">コライダーのパラメータ。</param>
+            /// <param name="colRW">コライダーの姿勢。</param>
             void ApplySurfaceCollider(int index, int i, ref ColliderR colR, ref ColliderRW colRW)
             {
                 bool isCapsule = colR.Height > EPSILON;
@@ -3029,6 +3425,8 @@ namespace SPCR
                 }
             }
 
+            /// <summary>全可動ポイントとコライダーの接触を解く。自キャラの手を先に処理し、体への射影を最後に行う。</summary>
+            /// <param name="final">最終接触か。true なら、スカート全体の境界による絞り込みを行わない。</param>
             void JobPointColliderUpdate(bool final)
             {
                 for (int i = 0; i < PointCount; ++i)
@@ -3046,7 +3444,7 @@ namespace SPCR
                     }
                     else
                     {
-                        // Test hands first, leaving the final projection to the body.
+                        // 手を先に判定し、最後の射影を体に対して行う。
                         for (int pass = 0; pass < 2; ++pass)
                         for (int c = 0; c < ColliderCount; ++c)
                         {
@@ -3059,6 +3457,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>ポイント 1 つとコライダー 1 つの接触を適用し、摩擦を更新する。完全固定のピンでは、目標と接触法線も更新する。</summary>
             void ApplyPointColliderContact(int i, int c, ref PointRW point)
             {
                 var before = point.Position_Current;
@@ -3080,6 +3479,11 @@ namespace SPCR
             }
 
 
+            /// <summary>
+            /// 全距離拘束を XPBD で 1 回ずつ解き、衝突が有効な辺ではコライダーとの接触も解く。
+            /// 横方向の余長と縦方向の割当長は、伸びてもよい範囲として扱う。
+            /// </summary>
+            /// <param name="reverseOrder">縦方向以外の拘束を逆順に解くか。縦方向の拘束は常に親側から解く。</param>
             void JobConstraintUpdate(bool reverseOrder)
             {
                 for (int iter = 0; iter < ConstraintCount; ++iter)
@@ -3136,7 +3540,7 @@ namespace SPCR
                         RWptA.Position_Current -= unit * da;
                         RWptB.Position_Current += unit * db;
                     }
-                    // For coincident endpoints there is no reliable gradient. Keep testing contacts.
+                    // 両端が重なっている場合は信頼できる勾配が無いため距離補正を行わないが、接触判定は続ける。
                     ConstraintLambdas[index] = lambda;
                     if (constraint.IsCollision != 0)
                     {
@@ -3181,6 +3585,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>辺とコライダー 1 つの接触を解き、押し出し量を最近接点の位置に応じて両端へ分配する。</summary>
             void ApplyEdgeColliderContact(int a, int b, ref PointRW RWptA, ref PointRW RWptB, int i, ref ColliderR colR, ref ColliderRW colRW, float edgeRadius)
             {
                 float Radius;
@@ -3261,6 +3666,10 @@ namespace SPCR
                 }
             }
 
+            /// <summary>
+            /// 非有限の位置を元のアニメーション位置へ戻し、ブレンド率を反映したボーンへの適用位置を求める。
+            /// 擬似波が有効なら、末端のポイントに揺れを加える。
+            /// </summary>
             void JobPointUpdatePass2(float StepDelta, float FakeWaveFreq)
             {
                 for (int index = 0; index < PointCount; ++index)
@@ -3305,6 +3714,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>中心・回転・長さから、カプセルの始点と、始点から終点へのベクトルを求める。</summary>
             void ComputeCapsule(Vector3 SrcPos, Quaternion SrcRot, float SrcHeight, out Vector3 Head, out Vector3 Direction)
             {
                 var dir = SrcRot * (Vector3.up * SrcHeight);
@@ -3314,11 +3724,28 @@ namespace SPCR
                 Direction = dir;
             }
 
+            /// <summary>ルートを中心とする回転と平行移動を位置へ適用する。</summary>
             private Vector3 ApplySystemTransform(Vector3 Point, Vector3 Pivot, Vector3 RootSlideOffset, Quaternion RootRotationOffset)
             {
                 return RootRotationOffset * (Point - Pivot) + Pivot + RootSlideOffset;
             }
 
+            /// <summary>
+            /// 三角形とコライダーの交差を、三角形の面へのレイキャストで判定する。
+            /// 押し出し方向の強制が有効なカプセルでは、軸方向のレイでも判定する。
+            /// </summary>
+            /// <param name="RWPtA">三角形の頂点 A。</param>
+            /// <param name="RWPtB">三角形の頂点 B。</param>
+            /// <param name="RWPtC">三角形の頂点 C。</param>
+            /// <param name="colliderPosition">コライダーの基準位置。カプセルでは始点。</param>
+            /// <param name="ColR">コライダーのパラメータ。</param>
+            /// <param name="ColRW">コライダーの姿勢。</param>
+            /// <param name="intersectionPoint">三角形上の交点。</param>
+            /// <param name="pointOnCollider">コライダーの軸上の点。</param>
+            /// <param name="radius">その点での半径。</param>
+            /// <param name="pushOut">押し出しベクトル。</param>
+            /// <param name="extraRadius">半径へ加える余白。</param>
+            /// <returns>交点が半径内にある場合は true。</returns>
             bool CheckCollision(ref PointRW RWPtA, ref PointRW RWPtB, ref PointRW RWPtC, Vector3 colliderPosition, ref ColliderR ColR, ref ColliderRW ColRW, out Vector3 intersectionPoint, out Vector3 pointOnCollider, out float radius, out Vector3 pushOut, float extraRadius = 0.0f)
             {
                 Ray ray;
@@ -3366,7 +3793,7 @@ namespace SPCR
                     {
                         if (ColR.ForceType != SPCRJointDynamicsCollider.ColliderForce.Off)
                         {
-                            //Forcefully extrude the surface out of the collider
+                            // 面をコライダーの外へ強制的に押し出す
                             pointOnCollider = tempPointOnCollider;
                             Vector3 endVec = colliderPosition + ((ColRW.Direction_Current * 0.5f) * 2.0f);
                             Vector3 colDirVec = ColRW.Direction_Current;
@@ -3414,7 +3841,7 @@ namespace SPCR
                 }
                 else
                 {
-                    //This is for Sphere collider
+                    // 球コライダーの場合
                     colliderDirection = planeNormal * dot * -1;
                     ray = new Ray(pointOnCollider, colliderDirection.normalized);
 
@@ -3434,6 +3861,7 @@ namespace SPCR
                 return false;
             }
 
+            /// <summary>レイと平面の交差を判定する。ほぼ平行な場合と、交点が始点以前にある場合は false を返す。</summary>
             bool Raycast(Vector3 normal, float planeDistance, Ray ray, out float enter)
             {
                 float vdot = Vector3.Dot(ray.direction, normal);
@@ -3449,11 +3877,13 @@ namespace SPCR
                 return enter > 0.0f;
             }
 
+            /// <summary>三角形の重心を返す。</summary>
             Vector3 CenterOfTheTriangle(Vector3 v1, Vector3 v2, Vector3 v3)
             {
                 return (v1 + v2 + v3) * (1.0f / 3.0f);
             }
 
+            /// <summary>三角形上で点に最も近い位置と、その重心座標を求める。</summary>
             Vector3 ClosestPointOnTriangle(Vector3 p, Vector3 a, Vector3 b, Vector3 c, out Vector3 bary)
             {
                 Vector3 ab = b - a;
@@ -3505,6 +3935,7 @@ namespace SPCR
                 return a + ab * v2 + ac * w2;
             }
 
+            /// <summary>三角形と同じ平面上の点が、三角形の内側にあるか。</summary>
             bool TriangleContainsPoint(Vector3 a, Vector3 b, Vector3 c, Vector3 p)
             {
                 a -= p;
@@ -3523,6 +3954,8 @@ namespace SPCR
             }
         }
 
+        /// <summary>シミュレーションの完了を待って結果をボーンへ適用し、一時停止中でなければ Grab の結果を公開する。</summary>
+        /// <param name="BlendRatio">アニメーションへのブレンド率。</param>
         public void PostSimulation(float BlendRatio)
         {
             if (!_bInitialized) return;
@@ -3546,6 +3979,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>シミュレーションの完了を待ち、非有限値からの復帰回数を集計する。</summary>
         public void WaitSimulation()
         {
             WaitJob();
@@ -3555,6 +3989,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>元のアニメーション位置を Gizmo で描く。</summary>
         public void DrawGizmos_LateUpdatePoints()
         {
             if (_owned.PointsRW.IsCreated)
@@ -3567,6 +4002,8 @@ namespace SPCR
             }
         }
 
+        /// <summary>ポイントを Gizmo で描く。</summary>
+        /// <param name="Draw3DGizmo">true ならボーンの位置と姿勢軸、false なら物理計算上の位置を描く。</param>
         public void DrawGizmos_Points(bool Draw3DGizmo)
         {
             if (Draw3DGizmo)
@@ -3601,6 +4038,7 @@ namespace SPCR
             Gizmos.matrix = Matrix4x4.identity;
         }
 
+        /// <summary>矢印を Gizmo で描く。</summary>
         void DrawArrow(Vector3 pos, Vector3 direction)
         {
             if (direction == Vector3.zero) return;
@@ -3636,11 +4074,13 @@ namespace SPCR
             Gizmos.DrawLine(arrowPos, left);
         }
 
+        /// <summary>2 つのポイントを結ぶ線を Gizmo で描く。</summary>
         public void DrawGizmos_Constraints(int A, int B)
         {
             Gizmos.DrawLine(_PointTransforms[A].position, _PointTransforms[B].position);
         }
 
+        /// <summary>種別を指定して拘束を Gizmo で描く。現在は処理を無効化しており、何も描かない。</summary>
         public void DrawGizmos_Constraint(bool StructuralVertical, bool StructuralHorizontal, bool Shear, bool BendingVertical, bool BendingHorizontal)
         {
             //if (!Application.isPlaying) return;
@@ -3660,6 +4100,7 @@ namespace SPCR
             //}
         }
 
+        /// <summary>有効なコライダーの前回から今回への動きと、ローカル境界を Gizmo で描く。</summary>
         public void DrawGizmos_ColliderEx()
         {
             var BoundsColor = new Color(0.4f, 0.4f, 0.4f, 1.0f);
@@ -3702,17 +4143,17 @@ namespace SPCR
                 var BV111 = LocalToWorld.MultiplyPoint(new Vector3(BoundsMax.x, BoundsMax.y, BoundsMax.z));
 
                 Gizmos.color = BoundsColor;
-                // X
+                // X 方向の辺
                 Gizmos.DrawLine(BV000, BV100);
                 Gizmos.DrawLine(BV010, BV110);
                 Gizmos.DrawLine(BV001, BV101);
                 Gizmos.DrawLine(BV011, BV111);
-                // Y
+                // Y 方向の辺
                 Gizmos.DrawLine(BV000, BV010);
                 Gizmos.DrawLine(BV100, BV110);
                 Gizmos.DrawLine(BV001, BV011);
                 Gizmos.DrawLine(BV101, BV111);
-                // Z
+                // Z 方向の辺
                 Gizmos.DrawLine(BV000, BV001);
                 Gizmos.DrawLine(BV100, BV101);
                 Gizmos.DrawLine(BV010, BV011);
@@ -3720,8 +4161,10 @@ namespace SPCR
             }
         }
 
+        /// <summary>球・カプセルと、点・線分との衝突計算。</summary>
         class Collision
         {
+            /// <summary>球に食い込んだ点を表面の外へ押し出す。中心とほぼ一致する場合は上方向へ押し出す。</summary>
             public static bool PushoutFromSphere(Vector3 Center, float Radius, float pointRadius, ref Vector3 point)
             {
                 var direction = point - Center;
@@ -3744,11 +4187,13 @@ namespace SPCR
                 return false;
             }
 
+            /// <summary>球コライダーに食い込んだ点を表面の外へ押し出す。</summary>
             public static bool PushoutFromSphere(ref ColliderR colR, ref ColliderRW colRW, ref Vector3 point, ref PointR pointR)
             {
                 return PushoutFromSphere(colRW.Position_Current, colRW.Radius, pointR.PointRadius, ref point);
             }
 
+            /// <summary>カプセルに食い込んだ点を表面の外へ押し出す。軸とほぼ一致する場合は、軸に直交する方向へ押し出す。</summary>
             public static bool PushoutFromCapsule(ref ColliderR colR, ref ColliderRW colRW, ref Vector3 point, ref PointR pointR)
             {
                 var capsuleVec = colRW.Direction_Current;
@@ -3791,11 +4236,13 @@ namespace SPCR
                 }
             }
 
+            /// <summary>球コライダーの外に出た点を表面まで引き戻す。</summary>
             public static bool PushInFromSphere(ref ColliderR colR, ref ColliderRW colRW, ref Vector3 point)
             {
                 return PushInFromSphere(colRW.Position_Current, colRW.Radius, ref point);
             }
 
+            /// <summary>球の外に出た点を表面まで引き戻す。</summary>
             public static bool PushInFromSphere(Vector3 Center, float Radius, ref Vector3 point)
             {
                 var direction = Center - point;
@@ -3814,6 +4261,7 @@ namespace SPCR
                 return false;
             }
 
+            /// <summary>カプセルの外に出た点を表面まで引き戻す。</summary>
             public static bool PushInFromCapsule(ref ColliderR colR, ref ColliderRW colRW, ref Vector3 point)
             {
                 var capsuleVec = colRW.Direction_Current;
@@ -3849,6 +4297,16 @@ namespace SPCR
                 }
             }
 
+            /// <summary>線分と球の衝突を判定する。</summary>
+            /// <param name="center">球の中心。</param>
+            /// <param name="radius">球の半径。</param>
+            /// <param name="point1">線分の始点。</param>
+            /// <param name="point2">線分の終点。</param>
+            /// <param name="pointOnLine">線分上の最近接点。</param>
+            /// <param name="pointOnCollider">球の中心。</param>
+            /// <param name="Radius">余白を加えた判定半径。</param>
+            /// <param name="segT">線分上の最近接点の位置（0..1）。</param>
+            /// <param name="extraRadius">半径へ加える余白。</param>
             public static bool CollisionDetection_Sphere(Vector3 center, float radius, Vector3 point1, Vector3 point2, out Vector3 pointOnLine, out Vector3 pointOnCollider, out float Radius, out float segT, float extraRadius = 0.0f)
             {
                 var direction = point2 - point1;
@@ -3880,6 +4338,7 @@ namespace SPCR
                 return true;
             }
 
+            /// <summary>線分とカプセルの衝突を判定する。<c>pointOnCollider</c> にはカプセルの軸上の最近接点を返す。</summary>
             public static bool CollisionDetection_Capsule(ref ColliderR colR, ref ColliderRW colRW, Vector3 point1, Vector3 point2, out Vector3 pointOnLine, out Vector3 pointOnCollider, out float Radius, out float segT, float extraRadius = 0.0f)
             {
                 var capsuleDir = colRW.Direction_Current;
@@ -3893,6 +4352,7 @@ namespace SPCR
                 return sqrDistance <= Radius * Radius;
             }
 
+            /// <summary>コライダーの形状に応じて、線分との衝突を判定する。</summary>
             public static bool CollisionDetection(ref ColliderR colR, ref ColliderRW colRW, Vector3 point1, Vector3 point2, out Vector3 pointOnLine, out Vector3 pointOnCollider, out float Radius, out float segT, float extraRadius = 0.0f)
             {
                 if (colR.Height <= EPSILON)
@@ -3905,6 +4365,15 @@ namespace SPCR
                 }
             }
 
+            /// <summary>2 つの線分の最近接点を求め、距離の 2 乗を返す。長さがほぼ 0 の線分は点として扱う。</summary>
+            /// <param name="posP">線分 P の始点。</param>
+            /// <param name="dirP">線分 P の始点から終点へのベクトル。</param>
+            /// <param name="posQ">線分 Q の始点。</param>
+            /// <param name="dirQ">線分 Q の始点から終点へのベクトル。</param>
+            /// <param name="tP">線分 P 上の最近接点の位置（0..1）。</param>
+            /// <param name="tQ">線分 Q 上の最近接点の位置（0..1）。</param>
+            /// <param name="pointOnP">線分 P 上の最近接点。</param>
+            /// <param name="pointOnQ">線分 Q 上の最近接点。</param>
             public static float ComputeNearestPoints(Vector3 posP, Vector3 dirP, Vector3 posQ, Vector3 dirQ, out float tP, out float tQ, out Vector3 pointOnP, out Vector3 pointOnQ)
             {
                 Vector3 r = posP - posQ;
@@ -3966,6 +4435,7 @@ namespace SPCR
                 return (pointOnQ - pointOnP).sqrMagnitude;
             }
 
+            /// <summary>反転コライダー用に、線分との最近接点と半径を求める。球では範囲内かどうかを返し、カプセルでは常に false を返す。</summary>
             public static bool PushInCollisionDetection(ref ColliderR colR, ref ColliderRW colRW, Vector3 point1, Vector3 point2, out Vector3 pointOnLine, out Vector3 pointOnCollider, out float Radius)
             {
                 if (colR.Height <= EPSILON)
@@ -3979,6 +4449,7 @@ namespace SPCR
                 }
             }
 
+            /// <summary>線分上で球の中心に最も近い点を求め、その点が球の内側にあるかを返す。長さがほぼ 0 の線分では false を返す。</summary>
             public static bool PushInCollisionDetection_Sphere(Vector3 center, float radius, Vector3 point1, Vector3 point2, out Vector3 pointOnLine, out Vector3 pointOnCollider, out float Radius)
             {
                 var direction = point2 - point1;
@@ -4009,22 +4480,28 @@ namespace SPCR
             }
         }
 
+        /// <summary>その場で実行する単発処理の共通インターフェイス。</summary>
         interface Job
         {
+            /// <summary>処理を実行する。</summary>
             void Execute();
         }
 
+        /// <summary>単発処理を呼び出し元のスレッドで即座に実行する。</summary>
         void JobSchedule<T>(T job)
              where T : Job
         {
             job.Execute();
         }
 
+        /// <summary>番号ごとに実行する処理の共通インターフェイス。</summary>
         interface JobParallelFor
         {
+            /// <summary>指定番号の処理を実行する。</summary>
             void Execute(int index);
         }
 
+        /// <summary>番号ごとの処理を、呼び出し元のスレッドで順に実行する。</summary>
         void JobSchedule<T>(int Count, T job)
              where T : JobParallelFor
         {
@@ -4034,11 +4511,14 @@ namespace SPCR
             }
         }
 
+        /// <summary>Transform ごとに実行する処理の共通インターフェイス。</summary>
         interface JobParallelForTransform
         {
+            /// <summary>指定番号の Transform に対する処理を実行する。</summary>
             void Execute(int index, Transform t);
         }
 
+        /// <summary>Transform ごとの処理を、呼び出し元のスレッドで順に実行する。null の Transform は飛ばす。</summary>
         void JobSchedule<T>(Transform[] t, T job)
              where T : JobParallelForTransform
         {
@@ -4051,6 +4531,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>ボーンの位置と回転を初期ローカル姿勢へ戻す処理。</summary>
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
@@ -4072,6 +4553,7 @@ namespace SPCR
                 transform.localPosition = ptR.InitialLocalPosition;
             }
 #endif//ENABLE_JOBSYSTEM
+            /// <summary>指定番号のボーンを初期ローカル姿勢へ戻す。</summary>
             public void Execute(int index, Transform transform)
             {
                 var ptR = PointsR[index];
@@ -4081,6 +4563,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>元のアニメーション位置を取得し、前回の値を履歴へ移す処理。</summary>
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
@@ -4102,6 +4585,7 @@ namespace SPCR
                 PointsRW[index] = ptRW;
             }
 #endif//ENABLE_JOBSYSTEM
+            /// <summary>指定番号のポイントについて、アニメーション位置の履歴を更新する。</summary>
             public void Execute(int index, Transform transform)
             {
                 var ptRW = PointsRW[index];
@@ -4111,6 +4595,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>コライダーの現在の姿勢を取得し、前回の値を履歴へ移す処理。球では回転を更新しない。</summary>
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
@@ -4146,6 +4631,7 @@ namespace SPCR
                 CollidersRW[index] = Dst;
             }
 #endif//ENABLE_JOBSYSTEM
+            /// <summary>指定番号のコライダーについて、姿勢の履歴を更新する。</summary>
             public void Execute(int index, Transform transform)
             {
                 var Src = CollidersR[index];
@@ -4168,6 +4654,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>Transform のワールド位置を取得する処理。</summary>
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
@@ -4186,12 +4673,17 @@ namespace SPCR
                 Positions[index] = transform.position;
             }
 #endif//ENABLE_JOBSYSTEM
+            /// <summary>指定番号の Transform のワールド位置を保存する。</summary>
             public void Execute(int index, Transform transform)
             {
                 Positions[index] = transform.position;
             }
         }
 
+        /// <summary>
+        /// 計算結果をボーンの位置と回転へ適用する処理。
+        /// 可動点は計算位置へ動かし、ボーン軸を子の方向へ向ける。固定点は位置を保ち、回転だけを適用する。
+        /// </summary>
 #if ENABLE_BURST
         [Unity.Burst.BurstCompile]
 #endif//ENABLE_BURST
@@ -4247,6 +4739,10 @@ namespace SPCR
                 PointsRW[index] = ptRW;
             }
 
+            /// <summary>
+            /// ボーン軸が子ポイントを向くように回転させる。
+            /// 初期回転とアニメーション後の回転を <paramref name="blendRatio"/> で混ぜて基準とし、向きがほぼ反対の場合は 180 度回転で処理する。
+            /// </summary>
             void SetRotation(ref PointR ptR, ref PointRW ptRW, TransformAccess transform, float blendRatio)
             {
                 transform.localRotation = Quaternion.Slerp(ptR.InitialLocalRotation, transform.localRotation, blendRatio);
@@ -4282,6 +4778,7 @@ namespace SPCR
             }
 #endif//ENABLE_JOBSYSTEM
 
+            /// <summary>指定番号のボーンへ計算結果を適用する。親と重なった場合は、直前の有効な方向から位置を補う。</summary>
             public void Execute(int index, Transform transform)
             {
                 var ptR = PointsR[index];
@@ -4321,6 +4818,10 @@ namespace SPCR
                 PointsRW[index] = ptRW;
             }
 
+            /// <summary>
+            /// ボーン軸が子ポイントを向くように回転させる。
+            /// 初期回転とアニメーション後の回転を <paramref name="blendRatio"/> で混ぜて基準とし、向きがほぼ反対の場合は 180 度回転で処理する。
+            /// </summary>
             void SetRotation(ref PointR ptR, ref PointRW ptRW, Transform transform, float blendRatio)
             {
                 transform.localRotation = Quaternion.Slerp(ptR.InitialLocalRotation, transform.localRotation, blendRatio);

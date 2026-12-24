@@ -24,13 +24,17 @@ using Unity.Jobs;
 
 namespace SPCR
 {
+    /// <summary>全 <see cref="SPCRJointDynamicsController"/> を実行順序ごとに登録し、フレーム内の各処理段階をまとめて駆動するシングルトン。</summary>
     [DisallowMultipleComponent]
     public class SPCRJointDynamicsJobManager : MonoBehaviour
     {
+        /// <summary>実行順序（<see cref="SPCRJointDynamicsController.eExecutionOrder"/>）の種類数。</summary>
         public int _OrderStepCount = 0;
+        /// <summary>実行順序ごとの Controller 登録リスト。</summary>
         public List<SPCRJointDynamicsController>[] _Controllers;
 
 #if UNITY_EDITOR
+        /// <summary>エディタの Play モード開始時に静的状態を初期化する。</summary>
         [UnityEditor.InitializeOnEnterPlayMode]
         static void OnInitializeOnEnterPlayMode()
         {
@@ -41,6 +45,7 @@ namespace SPCR
 
         static bool _bDestroyed = false;
         static SPCRJointDynamicsJobManager _Instance;
+        /// <summary>シングルトンを返す。無ければ非表示の GameObject を作って生成する。一度破棄された後は再生成せず null を返す。</summary>
         static public SPCRJointDynamicsJobManager Instance
         {
             get
@@ -64,6 +69,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>Controller を登録する。登録済みの場合は無視して回数だけを数える。</summary>
         static public void Push(SPCRJointDynamicsController ctrl)
         {
             if (_bDestroyed || ctrl == null) return;
@@ -85,6 +91,7 @@ namespace SPCR
             inst._DynamicsColliderCount += ctrl._ColliderTbl != null ? ctrl._ColliderTbl.Length : 0;
         }
 
+        /// <summary>Controller の登録を解除する。登録後に実行順序が変わっていても、全リストを探して取り除く。</summary>
         static public void Pop(SPCRJointDynamicsController ctrl)
         {
             if (_bDestroyed || _Instance == null || _Instance._Controllers == null || ctrl == null) return;
@@ -122,6 +129,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>いずれかの実行順序のリストに登録済みかを、参照の一致で判定する。</summary>
         private bool ContainsRegisteredController(SPCRJointDynamicsController ctrl)
         {
             if (_Controllers == null || ctrl == null) return false;
@@ -166,9 +174,11 @@ namespace SPCR
             }
         }
 
+        /// <summary>診断が有効で、かつ稼働中の Controller が 1 件以上あるか。</summary>
         internal static bool HasTraceWork => SkirtPipelineDiagnostics.Enabled && !_bDestroyed &&
             _Instance != null && _Instance.HasAnyActiveController();
 
+        /// <summary>登録済みの全 Controller で診断記録を有効にする。</summary>
         internal static void EnableTraces()
         {
             if (_bDestroyed || _Instance == null || _Instance._Controllers == null) return;
@@ -177,6 +187,7 @@ namespace SPCR
                     if (list[i] != null) list[i].EnableTrace();
         }
 
+        /// <summary>Update 段階の処理（ボーン姿勢の初期化とその完了待ち）を実行する。インスタンスの生成は行わない。</summary>
         public static void RunEarlyUpdateIfAlive()
         {
             if (_bDestroyed || _Instance == null) return;
@@ -193,6 +204,7 @@ namespace SPCR
             if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.Early.End();
         }
 
+        /// <summary>LateUpdate 段階の処理を実行する。インスタンスの生成は行わず、稼働中の Controller が無ければ計測値を 0 に戻して終える。</summary>
         public static void TickLateUpdateIfAlive()
         {
             if (_bDestroyed || _Instance == null) return;
@@ -227,6 +239,7 @@ namespace SPCR
             return false;
         }
 
+        /// <summary>LateUpdate の Step1〜4 を順に実行する。</summary>
         internal void TickLateUpdate()
         {
             if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.Default.Start();
@@ -236,6 +249,7 @@ namespace SPCR
             Step4();
         }
 
+        /// <summary>実行順序の種類数に合わせて登録リストを作成する。</summary>
         void Initialize()
         {
             _OrderStepCount = System.Enum.GetValues(typeof(SPCRJointDynamicsController.eExecutionOrder)).Length;
@@ -248,11 +262,16 @@ namespace SPCR
 
         private readonly Stopwatch _frameStopwatch = new Stopwatch();
         private long _frameTicksAcc = 0;
+        /// <summary>直近フレームの合計処理時間（ミリ秒）。</summary>
         public double LastFrameMs { get; private set; }
+        /// <summary>処理時間の指数移動平均（ミリ秒、直近フレームの比率は 0.1）。</summary>
         public double AvgFrameMs { get; private set; }
+        /// <summary>Update 段階の実行回数。</summary>
         public long UpdateTickCount { get; private set; }
+        /// <summary>LateUpdate 段階の実行回数。</summary>
         public long LateUpdateTickCount { get; private set; }
 
+        /// <summary>フレームの計測を開始し、全 Controller のボーン姿勢を初期化する。</summary>
         public void Update_Step1()
         {
             UpdateTickCount++;
@@ -272,6 +291,7 @@ namespace SPCR
             _frameTicksAcc += _frameStopwatch.ElapsedTicks;
         }
 
+        /// <summary>全 Controller について、ボーン姿勢初期化の完了を待つ。</summary>
         public void Update_Step2()
         {
             _frameStopwatch.Reset();
@@ -289,6 +309,7 @@ namespace SPCR
             _frameTicksAcc += _frameStopwatch.ElapsedTicks;
         }
 
+        /// <summary><c>Default</c> 順の Controller で、現在のボーンの Transform を取得する。</summary>
         public void Step1()
         {
             _frameStopwatch.Reset();
@@ -303,6 +324,7 @@ namespace SPCR
             _frameTicksAcc += _frameStopwatch.ElapsedTicks;
         }
 
+        /// <summary><c>Default</c> 順の Controller でシミュレーションを開始する。</summary>
         public void Step2()
         {
             _frameStopwatch.Reset();
@@ -320,6 +342,7 @@ namespace SPCR
             _frameTicksAcc += _frameStopwatch.ElapsedTicks;
         }
 
+        /// <summary><c>Default</c> 順の Controller で、シミュレーション結果のボーンへの適用を開始する。</summary>
         public void Step3()
         {
             _frameStopwatch.Reset();
@@ -334,6 +357,10 @@ namespace SPCR
             _frameTicksAcc += _frameStopwatch.ElapsedTicks;
         }
 
+        /// <summary>
+        /// <c>Default</c> 順の Controller の完了を待った後、<c>AfterDefault</c> 順の Controller を 1 件ずつ取得から適用完了まで実行する。
+        /// 最後に処理時間の統計を更新する。
+        /// </summary>
         public void Step4()
         {
             _frameStopwatch.Reset();
@@ -371,10 +398,15 @@ namespace SPCR
             AvgFrameMs = AvgFrameMs <= 0.0 ? LastFrameMs : (AvgFrameMs * 0.9 + LastFrameMs * 0.1);
         }
 
+        /// <summary>登録中の Controller のポイント数の合計。</summary>
         public int _DynamicsBoneCount;
+        /// <summary>登録中の Controller のコライダー数の合計。</summary>
         public int _DynamicsColliderCount;
+        /// <summary>登録に成功した累計回数。</summary>
         public long TotalPushCount { get; private set; }
+        /// <summary>登録解除に成功した累計回数。</summary>
         public long TotalPopCount { get; private set; }
+        /// <summary>登録済みのため無視した登録要求の累計回数。</summary>
         public long DuplicatePushIgnoredCount { get; private set; }
     }
 }

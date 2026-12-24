@@ -11,10 +11,12 @@ using SPCR.KKCompat;
 
 namespace SPCR
 {
+    /// <summary><see cref="SPCRJointDynamicsJob"/> の L1 診断（呼び出し履歴・Grab ピン誤差・伸び）を記録・出力する部分。</summary>
     public partial class SPCRJointDynamicsJob
     {
-        // Main thread only. The scheduled copy receives only the enable bit and Owned buffers.
+        // メインスレッド専用。スケジュールされる Job のコピーが受け取るのは、有効フラグと _owned のバッファだけ。
         private L1History _history;
+        /// <summary>初期化世代。診断記録が現在の初期化に属するかの照合に使う。</summary>
         internal int InitializationGeneration => _generation;
         private L1Record _record;
         private int _generation;
@@ -23,6 +25,10 @@ namespace SPCR
 
         private static long Timestamp() => Stopwatch.GetTimestamp();
 
+        /// <summary>1 回の呼び出しの記録を開始する。Settle の場合は所要時間の計測も始める。</summary>
+        /// <param name="history">確定した記録の書き込み先。</param>
+        /// <param name="call">呼び出しを識別するキー。</param>
+        /// <param name="time">この呼び出しの時間情報。</param>
         internal void BeginTrace(L1History history, L1Key call, L1Time time)
         {
             _history = history;
@@ -31,7 +37,7 @@ namespace SPCR
             if (call.Kind == L1Kind.Settle) _settleStart = Timestamp();
         }
 
-        // Only after the existing wait. Settle calls this once, outside its iteration loop.
+        /// <summary>Job に渡す診断バッファを初期化する。既存の待機が終わった後にだけ呼ぶこと。Settle では反復ループの外で 1 回だけ呼ぶ。</summary>
         private void PrepareTrace()
         {
             _owned.Execution[0] = new L1Execution { Key = _record.Key };
@@ -39,12 +45,17 @@ namespace SPCR
                 _owned.TracePins[slot] = InputSample(_owned.GrabPins[slot]);
         }
 
+        /// <summary>Grab ピンの入力値（ポイント番号・目標 ID・目標位置）だけを持つ診断サンプルを作る。</summary>
         private static L1Pin InputSample(GrabPinR pin)
         {
             var v = pin.TargetPosition;
             return new L1Pin { Point = pin.PointIndex, TargetId = pin.TargetId, Input = new Vec3f(v.x, v.y, v.z) };
         }
 
+        /// <summary>
+        /// ピン対象ボーンの実際の表示位置をサンプルへ加え、記録に設定する。
+        /// 計算結果に誤差が残るピンには <c>BoneShift</c> の要因を付ける。
+        /// </summary>
         private void ObserveBone(int slot, L1Pin sample)
         {
             if ((uint)sample.Point >= (uint)_PointTransforms.Length) return;
@@ -57,7 +68,10 @@ namespace SPCR
             _record.SetPin(slot, sample);
         }
 
-        // Early / reset delay: do not touch NativeArrays, even for a previously published pin.
+        /// <summary>
+        /// 計算を行わなかった呼び出し（早期終了・リセット待ち）を記録する。
+        /// 以前に公開済みのピンであっても、ここでは NativeArray に触れない。
+        /// </summary>
         internal void SkipTrace(GrabPinR[] inputs)
         {
             if (!_tracing) return;
@@ -68,6 +82,7 @@ namespace SPCR
             _tracing = false;
         }
 
+        /// <summary>Job の結果をボーンへ適用した後の値を集計し、記録を確定する。フレームや初期化世代が変わっていた場合は破棄する。</summary>
         private void CompleteTrace()
         {
             if (_record.Key.Kind == L1Kind.Settle) _record.SettleTicks = Timestamp() - _settleStart;
@@ -88,6 +103,7 @@ namespace SPCR
             _tracing = false;
         }
 
+        /// <summary>バッファ破棄の前に NaN リセット回数を累計へ引き継ぎ、確定していない記録を破棄する。</summary>
         private void RetireTrace()
         {
             if (_owned.NanResetCounter.IsCreated)
@@ -96,20 +112,33 @@ namespace SPCR
             _tracing = false;
         }
 
+        /// <summary>伸びの計測で、ポイントの位置の取得元を切り替えるためのインターフェイス。</summary>
         private interface IPositions { Vector3 At(int i); }
 
+        /// <summary>ボーンの Transform から位置を取得する実装。Transform が無い場合は原点を返す。</summary>
         private struct Bones : IPositions
         {
             public Transform[] Transforms;
             public Vector3 At(int i) => Transforms[i] == null ? Vector3.zero : Transforms[i].position;
         }
 
+        /// <summary>計算中のポイントバッファから位置を取得する実装。</summary>
         private struct Positions : IPositions
         {
             public NativeArray<PointRW> Points;
             public Vector3 At(int i) => Points[i].Position_Current;
         }
 
+        /// <summary>
+        /// 親子間の縦方向と <c>Structural_Horizontal</c> の横方向について、基準長に対する伸びを集計する。
+        /// 縦方向は配分済みの伸び許容量、横方向は両端の <c>HorizontalSlack</c> の平均を許容量として渡す。
+        /// </summary>
+        /// <param name="positions">ポイントの位置の取得元。</param>
+        /// <param name="points">ポイントの固定パラメータ。</param>
+        /// <param name="work">縦方向の伸び許容量を持つ作業バッファ。</param>
+        /// <param name="edges">拘束の配列。</param>
+        /// <param name="count">ポイントの数。</param>
+        /// <param name="edgeCount">拘束の数。</param>
         private static L1Stretch Measure<T>(T positions, NativeArray<PointR> points, NativeArray<PointWork> work,
             NativeArray<Constraint> edges, int count, int edgeCount) where T : struct, IPositions
         {
@@ -132,8 +161,11 @@ namespace SPCR
             return stretch;
         }
 
+        /// <summary>シミュレーション Job のうち、診断値を記録する部分。</summary>
         partial struct JobExecuteSimulation
         {
+            /// <summary>現時点の伸びを接触後または制限後の統計へ加える。接触後の場合は、各ピンの目標位置も接触後の値として記録する。</summary>
+            /// <param name="contact">接触処理後なら true、制限処理後なら false。</param>
             private void TraceStretch(bool contact)
             {
                 var value = Measure(new Positions { Points = PointsRW }, PointsR, Work, Constraints, PointCount, ConstraintCount);
@@ -153,6 +185,7 @@ namespace SPCR
                 Execution[0] = execution;
             }
 
+            /// <summary>接触補正でピンの目標が動いたことを記録し、到達可能位置からの最大移動量を更新する。</summary>
             private void TraceContact(int slot, Vector3 target)
             {
                 var pin = TracePins[slot];
@@ -161,6 +194,7 @@ namespace SPCR
                 TracePins[slot] = pin;
             }
 
+            /// <summary>有効な各ピンの最終目標と、誤差の要因（非両立・部分的な重み・ブレンド・擬似波・特異スケール）を記録する。</summary>
             private void TraceResolved()
             {
                 var execution = Execution[0];
@@ -183,6 +217,7 @@ namespace SPCR
             }
         }
 
+        /// <summary>L1 診断履歴の集計と、最後の呼び出しの詳細を <paramref name="sb"/> へ追記する。</summary>
         internal void AppendTrace(StringBuilder sb, L1History h)
         {
             if (h == null) return;
@@ -219,6 +254,7 @@ namespace SPCR
 
         private static string Format(Vec3f v) => $"({v.X:F6},{v.Y:F6},{v.Z:F6})";
 
+        /// <summary>1 段階分の伸び統計を 1 行で追記する。</summary>
         private static void AppendStretch(StringBuilder sb, string stage, L1Stretch value)
         {
             sb.AppendLine($"      stretch {stage} vertical={value.Vertical:F6}m horizontal={value.Ratio:F5}x slackExcess={value.Excess:F6}m zeroLength={value.ZeroLength}");
