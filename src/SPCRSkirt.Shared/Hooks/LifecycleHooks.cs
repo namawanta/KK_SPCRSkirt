@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using SPCRSkirt.Core;
@@ -245,11 +246,41 @@ namespace SPCRSkirt.Hooks
             return false;
         }
 
+        /// <summary>
+        /// P1-01: FK 中の再停止を「今回実際に復元した管理対象 DB」だけに限定する。
+        /// 保護 DB・未所有 DB・既に false の DB へはプラグインから一切書き込まない。
+        /// </summary>
+        public static void ReapplyStudioSkirtDynamicDisableIfFkActive(
+            ChaControl cha, ICollection<DynamicBone> restoredManagedDbs)
+        {
+            if (cha == null || !Studio.Studio.IsInstance() || restoredManagedDbs == null) return;
+            foreach (var obj in Studio.Studio.Instance.dicObjectCtrl.Values)
+            {
+                if (obj is OCIChar oci && oci.charInfo == cha)
+                {
+                    if (IsSkirtFkEnabled(oci) && oci.skirtDynamic != null)
+                    {
+                        for (int i = 0; i < oci.skirtDynamic.Length; i++)
+                        {
+                            var db = oci.skirtDynamic[i];
+                            if (db == null || !restoredManagedDbs.Contains(db) || !db.enabled) continue;
+                            db.enabled = false;
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
         private static bool IsSkirtFkEnabled(OCIChar oci)
         {
-            if (oci?.oiCharInfo == null || !oci.oiCharInfo.enableFK) return false;
+            if (oci == null || oci.oiCharInfo == null) return false;
             int skirtIdx = Array.IndexOf(FKCtrl.parts, OIBoneInfo.BoneGroup.Skirt);
-            return skirtIdx >= 0 && oci.oiCharInfo.activeFK != null && skirtIdx < oci.oiCharInfo.activeFK.Length && oci.oiCharInfo.activeFK[skirtIdx];
+            return SkirtStudioFkHookLogic.ComputeIsSkirtFkEnabled(
+                oci.charInfo != null,
+                oci.oiCharInfo.enableFK,
+                skirtIdx,
+                oci.oiCharInfo.activeFK);
         }
 
         internal static class ChaControlHooks
@@ -282,18 +313,75 @@ namespace SPCRSkirt.Hooks
 
         internal static class StudioHooks
         {
+            private struct CharaFkHookSink : ISkirtStudioFkNotificationSink
+            {
+                private readonly SpcrSkirtCharaController _ctrl;
+
+                public CharaFkHookSink(SpcrSkirtCharaController ctrl)
+                {
+                    _ctrl = ctrl;
+                }
+
+                public void OnStudioSkirtFkChanged(bool active)
+                {
+                    _ctrl?.OnStudioSkirtFkChanged(active);
+                }
+            }
+
             internal static void ActiveFKPostfix(OCIChar __instance, OIBoneInfo.BoneGroup _group)
             {
-                if ((_group & OIBoneInfo.BoneGroup.Skirt) == 0 || __instance.charInfo == null) return;
+                if (__instance == null) return;
+                bool hasCharInfo = __instance.charInfo != null;
+                if (!SkirtStudioFkHookLogic.ShouldNotifyOnActiveFk(
+                        (int)_group,
+                        (int)OIBoneInfo.BoneGroup.Skirt,
+                        hasCharInfo))
+                {
+                    return;
+                }
+
                 var ctrl = __instance.charInfo.GetComponent<SpcrSkirtCharaController>();
-                ctrl?.OnStudioSkirtFkChanged(IsSkirtFkEnabled(__instance));
+                if (ctrl == null) return;
+
+                var oi = __instance.oiCharInfo;
+                int skirtIdx = oi != null ? Array.IndexOf(FKCtrl.parts, OIBoneInfo.BoneGroup.Skirt) : -1;
+                var sink = new CharaFkHookSink(ctrl);
+                SkirtStudioFkHookLogic.TryDispatchActiveFkHook(
+                    (int)_group,
+                    (int)OIBoneInfo.BoneGroup.Skirt,
+                    true,
+                    oi != null && oi.enableFK,
+                    skirtIdx,
+                    oi != null ? oi.activeFK : null,
+                    ref sink);
             }
 
             internal static void ActiveKinematicModePostfix(OCIChar __instance, OICharInfo.KinematicMode _mode)
             {
-                if (_mode != OICharInfo.KinematicMode.FK || __instance.charInfo == null) return;
+                if (__instance == null) return;
+                bool hasCharInfo = __instance.charInfo != null;
+                if (!SkirtStudioFkHookLogic.ShouldNotifyOnActiveKinematicMode(
+                        (int)_mode,
+                        (int)OICharInfo.KinematicMode.FK,
+                        hasCharInfo))
+                {
+                    return;
+                }
+
                 var ctrl = __instance.charInfo.GetComponent<SpcrSkirtCharaController>();
-                ctrl?.OnStudioSkirtFkChanged(IsSkirtFkEnabled(__instance));
+                if (ctrl == null) return;
+
+                var oi = __instance.oiCharInfo;
+                int skirtIdx = oi != null ? Array.IndexOf(FKCtrl.parts, OIBoneInfo.BoneGroup.Skirt) : -1;
+                var sink = new CharaFkHookSink(ctrl);
+                SkirtStudioFkHookLogic.TryDispatchActiveKinematicModeHook(
+                    (int)_mode,
+                    (int)OICharInfo.KinematicMode.FK,
+                    true,
+                    oi != null && oi.enableFK,
+                    skirtIdx,
+                    oi != null ? oi.activeFK : null,
+                    ref sink);
             }
 
             internal static bool ShortcutKeyCtrlUpdatePrefix()

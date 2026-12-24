@@ -9,6 +9,7 @@ using ExtensibleSaveFormat;
 using SPCRSkirt.Collider;
 using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
+using SPCRSkirt.Deform;
 using SPCRSkirt.Hooks;
 using KKAPI;
 using KKAPI.Chara;
@@ -21,10 +22,10 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
-    public class SpcrSkirtCharaController : CharaCustomFunctionController
+    public partial class SpcrSkirtCharaController : CharaCustomFunctionController
     {
         public static readonly List<SpcrSkirtCharaController> AllControllers = new List<SpcrSkirtCharaController>();
-        private const string ExtDataKeyConfigXml = "ConfigXml";
+        internal readonly SkirtPersistenceGuard.Outfit Outfit = new SkirtPersistenceGuard.Outfit();
 
         private SPCRSkirtConfig _config = new SPCRSkirtConfig();
 
@@ -54,6 +55,13 @@ namespace SPCRSkirt.Core
         private readonly List<SkirtSpcrInstance> _instances = new List<SkirtSpcrInstance>();
         private readonly List<SkirtSlotInfo> _detectedSkirtSlots = new List<SkirtSlotInfo>();
         private readonly Dictionary<Transform, BoneLocalPose> _initialBonePoseCache = new Dictionary<Transform, BoneLocalPose>();
+        private readonly SkirtSharedDbLeaseRegistry<DynamicBone> _dbLeaseRegistry =
+            new SkirtSharedDbLeaseRegistry<DynamicBone>(
+                db => db != null,
+                db => db.enabled,
+                (db, en) => db.enabled = en);
+        private SkirtIncludeFlags _builtIncludeFlags = SkirtIncludeFlags.AllIncluded;
+        private bool _hasBuiltIncludeFlags;
         private readonly List<Transform> _watchedSkirtParents = new List<Transform>();
         private Vector3[] _watchedSkirtParentScales = CompatArray<Vector3>.Empty;
         private Vector3[] _watchedSkirtParentLocalPos = CompatArray<Vector3>.Empty;
@@ -88,6 +96,8 @@ namespace SPCRSkirt.Core
         private bool _rebuildDeferredUntilVisible;
         // P1-1/P1-2/P2-2: UI オンデマンド同期・Grab 素体解決・Studio FK の遅延状態を値型で一元管理する。
         private SpcrSlotRefreshState _slotRefreshState = SpcrSlotRefreshState.CreateInitial();
+        private SkirtCharaFkLifecycleState _fkLifecycle;
+        internal SkirtCharaFkLifecycleState FkLifecycleState => _fkLifecycle;
         private bool _hasModifiedData;
         private int _sceneConfigAppliedFrame = -100;
         private int _sceneConfigSettleFrames;
@@ -104,6 +114,7 @@ namespace SPCRSkirt.Core
         private bool _lastOutfitLogSuppress;
         private readonly int[] _grabInstanceIndex = new int[MaxGrabSlots];
         private readonly int[] _grabPointIndex = new int[MaxGrabSlots];
+        private readonly int[] _grabTargetIds = new int[MaxGrabSlots];
         private readonly bool[] _grabLocked = new bool[MaxGrabSlots];
         private readonly Vector3[] _grabTargets = new Vector3[MaxGrabSlots];
         private readonly bool[] _grabActive = new bool[MaxGrabSlots];
@@ -136,12 +147,57 @@ namespace SPCRSkirt.Core
         /// 空文字は未解決。slot.TargetGroupId が非空のときは常にその値。
         /// </summary>
         private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
+        private readonly SkirtGrabUnresolvedReason[] _grabUnresolvedReasons = new SkirtGrabUnresolvedReason[MaxGrabSlots];
+        private readonly bool[] _lastPickWasOutOfRange = new bool[MaxGrabSlots];
+        private readonly bool[] _liveGrabNeedsPick = new bool[MaxGrabSlots];
+        private SkirtGrabInstanceView[] _grabInstanceViewsScratch = new SkirtGrabInstanceView[8];
+        private SkirtGrabAnchorView[] _grabAnchorViewsScratch = new SkirtGrabAnchorView[8];
+        private int[] _grabResolvedChainsScratch = new int[8];
+        private float[] _grabResolvedDepthsScratch = new float[8];
+        private SkirtLiveGrabSlotSnapshot<Transform>[] _pendingLiveGrabSnapshots;
+        private bool _suppressLiveGrabRemapOnNextRebuild;
+
+        /// <summary>FK 解除由来の新規 Build か（待機中も保持し、Build 時に残時間を 0 へリセットする）。</summary>
+        private bool _pendingFkResumeBuild;
 
         /// <summary>キャラ単位の共有コライダープール（最大 23 部位・固定インデックス順）。</summary>
         private CharacterColliderPool _colliderPool;
 
         /// <summary>共有コライダープール（診断描画・部位分類の参照用）。</summary>
         public CharacterColliderPool ColliderPool => _colliderPool;
+
+        /// <summary>現在稼働中の SPCR インスタンス数（他キャラ共有プール供給判定用）。</summary>
+        internal int ActiveInstanceCount => _instances.Count;
+
+        public SkirtGrabUnresolvedReason GetGrabSlotUnresolvedReason(int slotIndex)
+        {
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return SkirtGrabUnresolvedReason.None;
+            var cached = _grabUnresolvedReasons[slotIndex];
+            if (cached != SkirtGrabUnresolvedReason.None || _grabActive[slotIndex])
+                return cached;
+
+            var slot = GetGrabSlot(slotIndex);
+            if (slot == null || slot.ChainIndex == SkirtGrabMath.AutoChainIndex)
+                return SkirtGrabUnresolvedReason.None;
+            if (_liveGrabNeedsPick[slotIndex]) return SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+            if (slot.ChainIndex < 0 || slot.ChainIndex > SkirtGrabMath.MaxManualChainIndex)
+                return SkirtGrabUnresolvedReason.OutOfRangeChain;
+            if (_instances.Count == 0)
+                return SkirtGrabUnresolvedReason.None;
+
+            SkirtSpcrInstance rep;
+            SkirtGrabUnresolvedReason previewReason;
+            if (!TrySelectSlotRepresentativeInstance(slotIndex, out rep, out previewReason))
+                return previewReason;
+            if (rep != null && (slot.ChainIndex >= rep.GrabChainCount || !rep.HasMovableGrabPointOnChain(slot.ChainIndex)))
+                return SkirtGrabUnresolvedReason.OutOfRangeChain;
+            return SkirtGrabUnresolvedReason.None;
+        }
+
+        public bool WasLastGrabPickOutOfRange(int slotIndex)
+        {
+            return slotIndex >= 0 && slotIndex < MaxGrabSlots && _lastPickWasOutOfRange[slotIndex];
+        }
 
         /// <summary>
         /// Grab スロットにランタイムでバインドされているインスタンス数（UI 表示用・保存しない）。
@@ -151,7 +207,7 @@ namespace SPCRSkirt.Core
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return 0;
 
-            string groupId = _grabResolvedGroupId[slotIndex];
+            string groupId = GetResolvedGroupId(slotIndex, GetGrabSlot(slotIndex));
             if (string.IsNullOrEmpty(groupId)) return 0;
 
             int count = 0;
@@ -189,8 +245,8 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// Grab スロットの UI 表示用ランタイム情報（実チェーン数・ループ topology・掴み中の実チェーン番号）を
-        /// ゼロ GC で取得する。稼働インスタンスが無い場合は chainCount=0 / isLoop=false / activeChainIndex=-1。
+        /// C2: Grab スロットの UI 表示用ランタイム情報（実チェーン数・ループ topology・掴み中の実チェーン番号）を
+        /// 統一代表選択関数（<see cref="SkirtGrabMath.SelectRepresentativeInstance"/>）経由でゼロ GC 取得する。
         /// </summary>
         public bool TryGetGrabSlotChainUiInfo(int slotIndex, out int chainCount, out bool isLoop, out int activeChainIndex)
         {
@@ -200,59 +256,22 @@ namespace SPCRSkirt.Core
 
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
 
-            // 対象グループ: 明示 TargetGroupId ＞ ランタイム解決 _grabResolvedGroupId ＞ 最初の AllowGrab グループ（空）。
-            string groupId = null;
-            var slot = GetGrabSlot(slotIndex);
-            if (slot != null)
+            SkirtSpcrInstance representative;
+            SkirtGrabUnresolvedReason reason;
+            if (!TrySelectSlotRepresentativeInstance(slotIndex, out representative, out reason) || representative == null)
             {
-                if (!string.IsNullOrEmpty(slot.TargetGroupId))
-                {
-                    groupId = slot.TargetGroupId;
-                }
-                else if (!string.IsNullOrEmpty(_grabResolvedGroupId[slotIndex]))
-                {
-                    groupId = _grabResolvedGroupId[slotIndex];
-                }
+                return false;
             }
 
-            // 現在アクティブ／ロック中のインスタンスがあれば最優先で代表にし、
-            // chainCount / isLoop / activeChainIndex の 3 値を必ず同一インスタンスから揃える。
-            SkirtSpcrInstance representative = null;
+            chainCount = representative.GrabChainCount;
+            isLoop = representative.AutoIsLoop;
             if (_grabActive[slotIndex])
             {
-                int ii = _grabInstanceIndex[slotIndex];
-                int pi = _grabPointIndex[slotIndex];
-                if (ii >= 0 && ii < _instances.Count)
+                int repPt = representative.ResolveGrabPointIndexForSlot(slotIndex);
+                if (repPt >= 0)
                 {
-                    var lockedInst = _instances[ii];
-                    if (lockedInst != null && IsInstanceGrabAllowed(lockedInst, groupId))
-                    {
-                        representative = lockedInst;
-                        if (pi >= 0)
-                        {
-                            lockedInst.TryGetGrabChainAndDepthForPoint(pi, out activeChainIndex, out _);
-                        }
-                    }
+                    representative.TryGetGrabChainAndDepthForPoint(repPt, out activeChainIndex, out _);
                 }
-            }
-
-            // 未掴み時は対象グループの代表稼働インスタンス（AllowGrab インスタンスのうち最初の 1 つ）。
-            if (representative == null)
-            {
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    var inst = _instances[i];
-                    if (inst == null) continue;
-                    if (!IsInstanceGrabAllowed(inst, groupId)) continue;
-                    representative = inst;
-                    break;
-                }
-            }
-
-            if (representative != null)
-            {
-                chainCount = representative.GrabChainCount;
-                isLoop = representative.AutoIsLoop;
             }
 
             return chainCount > 0;
@@ -283,11 +302,57 @@ namespace SPCRSkirt.Core
         // P1-1: 素体ボーンルート参照キャッシュ。objBodyBone 未生成・素体差し替えを O(1)・ゼロ GC で検知する。
         private GameObject _cachedGrabBodyBoneRoot;
 
+        // Only actual UI actions enter here. Automatic/Timeline calls use the public methods below.
+        internal void CommitManualEdit(ManualAction action = ManualAction.Edit, bool deferPhysics = false)
+        {
+            SaveManualEdit(action);
+            if (!deferPhysics) ApplyParametersInPlace(false);
+        }
+
+        internal void RebuildManualEdit(SPCRSkirtConfig config, ManualAction action = ManualAction.Edit,
+            bool rescanSlotsWhenDisabled = true)
+        {
+            if (config == null) return;
+            if (action == ManualAction.ImportXml)
+            {
+                _pendingLiveGrabSnapshots = null;
+                _suppressLiveGrabRemapOnNextRebuild = true;
+                Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
+            }
+            Config = config.Clone();
+            SaveManualEdit(action);
+            if (!Config.Enabled && !rescanSlotsWhenDisabled)
+            {
+                _pendingLiveGrabSnapshots = null;
+                _suppressLiveGrabRemapOnNextRebuild = false;
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
+                if (_instances.Count > 0) ReleaseAllSafe(true);
+                return;
+            }
+            RebuildNow();
+        }
+
+        private void SaveManualEdit(ManualAction action)
+        {
+            _sceneConfigSettleFrames = 0;
+            _hasModifiedData = true;
+            ClothesPersistence edit = null;
+            if (StudioAPI.InsideStudio)
+                SpcrSkirtSceneController.Authorize(this, action);
+            else if (ChaControl != null)
+                edit = new ClothesPersistence(ChaControl.nowCoordinate?.clothes, CurrentSlotClothes(),
+                    Outfit.Generation, action, ExtendedDataId);
+            SaveConfigToClothesExtData(null, edit);
+        }
+
         public void ApplySceneConfig(SPCRSkirtConfig sceneConfig)
         {
             if (sceneConfig == null) return;
             _sceneConfigAppliedFrame = Time.frameCount;
             _sceneConfigSettleFrames = SceneRestoreSettleFrames;
+            _pendingLiveGrabSnapshots = null;
+            _suppressLiveGrabRemapOnNextRebuild = true;
+            Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             Config = sceneConfig.Clone();
             Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
             ClearGrabRearmFlags();
@@ -316,6 +381,7 @@ namespace SPCRSkirt.Core
             // 既存 _detectedSkirtSlots と SlotsDirty 状態をそのまま保持し、インスタンス解放のみ行う。
             if (!Config.Enabled && !rescanSlotsWhenDisabled)
             {
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 if (_instances.Count > 0) ReleaseAllSafe(true);
                 return;
             }
@@ -334,7 +400,20 @@ namespace SPCRSkirt.Core
             if (!IsConfigEnabled)
             {
                 _rebuildDeferredUntilVisible = false;
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 ReleaseAllSafe(true);
+                return;
+            }
+
+            bool fkActive = EnsureStudioFkStateCurrent();
+            bool cleanupChanged = false;
+            for (int i = 0; i < _instances.Count; i++)
+                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(Config);
+
+            // R07 / FK2: FK 中は全デフォーマ破棄・Weight Cleanup 重み書換・構造変更（InitializeAll 姿勢書戻し）・
+            // 新規 L2 非休止登録へ進まずキャラ側先頭で保留し、FK 解除時に単一経路で反映する。
+            if (_fkLifecycle.TryDeferApplyInPlaceIfFkActive(fkActive, _instances.Count > 0, cleanupChanged))
+            {
                 return;
             }
 
@@ -344,9 +423,6 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            bool cleanupChanged = false;
-            for (int i = 0; i < _instances.Count; i++)
-                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(Config);
             if (cleanupChanged)
             {
                 try
@@ -362,6 +438,8 @@ namespace SPCRSkirt.Core
                             inst.ResetDeformerResiduals();
                             if (IsStudioSkirtFkActive) inst.SetPausedForFk(true);
                         }
+                    for (int i = 0; i < _instances.Count; i++) _instances[i].SyncColliders(Config);
+                    SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
                 }
                 catch (Exception ex)
                 {
@@ -370,10 +448,21 @@ namespace SPCRSkirt.Core
                 }
                 return;
             }
+            for (int priority = 3; priority >= 1; priority--)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    if (_instances[i].DeformerPriority == priority)
+                    {
+                        _instances[i].ApplyConfigInPlace(Config);
+                    }
+                }
+            }
             for (int i = 0; i < _instances.Count; i++)
             {
-                _instances[i].ApplyConfigInPlace(Config);
+                _instances[i].SyncColliders(Config);
             }
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
         private void ApplyAllWeightCleanup()
@@ -400,6 +489,20 @@ namespace SPCRSkirt.Core
 
         public void ReleaseAllSafe(bool restoreDynamicBones = false, bool disposeColliderPool = false)
         {
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
+
+            // P1-01: FK 中の再停止は「今回実際に復元した管理対象 DB」だけに限定する。
+            // 保護 DB・未所有 DB へは一切書き込まない（プラグインからの setter 呼出 0 回）。
+            HashSet<DynamicBone> restoredManagedDbs = null;
+            if (restoreDynamicBones && IsStudioSkirtFkActive && StudioAPI.InsideStudio)
+            {
+                restoredManagedDbs = new HashSet<DynamicBone>();
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    _instances[i].CollectOwnedDynamicBones(restoredManagedDbs);
+                }
+            }
+
             // ライフタイム契約（B2 反映）:
             // 「全 SkirtSpcrInstance.Teardown() → CharacterColliderPool.Dispose()」の順を厳守する。
             // 逆順にするとインスタンスの Teardown が破棄済みプロキシを参照する。
@@ -409,6 +512,12 @@ namespace SPCRSkirt.Core
                 _instances[i].Teardown(restoreDynamicBones);
             }
             _instances.Clear();
+            if (!restoreDynamicBones) _dbLeaseRegistry.ClearWithoutRestore();
+            else if (restoredManagedDbs != null)
+            {
+                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl, restoredManagedDbs);
+            }
+            _hasBuiltIncludeFlags = false;
             ClearBoneWatchers();
             // P2-1: OFF トグル・衣装変更でインスタンスを全解放した直後の _grabActive / _grabLocked /
             // _grabResolvedGroupId 残留をクリアする。_grabRearmRequired は ResetGrabLocks() が触れないため
@@ -420,10 +529,16 @@ namespace SPCRSkirt.Core
                 _colliderPool.Dispose();
                 _colliderPool = null;
             }
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
+            Outfit.Change();
+            SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnOutfitWillChange");
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
+            _pendingLiveGrabSnapshots = null;
+            Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             bool settling = IsSceneConfigSettling();
             if (!settling)
             {
@@ -544,9 +659,10 @@ namespace SPCRSkirt.Core
 
             // Pass the DynamicBones that SPCR itself has parked so they are not misread as "originally disabled".
             HashSet<DynamicBone> managedDbs = null;
-            if (_instances.Count > 0)
+            if (_instances.Count > 0 || _dbLeaseRegistry.ActiveLeaseCount > 0)
             {
                 managedDbs = new HashSet<DynamicBone>();
+                _dbLeaseRegistry.CollectManaged(managedDbs);
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     var inst = _instances[i];
@@ -582,6 +698,17 @@ namespace SPCRSkirt.Core
                 && (ChaControl.fileStatus == null || ChaControl.fileStatus.visibleBodyAlways);
         }
 
+        private bool EnsureStudioFkStateCurrent(bool forceQueryInStudio = false)
+        {
+            if (StudioAPI.InsideStudio && (forceQueryInStudio || _slotRefreshState.StudioFkDirty) && ChaControl != null)
+            {
+                IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
+                _slotRefreshState.StudioFkDirty = false;
+            }
+            _fkLifecycle.SyncQueriedFkState(IsStudioSkirtFkActive);
+            return IsStudioSkirtFkActive;
+        }
+
         /// <summary>
         /// UI 開口中のオンデマンド同期（P1-1/P1-2/P2-2）。
         /// SpcrSkirtPipelineRunner.LateUpdate（Order 20000：TickAllLateUpdate 直後・DebugDrawer.OnRenderObject 前）と
@@ -596,6 +723,7 @@ namespace SPCRSkirt.Core
             {
                 IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
                 _slotRefreshState.StudioFkDirty = false;
+                _fkLifecycle.SyncQueriedFkState(IsStudioSkirtFkActive);
             }
 
             EnsureGrabBonesResolvedIfNeeded();
@@ -677,6 +805,7 @@ namespace SPCRSkirt.Core
         {
             base.Awake();
             if (!AllControllers.Contains(this)) AllControllers.Add(this);
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
             ResolveGrabBones();
             ResetGrabLocks();
         }
@@ -701,17 +830,100 @@ namespace SPCRSkirt.Core
             }
         }
 
+        private struct CharaRebuildErrorHost : ISkirtRebuildErrorHost
+        {
+            private readonly SpcrSkirtCharaController _owner;
+
+            public CharaRebuildErrorHost(SpcrSkirtCharaController owner)
+            {
+                _owner = owner;
+            }
+
+            public void RebuildNowCore()
+            {
+                _owner.RebuildNowCore();
+            }
+
+            public void LogError(string message)
+            {
+                SpcrSkirtPlugin.Log?.LogError(message);
+            }
+
+            public void ReleaseAllSafe(bool restoreDynamicBones)
+            {
+                _owner.ReleaseAllSafe(restoreDynamicBones);
+            }
+        }
+
         public void RebuildNow()
         {
-            try
+            // LOG1: [Rebuild] Rebuild failed: (distinct from [WeightCleanup] Apply failed:)
+            var host = new CharaRebuildErrorHost(this);
+            SkirtFkLifecycleState.ExecuteRebuildWithCatch(ref host);
+        }
+
+        private static SkirtIncludeFlags CaptureIncludeFlags(SPCRSkirtConfig cfg)
+        {
+            return cfg != null
+                ? new SkirtIncludeFlags(cfg.IncludeTopClothes, cfg.IncludeBotClothes, cfg.IncludeAccessorySkirts)
+                : SkirtIncludeFlags.AllIncluded;
+        }
+
+        /// <summary>
+        /// B5: Include が除外方向へ変化した場合、MoreAccessories の最大 2 秒待機へ入る前に
+        /// 該当実体および共有成分を安全解放し、再検出成功まで再利用させない。
+        /// </summary>
+        private void ReleaseExcludedInstancesBeforeAccessoryWait(SkirtIncludeFlags currentFlags)
+        {
+            if (!_hasBuiltIncludeFlags || _instances.Count == 0) return;
+            if (!currentFlags.HasExclusionChangeFrom(_builtIncludeFlags)) return;
+
+            bool releasedAny = false;
+            var restoredManagedDbs = new HashSet<DynamicBone>();
+            for (int i = _instances.Count - 1; i >= 0; i--)
             {
-                RebuildNowCore();
+                var inst = _instances[i];
+                if (inst == null) continue;
+                if (!SkirtDetectionMergeLogic.ShouldReleaseInstanceOnIncludeExclusion(
+                    _builtIncludeFlags,
+                    currentFlags,
+                    inst.IsStandardSkirt,
+                    inst.SlotKey,
+                    inst.SlotKeys))
+                {
+                    continue;
+                }
+
+                inst.CollectOwnedDynamicBones(restoredManagedDbs);
+                inst.DisposeDeformers();
+                inst.Teardown(restoreDynamicBones: true);
+                _instances.RemoveAt(i);
+                releasedAny = true;
             }
-            catch (Exception ex)
+
+            if (!releasedAny) return;
+
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
+            if (restoredManagedDbs.Count > 0 && IsStudioSkirtFkActive && StudioAPI.InsideStudio)
             {
-                SpcrSkirtPlugin.Log?.LogError("[WeightCleanup] Rebuild failed: " + ex);
-                ReleaseAllSafe(true);
+                LifecycleHooks.ReapplyStudioSkirtDynamicDisableIfFkActive(ChaControl, restoredManagedDbs);
             }
+
+            ResetGrabLocks();
+            if (_instances.Count > 0) InitializeBoneWatchers();
+            else ClearBoneWatchers();
+
+            for (int i = _detectedSkirtSlots.Count - 1; i >= 0; i--)
+            {
+                var s = _detectedSkirtSlots[i];
+                if (s == null || !SkirtDetectionMergeLogic.IsSlotActiveInUi(s.Owner, s.SlotKey, currentFlags, s.ExcludedByInclude))
+                {
+                    _detectedSkirtSlots.RemoveAt(i);
+                }
+            }
+            _slotRefreshState.MarkSlotsDirty();
+            _builtIncludeFlags = currentFlags;
+            _hasBuiltIncludeFlags = _instances.Count > 0;
         }
 
         private void RebuildNowCore()
@@ -728,9 +940,13 @@ namespace SPCRSkirt.Core
             {
                 _rebuildDeferredUntilVisible = false;
                 _accessoryReadyWaitActive = false;
+                _pendingLiveGrabSnapshots = null;
+                _pendingFkResumeBuild = false;
+                _suppressLiveGrabRemapOnNextRebuild = false;
                 bool offOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 ReleaseAllSafe(true);
                 _detectedSkirtSlots.Clear();
                 _slotRefreshState.MarkSlotsDirty();
@@ -742,9 +958,16 @@ namespace SPCRSkirt.Core
             if (!IsCharaHierarchyReadyForScan())
             {
                 _accessoryReadyWaitActive = false;
+                _pendingFkResumeBuild = false;
+                if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
+                    !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
+                {
+                    _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
+                }
                 bool deferredOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
+                _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
                 ReleaseAllSafe(true);
                 _detectedSkirtSlots.Clear();
                 _slotRefreshState.MarkSlotsDirty();
@@ -755,6 +978,25 @@ namespace SPCRSkirt.Core
             }
 
             _rebuildDeferredUntilVisible = false;
+
+            // C3/R06: 生存中の再構築では B5 事前解放や ReleaseAllSafe の前に原根 Transform スナップショットを採取する。
+            if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
+                !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
+            {
+                _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
+            }
+
+            // B5: Include の除外方向変化は、MoreAccessories の最大 2 秒リトライ待機や FK 保留より前に即座に安全解放する。
+            var currentIncludeFlags = CaptureIncludeFlags(Config);
+            ReleaseExcludedInstancesBeforeAccessoryWait(currentIncludeFlags);
+
+            // R07 / FK2: FK 中は Detect の SMR 張替え・新規 Build（_pausedForFk=false 初期値での起動・Settle 姿勢書戻し）へは進まず、
+            // FK 解除（true -> false）時の単一「新規 Build（1 回）」として保留する。
+            if (_fkLifecycle.TryDeferFullBuildIfFkActive(EnsureStudioFkStateCurrent(forceQueryInStudio: true)))
+            {
+                _accessoryReadyWaitActive = false;
+                return;
+            }
 
             // MoreAccessories builds accessory slots asynchronously. Retry for up to 2 seconds before tearing anything down.
             if (HasUnreadyAccessorySlots())
@@ -778,8 +1020,17 @@ namespace SPCRSkirt.Core
             // Read the grab suppression only after the readiness retry, so an early return never loses it.
             bool outfitRearm = _suppressGrabsOnNextRebuild;
             _suppressGrabsOnNextRebuild = false;
+            bool suppressLiveRemap = _suppressLiveGrabRemapOnNextRebuild;
+            _suppressLiveGrabRemapOnNextRebuild = false;
+            var liveGrabSnapshots = (!outfitRearm && !suppressLiveRemap) ? _pendingLiveGrabSnapshots : null;
+            _pendingLiveGrabSnapshots = null;
 
             ReleaseAllSafe(true);
+            _fkLifecycle.ConsumePendingFullBuild();
+
+            // P2-07: FK 解除由来の Build であることを Build へ渡し、AutoSettleOnInit に依存せず残時間を 0 にする。
+            bool resetRestDeltaTimeOnBuild = _pendingFkResumeBuild;
+            _pendingFkResumeBuild = false;
 
             // ON 経路: BuildCatalog はこの 1 回だけ。ApplyDetectedCatalog と Detect(..., catalog) で同じ catalog を共有し、
             // 従来の RefreshDetectedSlots() 内 BuildCatalog と Detect() 内 BuildCatalog の二重実行（2 回→1 回）を解消する。
@@ -792,11 +1043,9 @@ namespace SPCRSkirt.Core
 
             ApplyOutfitGrabRearmIfNeeded(outfitRearm);
 
-            if (StudioAPI.InsideStudio)
-            {
-                IsStudioSkirtFkActive = LifecycleHooks.QueryStudioSkirtFkActive(ChaControl);
-                _slotRefreshState.StudioFkDirty = false;
-            }
+            // P2-08: 腰基準探索は Detect より前に置く。Detect 返却後（複製済み）に例外すると
+            // 未移管の複製と SMR 張替えが残るため、複製が存在しない区間で解決する。
+            Transform sharedWaistBone = SkirtDetector.ResolveWaistRootBone(ChaControl);
 
             var groups = SkirtDetector.Detect(ChaControl, Config, catalog);
             if (groups.Count == 0)
@@ -805,36 +1054,261 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            // キャラあたり 1 個の共有コライダープールを使用する。
-            // 既に初期化済みならポーズ変更中のスロット切替でライブ姿勢再フィットして歪むのを防ぐため再利用する。
-            // 初回生成直後（および再利用時）に必ず TickGeometry を 1 回実行し、
-            // Build() -> SettlePhysics() -> RebuildDeformers() に未初期化 (0,0,0) コライダーが渡らないようにする。
-            if (_colliderPool == null || !_colliderPool.IsInitialized)
+            // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
+            using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
             {
-                _colliderPool?.Dispose();
-                _colliderPool = new CharacterColliderPool();
-                _colliderPool.Initialize(ChaControl, Config);
-            }
-            _colliderPool.TickGeometry(ChaControl, Config);
-
-            for (int i = 0; i < groups.Count; i++)
-            {
-                var inst = new SkirtSpcrInstance();
-                _instances.Add(inst);
-                if (!inst.Build(ChaControl, groups[i], Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true))
+                for (int i = 0; i < groups.Count; i++)
                 {
-                    inst.Teardown(true);
-                    _instances.Remove(inst);
+                    if (groups[i] != null && groups[i].DetachedHandle != null)
+                    {
+                        transferScope.Track(groups[i].DetachedHandle);
+                    }
+                }
+
+                // キャラあたり 1 個の共有コライダープールを使用する。
+                // 既に初期化済みならポーズ変更中のスロット切替でライブ姿勢再フィットして歪むのを防ぐため再利用する。
+                // 初回生成直後（および再利用時）に必ず TickGeometry を 1 回実行し、
+                // Build() -> SettlePhysics() -> RebuildDeformers() に未初期化 (0,0,0) コライダーが渡らないようにする。
+                if (_colliderPool == null || !_colliderPool.IsInitialized)
+                {
+                    _colliderPool?.Dispose();
+                    _colliderPool = new CharacterColliderPool();
+                    _colliderPool.Initialize(ChaControl, Config);
+                }
+                _colliderPool.TickGeometry(ChaControl, Config);
+
+                for (int i = 0; i < groups.Count; i++)
+                {
+                    var g = groups[i];
+                    var inst = new SkirtSpcrInstance { OutfitGeneration = Outfit.Generation };
+                    _instances.Add(inst);
+                    if (g != null && g.DetachedHandle != null)
+                    {
+                        inst.AdoptDetachedHandle(g.DetachedHandle);
+                        transferScope.MarkTransferred(g.DetachedHandle);
+                    }
+                    if (!inst.Build(ChaControl, g, Config, _colliderPool, _initialBonePoseCache, deferMeshLayer: true, dbLeaseRegistry: _dbLeaseRegistry, sharedWaistBone: sharedWaistBone, resetRestDeltaTime: resetRestDeltaTimeOnBuild, deferInitialSettle: true))
+                    {
+                        inst.Teardown(true);
+                        _instances.Remove(inst);
+                    }
                 }
             }
+
+            if (liveGrabSnapshots != null && _instances.Count > 0)
+            {
+                ApplyLiveGrabRemapAfterBuild(liveGrabSnapshots);
+            }
+
+            _builtIncludeFlags = currentIncludeFlags;
+            _hasBuiltIncludeFlags = _instances.Count > 0;
+
+            // 拡張が必要な作業配列は Build 側で確保し、初回の補間・LateUpdate に持ち越さない。
+            int maxAnchors = _instances.Count;
+            for (int s = 0; s < Config.GrabSlots.Count; s++)
+                maxAnchors = Math.Max(maxAnchors, Config.GrabSlots[s]?.Anchors?.Count ?? 0);
+            EnsureGrabScratchCapacity(_instances.Count, maxAnchors);
+
             ApplyAllWeightCleanup();
             for (int priority = 3; priority >= 1; priority--)
                 for (int i = 0; i < _instances.Count; i++)
-                    if (_instances[i].DeformerPriority == priority) _instances[i].RebuildDeformers();
+                    if (_instances[i].DeformerPriority == priority) _instances[i].RebuildDeformersCore();
             if (IsStudioSkirtFkActive)
                 for (int i = 0; i < _instances.Count; i++) _instances[i].SetPausedForFk(true);
 
+            // P1-9: 全優先度の L2 構築・予約確定後に最終コライダー同期を行い、
+            // その後 FK 非稼働かつ実効 AutoSettleOnInit == true の成功実体のみ Initial Settle を各 1 回実行する。
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                _instances[i].SyncColliders(Config);
+            }
+            if (!IsStudioSkirtFkActive)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    _instances[i].TryRunInitialSettle(false);
+                }
+            }
+
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
             InitializeBoneWatchers();
+        }
+
+        private struct CharaFkHost : ISkirtCharaFkHost
+        {
+            private readonly SpcrSkirtCharaController _owner;
+
+            public CharaFkHost(SpcrSkirtCharaController owner)
+            {
+                _owner = owner;
+            }
+
+            public bool IsConfigEnabled => _owner.IsConfigEnabled;
+            public bool IsCharaHierarchyReadyForScan => _owner.IsCharaHierarchyReadyForScan();
+            public bool IsRebuildDeferredUntilVisible => _owner._rebuildDeferredUntilVisible;
+            public int InstanceCount => _owner._instances.Count;
+
+            public bool IsFullBuildDeferredByAccessoryWait =>
+                _owner._rebuildPending && _owner._accessoryReadyWaitActive;
+
+            public void LogError(string message)
+            {
+                SpcrSkirtPlugin.Log?.LogError(message);
+            }
+
+            public bool HasAnyFkPausedInstance()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    var inst = _owner._instances[i];
+                    if (inst != null && inst.IsPausedForFk) return true;
+                }
+                return false;
+            }
+
+            public bool HasAnyPendingWeightCleanup()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    var inst = _owner._instances[i];
+                    if (inst != null && inst.HasPendingWeightCleanupChange(_owner.Config)) return true;
+                }
+                return false;
+            }
+
+            public void ResetGrabLocksAndClearAllSlots()
+            {
+                _owner.ResetGrabLocks();
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.ClearAllGrabSlots();
+                }
+            }
+
+            public void EnterFkPauseAllInstances()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.EnterFkPause();
+                }
+            }
+
+            public void RefreshFkPauseIdempotent()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.RefreshFkPauseIdempotent();
+                }
+            }
+
+            public void ReapplyOwnedDynamicBonesDisableAll()
+            {
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.ReapplyOwnedDynamicBonesDisable();
+                }
+            }
+
+            public void DeferResumeUntilVisible()
+            {
+                _owner.ReleaseAllSafe(true);
+                _owner._rebuildDeferredUntilVisible = true;
+            }
+
+            public void ExecuteSingleFullBuild()
+            {
+                _owner._rebuildDeferredUntilVisible = false;
+                // P2-07: FK 解除由来の Build フラグは待機中も保持し、Build 実行時に消費する。
+                _owner._pendingFkResumeBuild = true;
+                _owner.RebuildNow();
+            }
+
+            public void Step1ReconnectDetachedBones(int instanceIndex)
+            {
+                _owner._instances[instanceIndex]?.ReconnectDetachedBonesForFkResume();
+            }
+
+            public void Step2ApplyConfigWithoutInit(int instanceIndex, bool forceRefreshConfig)
+            {
+                _owner._instances[instanceIndex]?.ApplyConfigWithoutInitBeforeFkResume(_owner.Config, forceRefreshConfig);
+            }
+
+            public void Step3ReapplyOwnedDynamicBonesDisable(int instanceIndex)
+            {
+                _owner._instances[instanceIndex]?.ReapplyOwnedDynamicBonesDisable();
+            }
+
+            public bool Step4TryActivateControllerOnce(int instanceIndex)
+            {
+                var inst = _owner._instances[instanceIndex];
+                return inst != null && inst.TryActivateControllerForFkResume(_owner.Config);
+            }
+
+            public bool IsInstanceActiveAfterFkResume(int instanceIndex)
+            {
+                var inst = _owner._instances[instanceIndex];
+                return inst != null
+                    && !inst.IsPausedForFk
+                    && inst.Controller != null
+                    && inst.Controller.IsRuntimeActive
+                    && inst.Controller.IsJobInitialized;
+            }
+
+            public void RollbackFailedInstanceOnFkResume(int instanceIndex)
+            {
+                var inst = _owner._instances[instanceIndex];
+                if (inst != null)
+                {
+                    inst.DisposeDeformers();
+                    inst.Teardown(true);
+                }
+                _owner._instances.RemoveAt(instanceIndex);
+            }
+
+            public void ScheduleFallbackRebuildAfterResumeFailure()
+            {
+                _owner.ResetGrabLocks();
+                if (_owner._instances.Count > 0) _owner.InitializeBoneWatchers();
+                else _owner.ClearBoneWatchers();
+                _owner.ScheduleRebuild(1);
+            }
+
+            public void Step5ApplyCharacterWeightCleanupByPriority()
+            {
+                try
+                {
+                    for (int i = 0; i < _owner._instances.Count; i++)
+                    {
+                        _owner._instances[i]?.DisposeDeformers();
+                    }
+                    _owner.ApplyAllWeightCleanup();
+                }
+                catch (Exception ex)
+                {
+                    SpcrSkirtPlugin.Log?.LogError(SkirtFkLifecycleState.WeightCleanupApplyFailedLogPrefix + ex);
+                    _owner.ReleaseAllSafe(true);
+                }
+            }
+
+            public void Step6ResumeOrRebuildLayer2ByPriority(bool forceRebuildDeformers)
+            {
+                for (int priority = 3; priority >= 1; priority--)
+                {
+                    for (int i = 0; i < _owner._instances.Count; i++)
+                    {
+                        var inst = _owner._instances[i];
+                        if (inst != null && inst.DeformerPriority == priority)
+                        {
+                            inst.CompleteDeformersAfterFkResume(_owner.Config, forceRebuildDeformers);
+                        }
+                    }
+                }
+                for (int i = 0; i < _owner._instances.Count; i++)
+                {
+                    _owner._instances[i]?.SyncColliders(_owner.Config);
+                }
+                SkirtSurfaceDeformManager.SyncCharacterSupplier(_owner);
+            }
         }
 
         public void OnStudioSkirtFkChanged(bool active)
@@ -843,25 +1317,13 @@ namespace SPCRSkirt.Core
             // イベントが最新値を直接通知するため、オンデマンド同期側の再クエリは不要（P1-1/FK 初期状態）。
             _slotRefreshState.StudioFkDirty = false;
 
-            if (active)
-            {
-                ResetGrabLocks();
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    _instances[i].ClearAllGrabSlots();
-                }
-            }
-
-            if (!Config.Enabled) return;
-
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                _instances[i].SetPausedForFk(active);
-            }
+            var host = new CharaFkHost(this);
+            SkirtFkLifecycleState.HandleStudioSkirtFkNotification(ref _fkLifecycle, ref host, active);
         }
 
         public void WarpAll()
         {
+            if (EnsureStudioFkStateCurrent()) return;
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].Warp();
@@ -870,6 +1332,7 @@ namespace SPCRSkirt.Core
 
         public void SettleAll()
         {
+            if (EnsureStudioFkStateCurrent()) return;
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].SettlePhysics(Config);
@@ -878,23 +1341,11 @@ namespace SPCRSkirt.Core
 
         public void ResetAllPhysics()
         {
+            if (EnsureStudioFkStateCurrent()) return;
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].ResetPhysics(Config);
             }
-        }
-
-        private SkirtGrabSlotConfig GetGrabSlot(int index)
-        {
-            if (Config.GrabSlots == null) Config.EnsureGrabSlotsNormalized();
-            if (Config.GrabSlots == null || index < 0 || index >= Config.GrabSlots.Count) return null;
-            var slot = Config.GrabSlots[index];
-            if (slot == null)
-            {
-                Config.EnsureGrabSlotsNormalized();
-                slot = Config.GrabSlots[index];
-            }
-            return slot;
         }
 
         public bool Grab0Enabled
@@ -913,20 +1364,6 @@ namespace SPCRSkirt.Core
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
-        public int Grab0Chain
-        {
-            get { var slot = GetGrabSlot(0); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(0);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
                 _hasModifiedData = true;
             }
         }
@@ -993,20 +1430,6 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public int Grab1Chain
-        {
-            get { var slot = GetGrabSlot(1); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(1);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
         public float Grab1Depth
         {
             get { var slot = GetGrabSlot(1); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1069,20 +1492,6 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public int Grab2Chain
-        {
-            get { var slot = GetGrabSlot(2); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(2);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
         public float Grab2Depth
         {
             get { var slot = GetGrabSlot(2); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1141,20 +1550,6 @@ namespace SPCRSkirt.Core
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
-                _hasModifiedData = true;
-            }
-        }
-
-        public int Grab3Chain
-        {
-            get { var slot = GetGrabSlot(3); return slot != null ? slot.ChainIndex : -1; }
-            set
-            {
-                var slot = GetGrabSlot(3);
-                if (slot == null) return;
-                int clamped = Mathf.Clamp(value, -1, 63);
-                if (!GctValueGate.IntChanged(slot.ChainIndex, clamped)) return;
-                slot.ChainIndex = clamped;
                 _hasModifiedData = true;
             }
         }
@@ -1274,7 +1669,12 @@ namespace SPCRSkirt.Core
                 if (!GctValueGate.BoolChanged(Config.EnableSurfaceDeform, value)) return;
                 Config.EnableSurfaceDeform = value;
                 _hasModifiedData = true;
-                if (Config.Enabled && _instances.Count > 0) ApplyParametersInPlace(false);
+                if (Config.Enabled && _instances.Count > 0)
+                {
+                    if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.StartDeformSwitch();
+                    ApplyParametersInPlace(false);
+                    if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.EndDeformSwitch();
+                }
             }
         }
 
@@ -1304,34 +1704,36 @@ namespace SPCRSkirt.Core
             }
         }
 
-        public float TimelineAllShrink
+        public float TimelineHorizontalTension
         {
-            get { return Config.AllShrink; }
+            get { return Config.HorizontalTension; }
             set
             {
-                if (!GctValueGate.FloatChanged(Config.AllShrink, value)) return;
-                Config.AllShrink = value;
+                value = float.IsNaN(value) || float.IsInfinity(value) ? 0.65f : Mathf.Clamp01(value);
+                if (!GctValueGate.FloatChanged(Config.HorizontalTension, value)) return;
+                Config.HorizontalTension = value;
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetAllShrinkInPlace(value);
+                    _instances[i].SetHorizontalTensionInPlace(value);
                 }
             }
         }
 
-        public float TimelineAllStretch
+        public float TimelineHorizontalCompression
         {
-            get { return Config.AllStretch; }
+            get { return Config.HorizontalCompression; }
             set
             {
-                if (!GctValueGate.FloatChanged(Config.AllStretch, value)) return;
-                Config.AllStretch = value;
+                value = float.IsNaN(value) || float.IsInfinity(value) ? 0.45f : Mathf.Clamp01(value);
+                if (!GctValueGate.FloatChanged(Config.HorizontalCompression, value)) return;
+                Config.HorizontalCompression = value;
                 _hasModifiedData = true;
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetAllStretchInPlace(value);
+                    _instances[i].SetHorizontalCompressionInPlace(value);
                 }
             }
         }
@@ -1402,8 +1804,8 @@ namespace SPCRSkirt.Core
             switch (paramId)
             {
             case "phys.blendRatio": value = physics.BlendRatio; return true;
-            case "phys.allShrink": value = physics.AllShrink; return true;
-            case "phys.allStretch": value = physics.AllStretch; return true;
+            case "phys.horizontalTension": value = physics.HorizontalTension; return true;
+            case "phys.horizontalCompression": value = physics.HorizontalCompression; return true;
             case "phys.fakeWavePower": value = physics.FakeWavePower; return true;
             case "phys.fakeWaveSpeed": value = physics.FakeWaveSpeed; return true;
             case "deform.maxOffset": value = physics.SurfaceDeformMaxOffset; return true;
@@ -1449,11 +1851,11 @@ namespace SPCRSkirt.Core
                 case "phys.blendRatio":
                     inst.SetRuntimeBlendRatio(Mathf.Clamp01(value));
                     break;
-                case "phys.allShrink":
-                    inst.SetAllShrinkInPlace(value);
+                case "phys.horizontalTension":
+                    inst.SetHorizontalTensionInPlace(value);
                     break;
-                case "phys.allStretch":
-                    inst.SetAllStretchInPlace(value);
+                case "phys.horizontalCompression":
+                    inst.SetHorizontalCompressionInPlace(value);
                     break;
                 case "phys.fakeWavePower":
                     inst.SetFakeWavePowerInPlace(value);
@@ -1503,6 +1905,8 @@ namespace SPCRSkirt.Core
                 _grabLocked[i] = false;
                 _grabActive[i] = false;
                 _grabResolvedGroupId[i] = null;
+                _grabUnresolvedReasons[i] = SkirtGrabUnresolvedReason.None;
+                _lastPickWasOutOfRange[i] = false;
             }
 
             for (int i = 0; i < _instances.Count; i++)
@@ -1513,23 +1917,142 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>単一 Grab スロットのロック・解決グループ・全インスタンスのピンを解除する（TargetGroupId 切替時の旧解決キャッシュ残留を防ぐ）。</summary>
-        public void ResetGrabSlotLock(int slot)
+        private void EnsureGrabScratchCapacity(int n, int anchors)
         {
-            if (slot < 0 || slot >= MaxGrabSlots) return;
+            if (_grabInstanceViewsScratch.Length < n)
+            {
+                int cap = Math.Max(n, _grabInstanceViewsScratch.Length * 2);
+                _grabInstanceViewsScratch = new SkirtGrabInstanceView[cap];
+                _grabResolvedChainsScratch = new int[cap];
+                _grabResolvedDepthsScratch = new float[cap];
+            }
+            if (_grabAnchorViewsScratch.Length < anchors)
+                _grabAnchorViewsScratch = new SkirtGrabAnchorView[Math.Max(anchors, _grabAnchorViewsScratch.Length * 2)];
+        }
 
-            _grabInstanceIndex[slot] = -1;
-            _grabPointIndex[slot] = -1;
-            _grabLocked[slot] = false;
-            _grabActive[slot] = false;
-            _grabResolvedGroupId[slot] = null;
-
-            for (int i = 0; i < _instances.Count; i++)
+        private int PopulateGrabInstanceViewsScratch(bool computeNearest, Vector3 worldTarget)
+        {
+            int n = _instances.Count;
+            EnsureGrabScratchCapacity(n, 0);
+            for (int i = 0; i < n; i++)
             {
                 var inst = _instances[i];
-                if (inst == null) continue;
-                inst.ResetGrabSlotLock(slot);
+                if (inst == null)
+                {
+                    _grabInstanceViewsScratch[i] = default(SkirtGrabInstanceView);
+                    _grabInstanceViewsScratch[i].NearestPointIndex = -1;
+                    _grabInstanceViewsScratch[i].NearestDistanceSq = float.MaxValue;
+                    continue;
+                }
+
+                var grp = Config.FindGroup(inst.PhysicsGroupId);
+                bool allowGrab = grp != null && grp.AllowGrab;
+                int nearestPt = -1;
+                float nearestSq = float.MaxValue;
+                if (computeNearest && allowGrab && inst.GrabChainCount > 0)
+                {
+                    nearestPt = inst.FindNearestGrabPointIndex(worldTarget, out nearestSq);
+                }
+
+                _grabInstanceViewsScratch[i] = new SkirtGrabInstanceView
+                {
+                    SlotKey = inst.SlotKey ?? string.Empty,
+                    OriginSlotKey = inst.OriginSlotKey ?? string.Empty,
+                    SlotKeys = inst.SlotKeys,
+                    PhysicsGroupId = inst.PhysicsGroupId ?? string.Empty,
+                    AllowGrab = allowGrab,
+                    IsSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt,
+                    BuiltChainCount = inst.GrabChainCount,
+                    Topology = inst.SkirtChainTopology,
+                    InitialAnglesRad = inst.InitialChainAnglesRad,
+                    InitialAnglesValid = inst.InitialChainAnglesValid,
+                    NearestPointIndex = nearestPt,
+                    NearestDistanceSq = nearestSq
+                };
             }
+            return n;
+        }
+
+        private int PopulateGrabAnchorViewsScratch(List<GrabInstanceAnchor> anchors)
+        {
+            if (anchors == null || anchors.Count == 0) return 0;
+            int rawCount = anchors.Count;
+            EnsureGrabScratchCapacity(0, rawCount);
+            int valid = 0;
+            for (int i = 0; i < rawCount; i++)
+            {
+                var a = anchors[i];
+                if (a == null) continue;
+                _grabAnchorViewsScratch[valid++] = new SkirtGrabAnchorView
+                {
+                    SlotKey = a.SlotKey ?? string.Empty,
+                    ChainIndex = a.ChainIndex,
+                    DepthRatio = a.DepthRatio
+                };
+            }
+            return valid;
+        }
+
+        private bool TrySelectSlotRepresentativeInstance(
+            int slotIndex,
+            out SkirtSpcrInstance representative,
+            out SkirtGrabUnresolvedReason reason,
+            int overrideChainIndex = int.MinValue)
+        {
+            representative = null;
+            reason = SkirtGrabUnresolvedReason.None;
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots || _instances.Count == 0) return false;
+            var slot = GetGrabSlot(slotIndex);
+            if (slot == null) return false;
+
+            int effectiveChain = overrideChainIndex != int.MinValue ? overrideChainIndex : slot.ChainIndex;
+            if (effectiveChain >= 0 && _liveGrabNeedsPick[slotIndex])
+            {
+                reason = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+                return false;
+            }
+            Vector3 target = Vector3.zero;
+            bool haveTarget = !_grabActive[slotIndex] && NeedsNearestGrab(slot, effectiveChain) &&
+                TryGetOffsetGrabTarget(slotIndex, slot, out target);
+            int instCount = PopulateGrabInstanceViewsScratch(haveTarget, target);
+            int anchorCount = PopulateGrabAnchorViewsScratch(slot.Anchors);
+
+            string targetGroupId = SkirtGrabMath.ResolveEffectiveTargetGroup(
+                slot.TargetGroupId,
+                _grabResolvedGroupId[slotIndex],
+                effectiveChain,
+                slot.PickChainIndex,
+                slot.PickOriginSlotKey,
+                _grabAnchorViewsScratch,
+                anchorCount,
+                _grabInstanceViewsScratch,
+                instCount,
+                allowNearestFallback: haveTarget,
+                out _,
+                out reason);
+
+            if (string.IsNullOrEmpty(targetGroupId) || reason != SkirtGrabUnresolvedReason.None)
+                return false;
+
+            int lockedIdx = _grabActive[slotIndex] ? _grabInstanceIndex[slotIndex] : -1;
+            int repIdx = SkirtGrabMath.SelectRepresentativeInstance(
+                targetGroupId,
+                effectiveChain,
+                slot.PickChainIndex,
+                slot.DepthRatio,
+                slot.PickDepthRatio,
+                slot.PickOriginSlotKey,
+                _grabAnchorViewsScratch,
+                anchorCount,
+                _grabInstanceViewsScratch,
+                instCount,
+                lockedIdx,
+                forUiPreview: true,
+                out reason);
+
+            if (repIdx < 0 || repIdx >= _instances.Count) return false;
+            representative = _instances[repIdx];
+            return representative != null;
         }
 
         /// <summary>
@@ -1954,11 +2477,8 @@ namespace SPCRSkirt.Core
                     out nextRearmRequired);
                 _grabRearmRequired[s] = nextRearmRequired;
 
-                if (suppress)
+                if (suppress || _lastPickWasOutOfRange[s])
                 {
-                    // E4: リアーム抑制（衣装変化等）では当該スロットのロック・解決グループ・
-                    // 全インスタンスの Auto ロックを ResetGrabSlotLock で確実にクリアする。
-                    // _grabRearmRequired は EvaluateGrabRearm が次フレーム値を既に設定済みのため触らない。
                     ResetGrabSlotLock(s);
                     continue;
                 }
@@ -1981,16 +2501,23 @@ namespace SPCRSkirt.Core
                         if (TryResolveGrabSlot(s, rearmSlot, target))
                         {
                             _grabTargets[s] = target;
+                            _grabTargetIds[s] = basis != null ? basis.GetInstanceID() : rearmSlot.TargetObjectKey;
                             active = true;
                         }
                     }
+                    else
+                    {
+                        _grabUnresolvedReasons[s] = SkirtGrabUnresolvedReason.None;
+                    }
+                }
+                else
+                {
+                    _grabUnresolvedReasons[s] = SkirtGrabUnresolvedReason.None;
                 }
 
                 _grabActive[s] = active;
                 if (!active)
                 {
-                    // E4: 解決失敗・非表示・対象喪失へ遷移したスロットのロックと解決グループ、
-                    // 全インスタンスの Auto ロックを残留させない（再表示・再 Pick で再解決される）。
                     ResetGrabSlotLock(s);
                 }
             }
@@ -2000,119 +2527,33 @@ namespace SPCRSkirt.Core
 
         public bool PickGrabSlot(int slotIndex)
         {
+            if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
+            _lastPickWasOutOfRange[slotIndex] = false;
+
             var slot = GetGrabSlot(slotIndex);
             if (slot == null) return false;
 
-            Vector3 target;
-            Transform basis;
-            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out basis)) return false;
+            if (!TryGetOffsetGrabTarget(slotIndex, slot, out Vector3 target)) return false;
+            int instCount = PopulateGrabInstanceViewsScratch(computeNearest: true, target);
+            return TryCommitGrabPick(slotIndex, slot, instCount);
+        }
 
+        private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target)
+        {
+            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out Transform basis)) return false;
             if (slot.LocalOffset != null)
             {
                 Vector3 offset = slot.LocalOffset.ToVector3();
-                if (basis != null) offset = basis.rotation * offset;
-                target += offset;
+                target += basis != null ? basis.rotation * offset : offset;
             }
-
-            // 対象グループを確定する。
-            // Auto（TargetGroupId == ""）のときは AllowGrab == true の全グループが候補だが、
-            // 解決結果は TargetGroupId へ書き戻さずランタイム volatile で保持する（B10 反映）。
-            string targetGroupId = ResolveGrabTargetGroupId(slot, target);
-
-            int bestInstance = -1;
-            int bestPoint = -1;
-            float bestDistanceSq = float.MaxValue;
-            bool bestIsSharedBody = false;
-            var anchors = new List<GrabInstanceAnchor>();
-
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
-
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-
-                // System A (shared body skirt) wins ties so system B opt-ins never steal a skirt pick.
-                bool isSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt;
-                bool better = distanceSq < bestDistanceSq ||
-                              (isSharedBody && !bestIsSharedBody && distanceSq <= bestDistanceSq);
-                if (!better) continue;
-                bestDistanceSq = distanceSq;
-                bestInstance = i;
-                bestPoint = pointIndex;
-                bestIsSharedBody = isSharedBody;
-            }
-            if (bestInstance < 0) return false;
-
-            // 対象グループ内の全インスタンスについて代表値を記録する（同時掴み・B9 反映）。
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
-
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-                if (!inst.TryGetGrabChainAndDepthForPoint(pointIndex, out int anchorChain, out float anchorDepth)) continue;
-
-                var anchor = new GrabInstanceAnchor
-                {
-                    SlotKey = inst.SlotKey ?? string.Empty,
-                    ChainIndex = anchorChain,
-                    DepthRatio = anchorDepth
-                };
-                anchors.Add(anchor);
-            }
-
-            int chainIndex;
-            float depthRatio;
-            if (!_instances[bestInstance].TryGetGrabChainAndDepthForPoint(bestPoint, out chainIndex, out depthRatio))
-                return false;
-
-            slot.ChainIndex = chainIndex;
-            slot.DepthRatio = depthRatio;
-            // 基準値（B9 解消）: Pick 実行時の代表値を記録し、毎フレーム解決の決定論性を担保する。
-            slot.PickChainIndex = chainIndex;
-            slot.PickDepthRatio = depthRatio;
-            slot.Anchors = anchors;
-
-            if (slotIndex >= 0 && slotIndex < MaxGrabSlots)
-            {
-                _grabRearmRequired[slotIndex] = false;
-                // 解決済みグループ ID はランタイム volatile のみ（保存はしない）。
-                _grabResolvedGroupId[slotIndex] = targetGroupId;
-            }
-            _sceneConfigSettleFrames = 0;
-            _hasModifiedData = true;
             return true;
         }
 
-        /// <summary>
-        /// Grab スロットの対象グループ ID を解決する。
-        /// <c>TargetGroupId</c> が非空ならそれを、無空（Auto）なら AllowGrab == true の
-        /// 全グループから最近傍ボーンを持つグループをランタイムで解決して返す。
-        /// </summary>
-        private string ResolveGrabTargetGroupId(SkirtGrabSlotConfig slot, Vector3 target)
+        private static bool NeedsNearestGrab(SkirtGrabSlotConfig slot, int chain)
         {
-            if (slot == null) return string.Empty;
-            if (!string.IsNullOrEmpty(slot.TargetGroupId)) return slot.TargetGroupId;
-
-            string bestGroupId = string.Empty;
-            float bestDistanceSq = float.MaxValue;
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, null)) continue;
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-                if (distanceSq >= bestDistanceSq) continue;
-                bestDistanceSq = distanceSq;
-                bestGroupId = inst.PhysicsGroupId ?? string.Empty;
-            }
-            return bestGroupId;
+            return chain == SkirtGrabMath.AutoChainIndex ||
+                (slot.PickChainIndex == SkirtGrabMath.UnsetPickChainIndex && string.IsNullOrEmpty(slot.PickOriginSlotKey) &&
+                 (slot.Anchors == null || slot.Anchors.Count == 0));
         }
 
         /// <summary>
@@ -2134,194 +2575,260 @@ namespace SPCRSkirt.Core
 
         private bool TryResolveGrabSlot(int slot, SkirtGrabSlotConfig cfg, Vector3 target)
         {
-            if (cfg.ChainIndex >= 0)
+            if (!SkirtGrabMath.IsAutoChainIndex(cfg.ChainIndex))
             {
                 _grabLocked[slot] = false;
 
-                string targetGroupId = !string.IsNullOrEmpty(cfg.TargetGroupId)
-                    ? cfg.TargetGroupId
-                    : (_grabResolvedGroupId[slot] ?? string.Empty);
-
-                // E5: シーン再読込・Rebuild 後に Auto（TargetGroupId==""）の解決グループが空へ戻っても、
-                // 記録済みアンカーまたは最近傍 AllowGrab グループから再確定し、全 AllowGrab グループの
-                // 無差別同時掴みを防ぐ。明示 TargetGroupId 指定時はそれを優先し再確定しない。
-                if (string.IsNullOrEmpty(cfg.TargetGroupId) && string.IsNullOrEmpty(targetGroupId))
+                if (!SkirtGrabMath.IsValidManualChainDomain(cfg.ChainIndex))
                 {
-                    string reResolved = null;
-
-                    // アンカーに一致する稼働インスタンスの PhysicsGroupId を優先採用する。
-                    for (int ii = 0; ii < _instances.Count; ii++)
-                    {
-                        var anchorInst = _instances[ii];
-                        if (anchorInst == null) continue;
-                        // 後からグループの AllowGrab が false へ変更された場合、旧アンカーを再採用せず
-                        // 最近傍 AllowGrab グループへのフォールバック（下）へ確実に流す（E5 補強）。
-                        if (!IsInstanceGrabAllowed(anchorInst, string.Empty)) continue;
-                        if (FindAnchorForInstance(cfg.Anchors, anchorInst) == null) continue;
-                        if (!string.IsNullOrEmpty(anchorInst.PhysicsGroupId))
-                        {
-                            reResolved = anchorInst.PhysicsGroupId;
-                            break;
-                        }
-                    }
-
-                    // アンカーから引けない場合は現在の手位置から最寄りの AllowGrab グループを 1 つ解決する。
-                    if (string.IsNullOrEmpty(reResolved))
-                    {
-                        reResolved = ResolveGrabTargetGroupId(cfg, target);
-                    }
-
-                    if (!string.IsNullOrEmpty(reResolved))
-                    {
-                        _grabResolvedGroupId[slot] = reResolved;
-                        targetGroupId = reResolved;
-                    }
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.OutOfRangeChain;
+                    return false;
                 }
 
-                // 記録済みアンカーがあれば決定論的に使う（Timeline シーク耐性 100%・B9 反映）。
-                bool useAnchors = SkirtGrabMath.IsPickAnchorUnchanged(
-                                      cfg.ChainIndex, cfg.PickChainIndex,
-                                      cfg.DepthRatio, cfg.PickDepthRatio, 1e-4f) &&
-                                  cfg.Anchors != null && cfg.Anchors.Count > 0;
+                if (_liveGrabNeedsPick[slot])
+                {
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+                    return false;
+                }
+                int activeInstance = _grabActive[slot] ? _grabInstanceIndex[slot] : -1;
+                int instCount = PopulateGrabInstanceViewsScratch(activeInstance < 0 && NeedsNearestGrab(cfg, cfg.ChainIndex), target);
+                int anchorCount = PopulateGrabAnchorViewsScratch(cfg.Anchors);
 
-                int primaryInstance = -1;
+                string resolvedGroupId;
+                bool shouldCacheGroup;
+                int primaryInstance;
+                SkirtGrabUnresolvedReason reason;
+                bool resolved = SkirtGrabMath.TryResolveManualGrabSlot(
+                    cfg.TargetGroupId,
+                    _grabResolvedGroupId[slot],
+                    cfg.ChainIndex,
+                    cfg.PickChainIndex,
+                    cfg.DepthRatio,
+                    cfg.PickDepthRatio,
+                    cfg.PickOriginSlotKey,
+                    _grabAnchorViewsScratch,
+                    anchorCount,
+                    _grabInstanceViewsScratch,
+                    instCount,
+                    _grabResolvedChainsScratch,
+                    _grabResolvedDepthsScratch,
+                    out resolvedGroupId,
+                    out shouldCacheGroup,
+                    out primaryInstance,
+                    out reason,
+                    activeInstance);
+
+                if (!resolved || primaryInstance < 0 || primaryInstance >= instCount)
+                {
+                    _grabUnresolvedReasons[slot] = reason != SkirtGrabUnresolvedReason.None
+                        ? reason
+                        : SkirtGrabUnresolvedReason.OutOfRangeChain;
+                    return false;
+                }
+
+                if (shouldCacheGroup && string.IsNullOrEmpty(cfg.TargetGroupId) && !string.IsNullOrEmpty(resolvedGroupId))
+                {
+                    _grabResolvedGroupId[slot] = resolvedGroupId;
+                }
+
                 int primaryPoint = -1;
-                for (int i = 0; i < _instances.Count; i++)
+                int appliedCount = 0;
+                for (int i = 0; i < instCount; i++)
                 {
                     var inst = _instances[i];
                     if (inst == null) continue;
-                    if (!IsInstanceGrabAllowed(inst, targetGroupId)) continue;
+                    inst.ClearGrabMapping(slot);
 
-                    int pointIndex;
-                    if (useAnchors)
-                    {
-                        var anchor = FindAnchorForInstance(cfg.Anchors, inst);
-                        if (anchor == null) continue;
-                        pointIndex = inst.ResolveGrabPointIndexForChain(anchor.ChainIndex, anchor.DepthRatio);
-                    }
-                    else
-                    {
-                        // ユーザーが UI / Timeline で基準値を変更した場合は
-                        // トポロジ別マッチング（SkirtGrabMath.MapChainAcrossTopology）で追従する。
-                        int mappedChain = MapChainAcrossInstances(cfg, inst, targetGroupId);
-                        if (mappedChain < 0) continue;
-                        pointIndex = inst.ResolveGrabPointIndexForChain(mappedChain, cfg.DepthRatio);
-                    }
+                    int targetChain = _grabResolvedChainsScratch[i];
+                    if (targetChain < 0 || !IsInstanceGrabAllowed(inst, resolvedGroupId)) continue;
 
+                    int pointIndex = inst.ResolveGrabPointIndexForChain(targetChain, _grabResolvedDepthsScratch[i]);
                     if (!inst.IsValidGrabPoint(pointIndex)) continue;
 
-                    // A3: 対象グループ内の全インスタンスへロックを分布させ、
-                    // 1 つの Grab Slot でグループ全体を同時に掴めるようにする。
                     inst.SetGrabAutoLock(slot, pointIndex);
-                    if (primaryInstance < 0)
+                    appliedCount++;
+                    if (i == primaryInstance)
                     {
-                        primaryInstance = i;
                         primaryPoint = pointIndex;
                     }
                 }
-                if (primaryInstance < 0) return false;
+
+                if (appliedCount <= 0 || primaryPoint < 0)
+                {
+                    for (int i = 0; i < instCount; i++) _instances[i]?.ClearGrabMapping(slot);
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.NoMovablePoint;
+                    return false;
+                }
+
                 _grabInstanceIndex[slot] = primaryInstance;
                 _grabPointIndex[slot] = primaryPoint;
+                _grabUnresolvedReasons[slot] = reason;
                 return true;
             }
 
+            string currentAutoGroup = GetResolvedGroupId(slot, cfg);
             int lockedInstance = _grabInstanceIndex[slot];
             if (_grabLocked[slot] && lockedInstance >= 0 && lockedInstance < _instances.Count)
             {
                 var locked = _instances[lockedInstance];
-                if (locked != null && locked.IsValidGrabPoint(_grabPointIndex[slot])) return true;
-            }
-
-            _grabLocked[slot] = false;
-            int bestInstance = -1;
-            int bestPoint = -1;
-            float bestDistanceSq = float.MaxValue;
-            string autoGroupId = _grabResolvedGroupId[slot] ?? string.Empty;
-            if (string.IsNullOrEmpty(autoGroupId))
-            {
-                // Auto（TargetGroupId == ""）: 最寄りの AllowGrab グループを 1 つだけ解決して固定する。
-                // 複数の AllowGrab グループが同時に掴まれてしまうのを防ぐ（グループ単位ロック）。
-                autoGroupId = ResolveGrabTargetGroupId(cfg, target);
-                if (!string.IsNullOrEmpty(autoGroupId))
+                if (locked != null &&
+                    IsInstanceGrabAllowed(locked, currentAutoGroup) &&
+                    locked.IsValidGrabPoint(_grabPointIndex[slot]))
                 {
-                    _grabResolvedGroupId[slot] = autoGroupId;
+                    _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.None;
+                    return true;
                 }
             }
 
+            _grabLocked[slot] = false;
+            int autoInstCount = PopulateGrabInstanceViewsScratch(computeNearest: true, target);
+            string autoGroupId = SkirtGrabMath.ResolveEffectiveTargetGroup(
+                cfg.TargetGroupId, _grabResolvedGroupId[slot], cfg.ChainIndex, cfg.PickChainIndex,
+                cfg.PickOriginSlotKey, null, 0, _grabInstanceViewsScratch, autoInstCount, true,
+                out bool cacheGroup, out _);
+            int bestInstance = SkirtGrabMath.SelectRepresentativeInstance(
+                autoGroupId, cfg.ChainIndex, cfg.PickChainIndex, cfg.DepthRatio, cfg.PickDepthRatio,
+                cfg.PickOriginSlotKey, null, 0, _grabInstanceViewsScratch, autoInstCount, -1, false, out _);
+            if (bestInstance < 0)
+            {
+                _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.GroupDisallowedOrMissing;
+                return false;
+            }
+            if (cacheGroup) _grabResolvedGroupId[slot] = autoGroupId;
+
+            for (int i = 0; i < autoInstCount; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                inst.ClearGrabMapping(slot);
+                if (!IsInstanceGrabAllowed(inst, autoGroupId)) continue;
+                int pt = _grabInstanceViewsScratch[i].NearestPointIndex;
+                if (pt >= 0) inst.SetGrabAutoLock(slot, pt);
+            }
+
+            _grabInstanceIndex[slot] = bestInstance;
+            _grabPointIndex[slot] = _grabInstanceViewsScratch[bestInstance].NearestPointIndex;
+            _grabLocked[slot] = true;
+            _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.None;
+            return true;
+        }
+
+        private List<SkirtLiveInstanceDescriptor<Transform>> BuildLiveInstanceDescriptors()
+        {
+            var list = new List<SkirtLiveInstanceDescriptor<Transform>>(_instances.Count);
             for (int i = 0; i < _instances.Count; i++)
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
-                if (!IsInstanceGrabAllowed(inst, autoGroupId)) continue;
-                int pointIndex = inst.FindNearestGrabPointIndex(target, out float distanceSq);
-                if (pointIndex < 0) continue;
-
-                // A3: グループ内の全インスタンスへ最近傍ポイントをロックする。
-                inst.SetGrabAutoLock(slot, pointIndex);
-
-                if (distanceSq >= bestDistanceSq) continue;
-                bestDistanceSq = distanceSq;
-                bestInstance = i;
-                bestPoint = pointIndex;
-            }
-
-            if (bestInstance < 0) return false;
-
-            _grabInstanceIndex[slot] = bestInstance;
-            _grabPointIndex[slot] = bestPoint;
-            _grabLocked[slot] = true;
-            return true;
-        }
-
-        private static GrabInstanceAnchor FindAnchorForInstance(List<GrabInstanceAnchor> anchors, SkirtSpcrInstance inst)
-        {
-            if (anchors == null || inst == null) return null;
-            for (int i = 0; i < anchors.Count; i++)
-            {
-                var a = anchors[i];
-                if (a == null) continue;
-                if (inst.ContainsSlotKey(a.SlotKey)) return a;
-            }
-            return null;
-        }
-
-        /// <summary>
-        /// プライマリインスタンスの指定チェーンを、他インスタンスのトポロジへ写像する。
-        /// <see cref="SkirtGrabMath.MapChainAcrossTopology"/> による純関数の利用。
-        /// </summary>
-        private int MapChainAcrossInstances(SkirtGrabSlotConfig cfg, SkirtSpcrInstance inst, string targetGroupId)
-        {
-            if (cfg == null || inst == null) return -1;
-
-            // プライマリ（記録済みアンカーの実体）を探す。
-            SkirtSpcrInstance primary = null;
-            // 写像元は「現在の設定値」を使う。アンカーの ChainIndex は Pick 時の旧値であり、
-            // ユーザーが UI で基準値を変更した場合は追従できない（B9）。
-            int primaryChain = cfg.ChainIndex;
-            if (cfg.Anchors != null)
-            {
-                for (int i = 0; i < _instances.Count; i++)
+                var grp = Config.FindGroup(inst.PhysicsGroupId);
+                list.Add(new SkirtLiveInstanceDescriptor<Transform>
                 {
-                    var candidate = _instances[i];
-                    if (candidate == null) continue;
-                    var anchor = FindAnchorForInstance(cfg.Anchors, candidate);
-                    if (anchor == null) continue;
-                    primary = candidate;
-                    break;
+                    SlotKey = inst.SlotKey ?? string.Empty,
+                    OriginSlotKey = inst.OriginSlotKey ?? string.Empty,
+                    SlotKeys = inst.SlotKeys,
+                    PhysicsGroupId = inst.PhysicsGroupId ?? string.Empty,
+                    AllowGrab = grp != null && grp.AllowGrab,
+                    IsSharedBody = inst.Kind == SkirtSlotKind.SharedBodySkirt,
+                    OriginalChainRoots = inst.CaptureOriginalChainRoots()
+                });
+            }
+            return list;
+        }
+
+        private static SkirtLiveGrabSlotState ToLiveGrabSlotState(SkirtGrabSlotConfig slot)
+        {
+            var state = new SkirtLiveGrabSlotState
+            {
+                TargetGroupId = slot.TargetGroupId ?? string.Empty,
+                ChainIndex = slot.ChainIndex,
+                PickChainIndex = slot.PickChainIndex,
+                PickOriginSlotKey = slot.PickOriginSlotKey ?? string.Empty,
+                PickDepthRatio = slot.PickDepthRatio,
+                DepthRatio = slot.DepthRatio
+            };
+            if (slot.Anchors != null)
+            {
+                for (int i = 0; i < slot.Anchors.Count; i++)
+                {
+                    var a = slot.Anchors[i];
+                    if (a == null) continue;
+                    state.Anchors.Add(new SkirtGrabAnchorView
+                    {
+                        SlotKey = a.SlotKey ?? string.Empty,
+                        ChainIndex = a.ChainIndex,
+                        DepthRatio = a.DepthRatio
+                    });
                 }
             }
-            if (primary == null || primary == inst) return cfg.ChainIndex;
+            return state;
+        }
 
-            float primaryAngle = 0f;
-            var primaryAngles = primary.InitialChainAnglesRad;
-            if (primaryAngles != null && primaryChain >= 0 && primaryChain < primaryAngles.Length)
-                primaryAngle = primaryAngles[primaryChain];
+        private SkirtLiveGrabSlotSnapshot<Transform>[] CaptureLiveGrabSnapshotsFromCurrentInstances()
+        {
+            if (_instances.Count == 0 || _config == null || _config.GrabSlots == null) return null;
+            var descriptors = BuildLiveInstanceDescriptors();
+            if (descriptors.Count == 0) return null;
 
-            return SkirtGrabMath.MapChainAcrossTopology(
-                inst.SkirtChainTopology,
-                primaryChain, primary.GrabChainCount,
-                inst.GrabChainCount, inst.InitialChainAnglesRad,
-                primaryAngle);
+            var snaps = new SkirtLiveGrabSlotSnapshot<Transform>[MaxGrabSlots];
+            bool any = false;
+            for (int s = 0; s < MaxGrabSlots && s < _config.GrabSlots.Count; s++)
+            {
+                var slot = _config.GrabSlots[s];
+                if (slot == null || _liveGrabNeedsPick[s]) continue;
+                var state = ToLiveGrabSlotState(slot);
+                var snap = SkirtGrabMath.CaptureLiveGrabSlotSnapshot(state, descriptors,
+                    _grabActive[s] ? _grabInstanceIndex[s] : -1);
+                if (snap.HasValidSnapshot)
+                {
+                    snaps[s] = snap;
+                    any = true;
+                }
+            }
+            return any ? snaps : null;
+        }
+
+        private void ApplyLiveGrabRemapAfterBuild(SkirtLiveGrabSlotSnapshot<Transform>[] snapshots)
+        {
+            if (snapshots == null || _instances.Count == 0 || Config.GrabSlots == null) return;
+            var newDescriptors = BuildLiveInstanceDescriptors();
+            if (newDescriptors.Count == 0) return;
+
+            for (int s = 0; s < MaxGrabSlots && s < snapshots.Length && s < Config.GrabSlots.Count; s++)
+            {
+                var snap = snapshots[s];
+                var slot = Config.GrabSlots[s];
+                if (snap == null || !snap.HasValidSnapshot || slot == null) continue;
+
+                var state = ToLiveGrabSlotState(slot);
+                if (SkirtGrabMath.IsLiveGrabSnapshotInputStale(state, snap))
+                {
+                    // P1-03 / P2-06: 貼付・リセット・鎖編集による入力の陳腐化。
+                    // 原根同定の失敗ではないため再 Pick 固定せず、保留スナップショットを失効させて通常解決へ流す。
+                    continue;
+                }
+                if (!SkirtGrabMath.RemapLiveGrabSlotAfterRebuild(state, snap, newDescriptors))
+                {
+                    _liveGrabNeedsPick[s] = true;
+                    _grabUnresolvedReasons[s] = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
+                    ResetGrabSlotLock(s);
+                    continue;
+                }
+
+                slot.ChainIndex = state.ChainIndex;
+                slot.PickChainIndex = state.PickChainIndex;
+                slot.PickOriginSlotKey = state.PickOriginSlotKey;
+                slot.Anchors = new List<GrabInstanceAnchor>(state.Anchors.Count);
+                for (int i = 0; i < state.Anchors.Count; i++)
+                {
+                    var av = state.Anchors[i];
+                    slot.Anchors.Add(new GrabInstanceAnchor
+                    {
+                        SlotKey = av.SlotKey,
+                        ChainIndex = av.ChainIndex,
+                        DepthRatio = av.DepthRatio
+                    });
+                }
+            }
         }
 
         private void ApplyGrabSlots()
@@ -2331,19 +2838,23 @@ namespace SPCRSkirt.Core
             {
                 var inst = _instances[i];
                 if (inst == null) continue;
-
+                inst.SetGrabGlobalTuning(Config.GrabMaxReachScale, Config.GrabSpreadHops);
                 for (int s = 0; s < MaxGrabSlots; s++)
                 {
                     var slot = slots != null && s < slots.Count ? slots[s] : null;
                     if (_grabActive[s] && slot != null && IsInstanceGrabAllowed(inst, GetResolvedGroupId(s, slot)))
                     {
-                        // 対象グループに複数インスタンスがある場合、1 つの Grab Slot で
-                        // グループ内の全インスタンスへ同時に SetGrabSlot を適用する（A3 反映）。
-                        int pointIndex = inst.ResolveGrabPointIndexForSlot(s, _grabPointIndex[s]);
-                        if (!inst.IsValidGrabPoint(pointIndex)) continue;
+                        int pointIndex = inst.ResolveGrabPointIndexForSlot(s);
+                        if (!inst.IsValidGrabPoint(pointIndex))
+                        {
+                            inst.ClearGrabSlot(s);
+                            continue;
+                        }
+                        int hand = slot.TargetType == SkirtGrabTargetType.SelfLeftHand ? SPCRJointDynamicsJob.SelfLeftHand
+                            : slot.TargetType == SkirtGrabTargetType.SelfRightHand ? SPCRJointDynamicsJob.SelfRightHand : 0;
                         inst.SetGrabSlot(s, pointIndex, _grabTargets[s],
                             slot.Weight, slot.PinchSharpness, Config.GrabReleaseHardnessScale,
-                            slot.ChainIndex >= 0);
+                            slot.ChainIndex >= 0, hand, _grabTargetIds[s]);
                     }
                     else
                     {
@@ -2379,6 +2890,17 @@ namespace SPCRSkirt.Core
             return count;
         }
 
+        internal static void SyncAllResolvedGrabs()
+        {
+            for (int i = AllControllers.Count - 1; i >= 0; --i)
+            {
+                var ctrl = AllControllers[i];
+                if (ctrl == null || !ctrl.isActiveAndEnabled) continue;
+                for (int j = 0; j < ctrl._instances.Count; ++j)
+                    ctrl._instances[j]?.SyncResolvedGrabs();
+            }
+        }
+
         internal void TickLateUpdate()
         {
             if (_rebuildPending)
@@ -2402,7 +2924,11 @@ namespace SPCRSkirt.Core
                 else if (!_rebuildPending && IsCharaHierarchyReadyForScan())
                 {
                     _rebuildDeferredUntilVisible = false;
-                    RebuildNow();
+                    // R07 / FK2: FK 中の再表示では Detect 張替え・新規 Build へ進まず FK 解除時の新規 Build 1 回へ保留する。
+                    if (!_fkLifecycle.TryDeferFullBuildIfFkActive(EnsureStudioFkStateCurrent()))
+                    {
+                        RebuildNow();
+                    }
                 }
             }
 
@@ -2422,6 +2948,8 @@ namespace SPCRSkirt.Core
                     _colliderPool.TickGeometry(ChaControl, Config);
                 }
 
+                RetryPendingMeshReservationsIfSlotAvailable();
+
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     _instances[i].SyncColliders(Config);
@@ -2437,6 +2965,53 @@ namespace SPCRSkirt.Core
             if (_sceneConfigSettleFrames > 0)
             {
                 _sceneConfigSettleFrames--;
+            }
+        }
+
+        private void RetryPendingMeshReservationsIfSlotAvailable()
+        {
+            bool anyWeightRetry = false;
+            bool anyMeshRetry = false;
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                if (inst == null) continue;
+                anyWeightRetry |= inst.HasPendingWeightReservationRetry;
+                anyMeshRetry |= inst.HasPendingMeshReservationRetry;
+            }
+            if ((!anyWeightRetry && !anyMeshRetry) || !SkirtMeshCloneLease.HasFreeSlot)
+            {
+                return;
+            }
+
+            if (anyWeightRetry)
+            {
+                for (int i = 0; i < _instances.Count; i++) _instances[i].DisposeDeformers();
+                ApplyAllWeightCleanup();
+                for (int priority = 3; priority >= 1; priority--)
+                {
+                    for (int i = 0; i < _instances.Count; i++)
+                    {
+                        if (_instances[i].DeformerPriority == priority)
+                        {
+                            _instances[i].RebuildDeformersCore();
+                        }
+                    }
+                }
+                return;
+            }
+
+            for (int priority = 3; priority >= 1; priority--)
+            {
+                for (int i = 0; i < _instances.Count; i++)
+                {
+                    var inst = _instances[i];
+                    if (inst != null && inst.DeformerPriority == priority && inst.HasPendingMeshReservationRetry)
+                    {
+                        if (!SkirtMeshCloneLease.HasFreeSlot) return;
+                        inst.RebuildDeformersCore();
+                    }
+                }
             }
         }
 
@@ -2615,7 +3190,11 @@ namespace SPCRSkirt.Core
                 $" activeInHierarchy={ChaControl.gameObject.activeInHierarchy}" +
                 $" slotsDirty={dirtyBefore}->{_slotRefreshState.SlotsDirty}" +
                 $" rebuildPending={_rebuildPending}(delay={_rebuildDelayFrames})" +
-                $" deferredUntilVisible={_rebuildDeferredUntilVisible} fkActive={IsStudioSkirtFkActive}");
+                $" deferredUntilVisible={_rebuildDeferredUntilVisible} fkActive={IsStudioSkirtFkActive}" +
+                $" fkNotif={_fkLifecycle.NotificationTrueCount}/{_fkLifecycle.NotificationFalseCount}" +
+                $" fkSame={_fkLifecycle.SameValueTrueCount}/{_fkLifecycle.SameValueFalseCount}" +
+                $" fkPending=B:{(_fkLifecycle.PendingFullBuild ? 1 : 0)}/I:{(_fkLifecycle.PendingInPlaceConfig ? 1 : 0)}/C:{(_fkLifecycle.PendingWeightCleanup ? 1 : 0)}" +
+                $" fkResume=build:{_fkLifecycle.ResumeFullBuildCount}/reconn:{_fkLifecycle.ResumeReconnectCount}/fail:{_fkLifecycle.ResumeFailureFallbackBuildCount}");
 
             for (int slot = 0; slot <= 1; slot++)
             {
@@ -2660,8 +3239,9 @@ namespace SPCRSkirt.Core
             }
 
             var jm = SPCRJointDynamicsJobManager.Instance;
-            sb.AppendLine($"JobManager: UpdateTicks={jm.UpdateTickCount} LateUpdateTicks={jm.LateUpdateTickCount} LastFrameMs={jm.LastFrameMs:F3} AvgFrameMs={jm.AvgFrameMs:F3} ForceMainThread={SPCRJointDynamicsJob.ForceMainThread}");
+            sb.AppendLine($"JobManager: UpdateTicks={jm.UpdateTickCount} LateUpdateTicks={jm.LateUpdateTickCount} LastFrameMs={jm.LastFrameMs:F3} AvgFrameMs={jm.AvgFrameMs:F3} Push={jm.TotalPushCount} Pop={jm.TotalPopCount} DupPushIgnored={jm.DuplicatePushIgnoredCount} ForceMainThread={SPCRJointDynamicsJob.ForceMainThread}");
             SpcrSkirtPipelineRunner.AppendDiagnostics(sb, ChaControl);
+            SkirtPipelineDiagnostics.Append(sb);
 
             Camera targetCam = SPCRSkirt.UI.DebugDrawer.ResolveTargetCamera();
             Camera mainCam = Camera.main;
@@ -2699,6 +3279,8 @@ namespace SPCRSkirt.Core
                               $" detachedBones={inst.HasDetachedBones} customPhys={inst.UsesCustomSlotPhysics} std={inst.IsStandardSkirt}" +
                               $" autoLoop={inst.AutoIsLoop} pts={inst.PointCount} trimmed={inst.TrimmedBoneCount} notRollsSkipped={inst.NotRollsSkippedCount} depths={inst.ChainDepthSummary} constraints={inst.ConstraintCount}" +
                               $" colliders={inst.ColliderCount} active={active} jobInit={jobInit}");
+                var branches = inst.Branches;
+                sb.AppendLine($"    Build: children(original/built)={branches.OriginalChildren}/{branches.BuiltChildren} branchingParents(original/built)={branches.OriginalBranches}/{branches.BuiltBranches}");
                 if (!string.IsNullOrEmpty(inst.RadialSortSummary))
                 {
                     sb.AppendLine($"    Chains: {inst.RadialSortSummary}");
@@ -2706,6 +3288,27 @@ namespace SPCRSkirt.Core
                 if (inst.Controller != null)
                 {
                     sb.AppendLine($"    Telemetry: {inst.Controller.GetJobDebugTelemetry()}");
+                    var c = inst.Controller;
+                    c.AppendTrace(sb);
+                    var rl = c.RuntimeLifecycleState;
+                    sb.AppendLine($"    RuntimeLifecycle: phase={rl.Phase} restDt={c.RestDeltaTime:F5} req={rl.ActivationRequestCount} initOk={rl.InitializeSuccessCount} initFail={rl.InitializeFailureCount} push={rl.PushCount} pop={rl.PopCount} reentryBlocked={rl.ReentryBlockedCount} restReset={rl.RestDeltaTimeResetCount} forceReinit={rl.ForceReinitCount}");
+                    sb.AppendLine($"    XPBD HorizontalTension={c._HorizontalTension:F3} HorizontalCompression={c._HorizontalCompression:F3}" +
+                        $" ShearStiffness={c._ShearStiffness:F3} VerticalStiffness={c._VerticalStiffness:F3}" +
+                        $" BendingHorizontal={c._BendingHorizontal:F3} BendingVertical={c._BendingVertical:F3}" +
+                        $" HorizontalSlack={c._HorizontalSlackCurve.Evaluate(0):F4}..{c._HorizontalSlackCurve.Evaluate(1):F4}");
+                    sb.AppendLine($"    GrabChains={inst.GrabChainCount} validAngles={inst.HasValidInitialChainAngles} angleDepth={inst.InitialChainAngleDepth}");
+                    sb.AppendLine($"    GrabMaxReachScale={c._GrabMaxReachScale:F3} GrabSpreadHops={c._GrabSpreadHops}" +
+                        $" generation={c.GrabGeneration} pinResidual={c.GrabResidual:F5} limitResidual={c.MovableLimitResidual:F5}" +
+                        $" contactResidual={c.ContactResidual:F5} verticalResidual={c.VerticalResidual:F5}");
+                    sb.AppendLine(
+                        $"    AngleDiag: hits={c.AngleHitCount} fallbacks={c.AngleFallbackCount}" +
+                        $" maxBefore={c.MaxAngleBefore:F1}deg maxShift={c.MaxAngleShift * 1000f:F2}mm" +
+                        $" maxSpeed={c.MaxReconstructedSpeed:F3}m/s" +
+                        $" vRes[relax={c.VResAfterRelax * 1000f:F2} ring={c.VResAfterRing * 1000f:F2}" +
+                        $" angle={c.VResAfterAngle * 1000f:F2} contact={c.VResAfterContact * 1000f:F2}]mm");
+                    for (int slot = 0; slot < MaxGrabSlots; ++slot)
+                        if (c.TryGetGrabPinDebugInfo(slot, out var raw, out var target, out bool valid, allowPreviousFrame: true) && valid)
+                            sb.AppendLine($"    Grab[{slot}] clamp={(raw - target).magnitude:F5} raw={raw} resolved={target}");
                 }
                 inst.AppendColliderDiagnostics(sb, Config);
                 inst.AppendWeightCleanupDiagnostics(sb);
@@ -2718,8 +3321,15 @@ namespace SPCRSkirt.Core
                 var slot = GetGrabSlot(i);
                 if (slot == null) continue;
 
+                SkirtSpcrInstance diagRep;
+                SkirtGrabUnresolvedReason diagReason;
+                TrySelectSlotRepresentativeInstance(i, out diagRep, out diagReason);
+                var unresolved = GetGrabSlotUnresolvedReason(i);
+                string repText = diagRep != null ? (diagRep.OriginSlotKey ?? diagRep.SlotKey ?? "<none>") : "<none>";
+
                 sb.AppendLine(
-                    $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} Depth={slot.DepthRatio:F3}" +
+                    $"  - Slot {i}: Enabled={slot.Enabled} Weight={slot.Weight:F3} Chain={slot.ChainIndex} PickChain={slot.PickChainIndex} Depth={slot.DepthRatio:F3}" +
+                    $" PickOrigin='{slot.PickOriginSlotKey ?? ""}' Rep='{repText}' Unresolved={unresolved}" +
                     $" TargetGroup='{slot.TargetGroupId}' ResolvedGroup='{_grabResolvedGroupId[i] ?? ""}' Target={slot.TargetType} RearmRequired={_grabRearmRequired[i]}" +
                     $" Active={_grabActive[i]} Instance={_grabInstanceIndex[i]} Point={_grabPointIndex[i]}");
 
@@ -2818,7 +3428,8 @@ namespace SPCRSkirt.Core
                 _colliderPool.Dispose();
                 _colliderPool = null;
             }
-            if (!maintainState && !IsSceneConfigSettling())
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
+            if (SkirtPersistenceGuard.Outfit.ReloadDisplay(maintainState, IsSceneConfigSettling()))
             {
                 LoadConfigFromClothesExtData();
             }
@@ -2828,7 +3439,7 @@ namespace SPCRSkirt.Core
         protected override void OnCoordinateBeingLoaded(ChaFileCoordinate coordinate, bool maintainState)
         {
             OnOutfitWillChange(false);
-            if (!maintainState && !IsSceneConfigSettling())
+            if (SkirtPersistenceGuard.Outfit.ReloadDisplay(maintainState, IsSceneConfigSettling()))
             {
                 LoadConfigFromClothesExtData();
             }
@@ -2842,15 +3453,21 @@ namespace SPCRSkirt.Core
 
         protected override void OnCoordinateBeingSaved(ChaFileCoordinate coordinate)
         {
-            SaveConfigToClothesExtData(coordinate);
+            if (coordinate != null) SaveConfigToClothesExtData(coordinate);
         }
 
         protected override void OnDestroy()
         {
+            Outfit.Change();
+            _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             AllControllers.Remove(this);
             ReleaseAllSafe(false, disposeColliderPool: true);
+            SkirtSurfaceDeformManager.UnregisterCharacterSupplier(this);
+            SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnDestroy");
             _initialBonePoseCache.Clear();
             _cachedGrabBodyBoneRoot = null;
+            _pendingLiveGrabSnapshots = null;
+            _suppressLiveGrabRemapOnNextRebuild = false;
             _rebuildDeferredUntilVisible = false;
             base.OnDestroy();
         }
@@ -2859,67 +3476,52 @@ namespace SPCRSkirt.Core
         {
             if (ChaControl == null || ChaControl.nowCoordinate == null) return;
 
-            var data = GetClothesExtData();
-            if (data != null && data.data.TryGetValue(ExtDataKeyConfigXml, out object raw) && raw is string xml && !string.IsNullOrEmpty(xml))
+            try
             {
-                try
+                var data = GetClothesExtData();
+                if (data != null)
                 {
-                    var loaded = SPCRSkirtConfig.FromXml(xml);
-                    if (loaded != null)
+                    if (data.data != null && data.data.TryGetValue(SkirtPersistenceGuard.ConfigKey, out var raw) &&
+                        raw is string xml && SPCRSkirtConfig.TryParseXml(xml, out var loaded, out _, out _, out _))
                     {
-                        // D5/E6: カード／コーデ単体読込では Studio シーンの外部 dicKey を孤立参照として無効化する。
-                        // シーンロード／複製（ApplySceneConfig 経由のリマップ）では呼ばない。
                         loaded.SanitizeOrphanExternalGrabTargets();
                         Config = loaded;
                         _hasModifiedData = true;
                         return;
                     }
+                    ReportSave("Load", SkirtPersistenceGuard.Inspect(data.data, out _));
                 }
-                catch (Exception ex)
-                {
-                    SpcrSkirtPlugin.Log?.LogWarning($"Failed to parse saved SPCRSkirtConfig XML: {ex.Message}");
-                }
+            }
+            catch (Exception ex)
+            {
+                ReportSave("Load", ex.Message);
             }
 
             Config = new SPCRSkirtConfig();
             _hasModifiedData = false;
         }
 
-        private void SaveConfigToClothesExtData(ChaFileCoordinate targetCoord = null)
+        private ChaFileClothes CurrentSlotClothes()
         {
-            if (targetCoord == null && (ChaControl == null || ChaControl.nowCoordinate == null))
-                return;
+            if (ChaFileControl == null || ChaFileControl.status == null) return null;
+            return SkirtPersistenceGuard.Slot(ChaFileControl.coordinate, ChaFileControl.status.coordinateType)?.clothes;
+        }
 
-            PluginData data = null;
-            if (_hasModifiedData || Config.Enabled)
-            {
-                data = new PluginData { version = 1 };
-                data.data[ExtDataKeyConfigXml] = Config.ToXml();
-            }
+        private static void ReportSave(string label, string problem)
+        {
+            if (problem != null)
+                SpcrSkirtPlugin.Log?.LogWarning($"[SPCRSkirt {label}] {problem}");
+        }
 
-            if (targetCoord != null)
-            {
-                if (targetCoord.clothes != null)
-                {
-                    ExtensibleSaveFormat.Extensions.SetExtendedDataById(targetCoord.clothes, ExtendedDataId, data);
-                }
-            }
-            else
-            {
-                SetClothesExtData(data);
-                if (ChaFileControl != null && ChaFileControl.coordinate != null && ChaFileControl.status != null)
-                {
-                    int coordIdx = ChaFileControl.status.coordinateType;
-                    if (coordIdx >= 0 && coordIdx < ChaFileControl.coordinate.Length)
-                    {
-                        var slotCoord = ChaFileControl.coordinate[coordIdx];
-                        if (slotCoord != null && slotCoord.clothes != null && !ReferenceEquals(slotCoord.clothes, ChaControl.nowCoordinate.clothes))
-                        {
-                            ExtensibleSaveFormat.Extensions.SetExtendedDataById(slotCoord.clothes, ExtendedDataId, data);
-                        }
-                    }
-                }
-            }
+        private void SaveConfigToClothesExtData(ChaFileCoordinate targetCoord = null, ClothesPersistence edit = null)
+        {
+            bool single = targetCoord != null;
+            if (!single && (ChaControl == null || ChaControl.nowCoordinate == null)) return;
+            var current = single ? targetCoord.clothes : ChaControl.nowCoordinate.clothes;
+            var slot = single ? null : CurrentSlotClothes();
+            ClothesPersistence.Save(current, slot, single, ExtendedDataId,
+                _hasModifiedData || Config.Enabled ? Config.ToXml() : null,
+                Outfit.Generation, edit, ReportSave);
         }
     }
 }

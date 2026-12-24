@@ -68,7 +68,7 @@ namespace SPCRSkirt.UI
 
             bool clicked = width > 0f
                 ? GUILayout.Button(caption, buttonStyle, GUILayout.Width(width))
-                : GUILayout.Button(caption, buttonStyle, GUILayout.ExpandWidth(true));
+                : GUILayout.Button(caption, buttonStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
 
             Rect localRect = GUILayoutUtility.GetLastRect();
             if (preEv != null && preEv.type == EventType.Repaint && localRect.width > 2f && localRect.height > 2f)

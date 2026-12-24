@@ -17,6 +17,18 @@ namespace SPCRSkirt.Core
 
     public class SkirtSpcrInstance
     {
+        internal int OutfitGeneration { get; set; }
+        private bool _retryMeshReservation;
+        private bool _retryWeightReservation;
+        internal bool HasPendingMeshReservationRetry => !_tornDown && _retryMeshReservation;
+        internal bool HasPendingWeightReservationRetry => !_tornDown && _retryWeightReservation;
+        internal bool HasPendingReservationRetry => !_tornDown && (_retryMeshReservation || _retryWeightReservation);
+
+        private struct SkippedSmrDiagnostic
+        {
+            public string SmrName;
+            public string Reason;
+        }
         private static readonly MethodInfo DynamicBoneInitTransformsMethod =
             typeof(DynamicBone).GetMethod("InitTransforms", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo DynamicBoneParticlesField =
@@ -75,6 +87,7 @@ namespace SPCRSkirt.Core
         public int ConstraintCount => Controller != null ? Controller.ActiveConstraintCount : 0;
         public int ColliderCount => _colliderBridge.BridgedCount;
         public int TrimmedBoneCount { get; private set; }
+        internal SkirtBranchCounts Branches { get; private set; }
         public int NotRollsSkippedCount { get; private set; }
         public string ChainDepthSummary { get; private set; } = string.Empty;
 
@@ -86,22 +99,34 @@ namespace SPCRSkirt.Core
             ? _group.RootChainTransforms.Count
             : 0;
 
+        private static readonly DbBoneFilter EmptyBoneFilter = new DbBoneFilter();
+
         private GameObject _controllerGo;
         private readonly ColliderBridge _colliderBridge = new ColliderBridge();
         private readonly List<SPCRJointDynamicsPoint> _addedPoints = new List<SPCRJointDynamicsPoint>();
         private readonly List<SavedDynamicBoneState> _savedDynamicBones = new List<SavedDynamicBoneState>();
+        private readonly List<DynamicBone> _leasedDynamicBones = new List<DynamicBone>();
+        private SkirtSharedDbLeaseRegistry<DynamicBone> _dbLeaseRegistry;
         private readonly List<string> _slotKeys = new List<string>();
         private DetachedSlotHandle _detachedHandle;
         private SPCRSkirtConfig _effectiveConfig;
         private PhysicsGroupConfig _groupConfig;
         private bool _tornDown = false;
         private bool _pausedForFk = false;
+        private bool _hasPendingFkConfig = false;
+        public bool IsPausedForFk => _pausedForFk;
+        public bool IsTornDown => _tornDown;
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
+        private bool _baseEnableSurfaceDeform;
+        private bool _appliedGroupEnableSurfaceDeform = true;
+        private bool _initialSettleRan;
         private bool _deformersBuiltForCurrentConfig;
+        private bool _disposingAllDeformers;
         private readonly List<SkirtMeshDeformer> _deformers = new List<SkirtMeshDeformer>();
         private readonly List<SkirtSurfaceDeformManager.Registration> _deformerRegistrations =
             new List<SkirtSurfaceDeformManager.Registration>();
+        private readonly List<SkippedSmrDiagnostic> _skippedDeformerRecords = new List<SkippedSmrDiagnostic>();
         private int[][] _grabChains;
         private readonly Dictionary<Transform, int> _pointNormalizedDepths = new Dictionary<Transform, int>();
         private readonly Dictionary<Transform, int> _movableBoneDepths = new Dictionary<Transform, int>();
@@ -115,9 +140,54 @@ namespace SPCRSkirt.Core
         private readonly bool[] _grabSlotApplied = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly bool[] _grabAutoLocked = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly int[] _grabAutoLockedPoint = new int[SPCRSkirtConfig.MaxGrabSlots];
+        private struct GrabBinding
+        {
+            public int Point, TargetId, Hand;
+            public float Weight, Sharpness;
+            public bool Explicit;
+        }
+        private readonly GrabBinding[] _bindings = new GrabBinding[SPCRSkirtConfig.MaxGrabSlots];
+        private int _lastGrabGeneration;
         private float[] _initialChainAnglesRad;
+        private bool[] _initialChainAnglesValid;
 
+        private struct BuiltChainPointSource : ISkirtGrabChainPointSource
+        {
+            public int[][] Chains;
+            public SPCRJointDynamicsPoint[] PointTbl;
+
+            public int GetChainPathLength(int chainIndex)
+            {
+                if (Chains == null || chainIndex < 0 || chainIndex >= Chains.Length) return 0;
+                var path = Chains[chainIndex];
+                return path != null ? path.Length : 0;
+            }
+
+            public bool TryGetChainPointWorldPosition(int chainIndex, int depthIndex, out float wx, out float wy, out float wz)
+            {
+                wx = 0f;
+                wy = 0f;
+                wz = 0f;
+                if (Chains == null || PointTbl == null || chainIndex < 0 || chainIndex >= Chains.Length)
+                    return false;
+                var path = Chains[chainIndex];
+                if (path == null || depthIndex < 0 || depthIndex >= path.Length) return false;
+                int ptIdx = path[depthIndex];
+                if (ptIdx < 0 || ptIdx >= PointTbl.Length) return false;
+                var pt = PointTbl[ptIdx];
+                if (pt == null || pt.transform == null) return false;
+                Vector3 p = pt.transform.position;
+                wx = p.x;
+                wy = p.y;
+                wz = p.z;
+                return true;
+            }
+        }
+
+        public string OriginSlotKey { get; private set; } = string.Empty;
         public int GrabChainCount => _grabChains != null ? _grabChains.Length : 0;
+        public bool HasValidInitialChainAngles { get; private set; }
+        public int InitialChainAngleDepth { get; private set; } = -1;
 
         public bool ContainsSlotKey(string slotKey)
         {
@@ -131,22 +201,38 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>R04: Build 開始前に DetachedSlotHandle の所有権を安全に引き取る。</summary>
+        internal void AdoptDetachedHandle(DetachedSlotHandle handle)
+        {
+            if (handle != null) _detachedHandle = handle;
+        }
+
         public bool Build(
             ChaControl chaControl,
             DetectedSkirtGroup group,
             SPCRSkirtConfig config,
             CharacterColliderPool pool,
             Dictionary<Transform, BoneLocalPose> initialPoseCache = null,
-            bool deferMeshLayer = false)
+            bool deferMeshLayer = false,
+            SkirtSharedDbLeaseRegistry<DynamicBone> dbLeaseRegistry = null,
+            Transform sharedWaistBone = null,
+            bool resetRestDeltaTime = false,
+            bool deferInitialSettle = false)
         {
             _chaControl = chaControl;
             _group = group;
+            _dbLeaseRegistry = dbLeaseRegistry;
+            _baseEnableSurfaceDeform = config != null && config.EnableSurfaceDeform;
+            _initialSettleRan = false;
+            if (group != null && group.DetachedHandle != null) _detachedHandle = group.DetachedHandle;
             _pausedForFk = false;
+            _hasPendingFkConfig = false;
             _pointNormalizedDepths.Clear();
             _movableBoneDepths.Clear();
             _movableBones.Clear();
             _fixedRootBones.Clear();
             TrimmedBoneCount = 0;
+            Branches = default;
             NotRollsSkippedCount = 0;
             ChainDepthSummary = string.Empty;
             GroupId = group.GroupId;
@@ -162,54 +248,77 @@ namespace SPCRSkirt.Core
             }
             if (!string.IsNullOrEmpty(SlotKey) && !_slotKeys.Contains(SlotKey))
                 _slotKeys.Add(SlotKey);
+            OriginSlotKey = SkirtGrabMath.BuildOriginSlotKey(_slotKeys, SlotKey);
             EffectiveMaxDepth = group.ExplicitMaxDepth;
             PhysicsGroupId = string.IsNullOrEmpty(group.PhysicsGroupId)
                 ? PhysicsGroupIds.Default
                 : group.PhysicsGroupId;
-            _detachedHandle = group.DetachedHandle;
             AutoIsLoop = group.AutoIsLoop;
             IsStandardSkirt = group.IsStandardSkirt;
             Kind = group.Kind;
             AttachRegion = group.AttachRegion;
             RadialSortSummary = group.RadialSortSummary ?? string.Empty;
             _groupConfig = config != null ? config.FindGroup(PhysicsGroupId) : null;
+            _appliedGroupEnableSurfaceDeform = _groupConfig != null
+                ? _groupConfig.EnableSurfaceDeform
+                : _baseEnableSurfaceDeform;
             _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
 
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
 
-            // Collect exclusions & notRolls per source DynamicBone (never union them across the whole group).
+            // B2 / B3: 停止・復元・FK 再停止の所有権は OwnedDynamicBones のみに限定する（保護集合の DB は決して止めない）。
+            var ownedList = group.HasExplicitOwnedDynamicBones ? group.OwnedDynamicBones : group.SourceDynamicBones;
+            if (ownedList != null)
+            {
+                for (int i = 0; i < ownedList.Count; i++)
+                {
+                    var db = ownedList[i];
+                    if (db == null) continue;
+                    if (_dbLeaseRegistry != null)
+                    {
+                        if (_dbLeaseRegistry.Acquire(db))
+                        {
+                            _leasedDynamicBones.Add(db);
+                        }
+                    }
+                    else
+                    {
+                        _savedDynamicBones.Add(new SavedDynamicBoneState
+                        {
+                            Component = db,
+                            OriginalEnabled = db.enabled
+                        });
+                        db.enabled = false;
+                    }
+                }
+            }
+
+            // R03 / B4: フィルタ参照は SourceDynamicBones から構築し、複製骨の場合は origToClone で複製側 Transform へ変換する。
+            var origToClone = group.DetachedHandle != null ? group.DetachedHandle.OrigToClone : null;
             var unionFilter = new DbBoneFilter();
             var filterByDb = new Dictionary<DynamicBone, DbBoneFilter>();
-            foreach (var db in group.SourceDynamicBones)
+            if (group.SourceDynamicBones != null)
             {
-                if (db == null) continue;
-                _savedDynamicBones.Add(new SavedDynamicBoneState
+                for (int i = 0; i < group.SourceDynamicBones.Count; i++)
                 {
-                    Component = db,
-                    OriginalEnabled = db.enabled
-                });
-                db.enabled = false;
+                    var db = group.SourceDynamicBones[i];
+                    if (db == null || filterByDb.ContainsKey(db)) continue;
 
-                var filter = new DbBoneFilter();
-                if (db.m_Exclusions != null)
-                {
-                    foreach (var ex in db.m_Exclusions)
+                    var filter = new DbBoneFilter();
+                    var translatedEx = SkirtDetectionMergeLogic.TranslateFilterSet(db.m_Exclusions, origToClone);
+                    foreach (var ex in translatedEx)
                     {
-                        if (ex == null) continue;
                         filter.Exclusions.Add(ex);
                         unionFilter.Exclusions.Add(ex);
                     }
-                }
-                if (db.m_notRolls != null)
-                {
-                    foreach (var nr in db.m_notRolls)
+                    var translatedNr = SkirtDetectionMergeLogic.TranslateFilterSet(db.m_notRolls, origToClone);
+                    foreach (var nr in translatedNr)
                     {
-                        if (nr == null) continue;
                         filter.NotRolls.Add(nr);
                         unionFilter.NotRolls.Add(nr);
                     }
+                    filterByDb[db] = filter;
                 }
-                filterByDb[db] = filter;
             }
 
             // Restore initial/bind local poses before sorting & capturing SPCR rest lengths so
@@ -217,6 +326,8 @@ namespace SPCRSkirt.Core
             RestoreInitialBonePoses(group, unionFilter.Exclusions, unionFilter.NotRolls, initialPoseCache);
             if (group.RootChainTransforms.Count >= 2 && group.RootBone != null)
             {
+                // B4: 再ソート前にも決定論的全順序へ揃えてから放射ソートへ渡す。
+                SkirtDetectionMergeLogic.SortByOrderKey(group.RootChainTransforms, SkirtDetector.BuildTransformOrderKey);
                 SkirtDetector.SortChainsRadially(group.RootChainTransforms, group.RootBone, out bool refreshedAutoLoop, out string refreshedSummary);
                 group.AutoIsLoop = refreshedAutoLoop;
                 AutoIsLoop = refreshedAutoLoop;
@@ -233,24 +344,14 @@ namespace SPCRSkirt.Core
                                         (unionFilter.NotRolls.Count > 0 && EffectiveMaxDepth < 2);
             if (shouldCollectWeights)
             {
-                if (group.ClothObjects != null && group.ClothObjects.Count > 0)
-                {
-                    CollectWeightedBones(
-                        group.ClothObjects,
-                        out readableWeightedBones,
-                        out fallbackBoundBones,
-                        out hasReadableWeightInfo,
-                        out hasAnyBoneBinding);
-                }
-                else if (group.ClothObject != null)
-                {
-                    CollectWeightedBones(
-                        new List<GameObject> { group.ClothObject },
-                        out readableWeightedBones,
-                        out fallbackBoundBones,
-                        out hasReadableWeightInfo,
-                        out hasAnyBoneBinding);
-                }
+                var weightRenderers = new List<SkinnedMeshRenderer>(8);
+                CollectDeformRenderers(group, weightRenderers);
+                CollectWeightedBonesFromRenderers(
+                    weightRenderers,
+                    out readableWeightedBones,
+                    out fallbackBoundBones,
+                    out hasReadableWeightInfo,
+                    out hasAnyBoneBinding);
             }
 
             int rootChainCount = group.RootChainTransforms.Count;
@@ -267,8 +368,13 @@ namespace SPCRSkirt.Core
                     continue;
                 }
 
-                // Apply only the exclusions / notRolls owned by the DynamicBone that drives this chain.
-                var filter = ResolveChainFilter(rootTr, group.SourceDynamicBones, filterByDb, unionFilter);
+                // R03 / B4: 原根に対して「根完全一致 → 最近祖先 → 決定論的固定順位」で担当 DB フィルタを選ぶ。
+                Transform origRoot = rootTr;
+                if (group.DetachedHandle != null && group.DetachedHandle.TryGetOriginalBone(rootTr, out var mappedOrig))
+                {
+                    origRoot = mappedOrig;
+                }
+                var filter = ResolveChainFilter(origRoot, group.SourceDynamicBones, filterByDb);
                 chainFilters[i] = filter;
 
                 int rDeep = hasReadableWeightInfo && readableWeightedBones != null
@@ -289,6 +395,7 @@ namespace SPCRSkirt.Core
             var visitedBones = new HashSet<Transform>();
             var actualPassThroughBones = new HashSet<Transform>();
             var stepsScratch = new List<SkirtBuiltPointStep<Transform>>(16);
+            var branches = new SkirtBranchCounts();
             var depthSummarySb = new StringBuilder(32);
             float clampedPointRadius = Mathf.Max(0f, _effectiveConfig.PointRadius);
             int trimmedCount = 0;
@@ -339,6 +446,7 @@ namespace SPCRSkirt.Core
                 for (int s = 0; s < stepsScratch.Count; s++)
                 {
                     var step = stepsScratch[s];
+                    branches.Add(step);
                     var bone = step.Node;
                     var pt = bone.GetComponent<SPCRJointDynamicsPoint>();
                     if (pt == null)
@@ -374,6 +482,7 @@ namespace SPCRSkirt.Core
                 if (builtPointDepth > maxBuiltDepth) maxBuiltDepth = builtPointDepth;
             }
             TrimmedBoneCount = trimmedCount;
+            Branches = branches;
             NotRollsSkippedCount = notRollsSkippedCount;
             ChainDepthSummary = depthSummarySb.ToString();
             MaxBuiltDepth = maxBuiltDepth;
@@ -458,31 +567,59 @@ namespace SPCRSkirt.Core
                     }
                 }
             }
-            BuildGrabChainMap();
-            _controllerGo.SetActive(true);
-            Controller.enabled = true;
-            Controller.ActivateRuntime();
+            BuildGrabChainMap(sharedWaistBone);
+            // P2-07: FK 解除由来の Build では AutoSettleOnInit の有無と独立に残時間を 0 にする。
+            Controller.ActivateRuntime(resetRestDeltaTime);
 
-            if (!Controller.IsJobInitialized || !Controller.isActiveAndEnabled)
+            if (!Controller.IsJobInitialized || !Controller.IsRuntimeActive || !Controller.isActiveAndEnabled)
             {
                 Teardown(true);
                 return false;
-            }
-
-            _colliderBridge.SyncEveryFrame(Controller, _effectiveConfig, groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
-            if (_effectiveConfig.AutoSettleOnInit)
-            {
-                Controller.SettlePhysics();
             }
 
             BuildMovableDescendants();
 
             if (deferMeshLayer)
             {
+                // P1-9 / 1B-#1: deferMeshLayer == true では呼出側が全優先度の RebuildDeformers を確定した後に
+                // 最終 SyncColliders -> TryRunInitialSettle を実行する契約。ここでは Initial Settle を先行実行しない。
                 return true;
             }
 
-            RebuildDeformers(chaControl, group, _effectiveConfig);
+            CompleteInitialBuildAfterMeshLayer(_effectiveConfig, _pausedForFk, deferInitialSettle);
+            return true;
+        }
+
+        internal void CompleteInitialBuildAfterMeshLayer(
+            SPCRSkirtConfig config,
+            bool isFkActive,
+            bool deferInitialSettle = false)
+        {
+            if (_tornDown) return;
+            var cfg = _effectiveConfig ?? config;
+            RebuildDeformers(_chaControl, _group, cfg);
+            SyncColliders(config ?? cfg);
+            if (!deferInitialSettle)
+            {
+                TryRunInitialSettle(isFkActive);
+            }
+        }
+
+        internal bool TryRunInitialSettle(bool isFkActive)
+        {
+            if (_initialSettleRan) return false;
+            bool autoSettle = _effectiveConfig != null && _effectiveConfig.AutoSettleOnInit;
+            if (!SkirtLayer2Diagnostics.ShouldRunInitialSettle(
+                    Controller != null && Controller.IsJobInitialized && Controller.IsRuntimeActive,
+                    _tornDown,
+                    isFkActive,
+                    _pausedForFk,
+                    autoSettle))
+            {
+                return false;
+            }
+            _initialSettleRan = true;
+            Controller.SettlePhysics(-1, L1Reason.Initial);
             return true;
         }
 
@@ -526,6 +663,13 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown) return;
             RebuildDeformers(_chaControl, _group, _effectiveConfig);
+            SyncColliders(_effectiveConfig);
+        }
+
+        internal void RebuildDeformersCore()
+        {
+            if (_tornDown) return;
+            RebuildDeformers(_chaControl, _group, _effectiveConfig);
         }
 
         public float GetWeightCleanupStrength(SPCRSkirtConfig config)
@@ -538,7 +682,7 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown) return false;
             float next = GetWeightCleanupStrength(config);
-            if (float.IsNaN(_appliedWeightCleanupStrength)) return true;
+            if (float.IsNaN(_appliedWeightCleanupStrength) || _retryWeightReservation) return true;
             return GctValueGate.FloatChanged(_appliedWeightCleanupStrength, next);
         }
 
@@ -549,6 +693,7 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown || Controller == null || _group == null) return false;
             _appliedWeightCleanupStrength = strength;
+            _retryWeightReservation = false;
             if (strength <= 0f)
             {
                 DisposeWeightCleaners();
@@ -569,7 +714,7 @@ namespace SPCRSkirt.Core
             for (int i = _weightCleaners.Count - 1; i >= 0; i--)
                 if (!renderers.Contains(_weightCleaners[i].Renderer))
                 {
-                    _weightCleaners[i].Dispose();
+                    DisposeCleaner(_weightCleaners[i]);
                     _weightCleaners.RemoveAt(i);
                 }
             int priority = GetDeformerPriority(_group);
@@ -579,35 +724,51 @@ namespace SPCRSkirt.Core
                 var smr = renderers[i];
                 if (smr == null) continue;
                 SkirtMeshWeightCleaner cleaner = null;
-                for (int c = 0; c < _weightCleaners.Count; c++)
-                    if (_weightCleaners[c].Renderer == smr) { cleaner = _weightCleaners[c]; break; }
-                if (cleaner == null)
+                try
                 {
-                    cleaner = new SkirtMeshWeightCleaner();
-                    _weightCleaners.Add(cleaner);
+                    for (int c = 0; c < _weightCleaners.Count; c++)
+                        if (_weightCleaners[c].Renderer == smr) { cleaner = _weightCleaners[c]; break; }
+                    if (cleaner == null)
+                    {
+                        cleaner = new SkirtMeshWeightCleaner();
+                        _weightCleaners.Add(cleaner);
+                    }
+                    string skipped;
+                    cleaner.Apply(
+                        smr,
+                        cleaner,
+                        GroupId,
+                        priority,
+                        _movableBones,
+                        _movableBoneDepths,
+                        protectedSister,
+                        objBodyBone,
+                        strength,
+                        OutfitGeneration,
+                        out skipped);
+                    if (cleaner.LastApplied) anyApplied = true;
+                    else if (skipped == "retired-queue-full") _retryWeightReservation = true;
                 }
-                string skipped;
-                cleaner.Apply(
-                    smr,
-                    cleaner,
-                    GroupId,
-                    priority,
-                    _movableBones,
-                    _movableBoneDepths,
-                    protectedSister,
-                    objBodyBone,
-                    strength,
-                    out skipped);
-                if (cleaner.LastApplied) anyApplied = true;
+                catch (System.Exception ex)
+                {
+                    DisposeCleaner(cleaner);
+                    SpcrSkirtPlugin.Log?.LogWarning("[WeightCleanup] SMR skipped: " + ex);
+                }
             }
             return anyApplied;
+        }
+
+        private static void DisposeCleaner(SkirtMeshWeightCleaner cleaner)
+        {
+            try { cleaner?.Dispose(); }
+            catch (System.Exception ex) { SpcrSkirtPlugin.Log?.LogWarning("[WeightCleanup] Release failed: " + ex); }
         }
 
         public void DisposeWeightCleaners()
         {
             for (int i = 0; i < _weightCleaners.Count; i++)
             {
-                _weightCleaners[i]?.Dispose();
+                DisposeCleaner(_weightCleaners[i]);
             }
             _weightCleaners.Clear();
         }
@@ -617,6 +778,7 @@ namespace SPCRSkirt.Core
             if (sb == null) return;
             float strength = float.IsNaN(_appliedWeightCleanupStrength) ? 0f : _appliedWeightCleanupStrength;
             sb.AppendLine($"    WeightCleanup: Strength={strength:F2} Cleaners={_weightCleaners.Count}");
+            SkirtMeshCloneLease.AppendDiagnostics(sb);
             for (int i = 0; i < _weightCleaners.Count; i++)
             {
                 var cleaner = _weightCleaners[i];
@@ -627,17 +789,22 @@ namespace SPCRSkirt.Core
         private void RebuildDeformers(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config)
         {
             DisposeDeformers();
+            _skippedDeformerRecords.Clear();
 
             // N5: 第 2 層ゲートはグループ単位の実効値を参照する
             //（ResolveEffectiveConfig で baseConfig.EnableSurfaceDeform && group.EnableSurfaceDeform に確定済み）。
             // グループ側で無効な場合はデフォーマを一切構築しない。
-            if (chaControl == null || group == null || config == null) return;
+            if (group == null || config == null) return;
             if (!(_effectiveConfig != null ? _effectiveConfig.EnableSurfaceDeform : config.EnableSurfaceDeform))
                 return;
-            if (Controller == null || Controller.PointTbl == null || Controller.PointTbl.Length == 0)
-                return;
 
+            // 実効 L2 ON で構築を試行した時点で「未確定」から「確定」へ遷移させる。
+            // 以降の早期終了は「確定 0 件（ConfirmedZero）」として L1 手復帰が確実に成立する。
             _deformersBuiltForCurrentConfig = true;
+            _retryMeshReservation = false;
+
+            if (chaControl == null || Controller == null || Controller.PointTbl == null || Controller.PointTbl.Length == 0)
+                return;
 
             var drivenBones = new HashSet<Transform>();
             for (int i = 0; i < Controller.PointTbl.Length; i++)
@@ -656,51 +823,136 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < renderers.Count; i++)
             {
                 var smr = renderers[i];
-                if (!HasDrivenBoneWeight(smr, drivenBones))
-                {
-                    skipped++;
-                    continue;
-                }
-
+                string smrName = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
                 var deformer = new SkirtMeshDeformer();
+                SkirtSurfaceDeformManager.Registration registration = null;
                 bool retained = false;
+                string skipReason = "unknown";
                 try
                 {
-                    if (!deformer.Initialize(smr, drivenBones, chaControl))
+                    if (smr == null)
                     {
-                        skipped++;
+                        skipReason = "null-smr";
                         continue;
                     }
-                    var registration = SkirtSurfaceDeformManager.Register(
-                        deformer, _colliderBridge, Controller, config, chaControl, GetDeformerPriority(group));
-                    if (registration == null)
+                    if (!SkirtMeshCloneLease.TrySource(smr, OutfitGeneration, out var lease, out var original, out var reason))
                     {
-                        skipped++;
+                        skipReason = !string.IsNullOrEmpty(reason) ? reason : "source-unavailable";
                         continue;
                     }
-                    _deformers.Add(deformer);
-                    _deformerRegistrations.Add(registration);
-                    retained = true;
+                    int priority = GetDeformerPriority(group);
+                    var previous = SkirtSurfaceDeformManager.FindOwner(smr);
+                    if (previous != null && previous.Priority >= priority && previous.Deformer.IsValid)
+                    {
+                        skipReason = "owned-by-higher-or-equal-priority";
+                        continue;
+                    }
+                    var source = lease == null ? original : lease.Source;
+                    var snapshot = SkirtSmrSnapshot.ReadLayer2(smr, original, source, out reason);
+                    if (snapshot == null)
+                    {
+                        skipReason = !string.IsNullOrEmpty(reason) ? reason : "snapshot-invalid";
+                        continue;
+                    }
+                    if (!HasDrivenBoneWeight(snapshot, drivenBones))
+                    {
+                        skipReason = "no-driven-bone-weight";
+                        continue;
+                    }
+                    if (!deformer.Initialize(smr, snapshot, drivenBones, chaControl))
+                    {
+                        skipReason = "init-failed";
+                        continue;
+                    }
+
+                    // No mutation of the previous registration until the whole candidate is ready.
+                    if (!SkirtMeshCloneLease.TryRegister(smr, OutfitGeneration, original, source,
+                        () => previous == null || previous.Owner.ReleaseRegistrationForHandoff(previous),
+                        acquired =>
+                        {
+                            registration = SkirtSurfaceDeformManager.Register(
+                                this, deformer, _colliderBridge, Controller, config, chaControl, priority);
+                            _deformers.Add(deformer);
+                            _deformerRegistrations.Add(registration);
+                            deformer.Attach(acquired);
+                        }, out reason))
+                    {
+                        skipReason = !string.IsNullOrEmpty(reason) ? reason : "register-failed";
+                        if (reason == "retired-queue-full")
+                        {
+                            _retryMeshReservation = true;
+                            SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] " + reason);
+                        }
+                        continue;
+                    }
+                    if (_pausedForFk) deformer.SetPaused(true);
+                    if (!deformer.IsValid)
+                    {
+                        skipReason = "invalid-after-attach";
+                        continue;
+                    }
                     if (createdNames.Length > 0) createdNames.Append(", ");
-                    createdNames.Append(smr.gameObject.name);
+                    createdNames.Append(smrName);
                     created++;
+                    retained = true;
+                }
+                catch (System.Exception ex)
+                {
+                    skipReason = "exception:" + ex.GetType().Name;
+                    SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] SMR skipped: " + ex);
                 }
                 finally
                 {
-                    if (!retained) deformer.Dispose();
+                    if (!retained)
+                    {
+                        skipped++;
+                        if (SkirtPipelineDiagnostics.Enabled)
+                        {
+                            SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SkippedSmrs);
+                        }
+                        _skippedDeformerRecords.Add(new SkippedSmrDiagnostic
+                        {
+                            SmrName = smrName,
+                            Reason = skipReason
+                        });
+                        if (registration != null) ReleaseRegistration(registration);
+                        else DisposeDeformer(deformer);
+                    }
                 }
             }
+
+            OuterPusherResolution decision = ResolveEffectiveOuterPusher(config);
+            string outerOwner = decision.EffectiveUseHandArmOuterPusher ? "L2" : "L1";
+            string skippedDetail = FormatSkippedDeformerSummary();
 
             if (created == 0)
             {
                 SpcrSkirtPlugin.Log?.LogWarning(
-                    $"[SurfaceDeform] No deformable skirt SMR in group '{group.GroupId}' (skipped {skipped} SMRs).");
+                    $"[SurfaceDeform] No deformable skirt SMR in group '{group.GroupId}' (skipped {skipped} SMRs{skippedDetail}) outerOwner={outerOwner} l2FallbackToL1={decision.FallbackToLayer1}.");
+            }
+            else if (skipped > 0)
+            {
+                SpcrSkirtPlugin.Log?.LogInfo(
+                    $"[SurfaceDeform] Initialized {created} SMR deformer(s) in group '{group.GroupId}': {createdNames} (skipped {skipped} SMRs{skippedDetail}; mixed-mode L2 priority active, outerOwner={outerOwner} l2FallbackToL1={decision.FallbackToLayer1}).");
             }
             else
             {
                 SpcrSkirtPlugin.Log?.LogInfo(
-                    $"[SurfaceDeform] Initialized {created} SMR deformer(s) in group '{group.GroupId}': {createdNames} (skipped {skipped} SMRs).");
+                    $"[SurfaceDeform] Initialized {created} SMR deformer(s) in group '{group.GroupId}': {createdNames} (skipped 0 SMRs, outerOwner={outerOwner} l2FallbackToL1={decision.FallbackToLayer1}).");
             }
+        }
+
+        private string FormatSkippedDeformerSummary()
+        {
+            if (_skippedDeformerRecords.Count == 0) return string.Empty;
+            var sb = new StringBuilder(": ");
+            for (int i = 0; i < _skippedDeformerRecords.Count; i++)
+            {
+                if (i > 0) sb.Append(", ");
+                sb.Append('\'').Append(_skippedDeformerRecords[i].SmrName).Append("'(")
+                    .Append(_skippedDeformerRecords[i].Reason).Append(')');
+            }
+            return sb.ToString();
         }
 
         /// <summary>
@@ -730,11 +982,12 @@ namespace SPCRSkirt.Core
             int validDbCount = 0;
             int restoredDbCount = 0;
             var dbRestoredTransforms = new HashSet<Transform>();
-            if (DynamicBoneInitTransformsMethod != null && group.SourceDynamicBones != null)
+            var poseRestoreDbs = group.HasExplicitOwnedDynamicBones ? group.OwnedDynamicBones : group.SourceDynamicBones;
+            if (DynamicBoneInitTransformsMethod != null && poseRestoreDbs != null)
             {
-                for (int i = 0; i < group.SourceDynamicBones.Count; i++)
+                for (int i = 0; i < poseRestoreDbs.Count; i++)
                 {
-                    var db = group.SourceDynamicBones[i];
+                    var db = poseRestoreDbs[i];
                     if (db == null) continue;
                     try
                     {
@@ -799,20 +1052,7 @@ namespace SPCRSkirt.Core
                 var bindPoses = new Dictionary<Transform, Matrix4x4>();
                 for (int r = 0; r < renderers.Count; r++)
                 {
-                    var smr = renderers[r];
-                    if (smr == null || smr.sharedMesh == null) continue;
-                    var bones = smr.bones;
-                    var poses = smr.sharedMesh.bindposes;
-                    if (bones == null || poses == null) continue;
-                    int count = Mathf.Min(bones.Length, poses.Length);
-                    for (int b = 0; b < count; b++)
-                    {
-                        var bone = bones[b];
-                        if (bone != null && !bindPoses.ContainsKey(bone))
-                        {
-                            bindPoses[bone] = poses[b];
-                        }
-                    }
+                    SkirtSmrSnapshot.CollectPose(renderers[r], bindPoses);
                 }
 
                 if (bindPoses.Count > 0)
@@ -958,17 +1198,10 @@ namespace SPCRSkirt.Core
             }
         }
 
-        private static bool HasDrivenBoneWeight(SkinnedMeshRenderer smr, HashSet<Transform> drivenBones)
+        private static bool HasDrivenBoneWeight(SkirtSmrSnapshot snapshot, HashSet<Transform> drivenBones)
         {
-            if (smr == null || smr.sharedMesh == null || !smr.sharedMesh.isReadable) return false;
-
-            Transform[] bones = smr.bones;
-            Matrix4x4[] bindposes = smr.sharedMesh.bindposes;
-            if (bones == null || bindposes == null || bones.Length == 0 || bones.Length != bindposes.Length)
-                return false;
-
-            BoneWeight[] weights = smr.sharedMesh.boneWeights;
-            if (weights == null || weights.Length == 0) return false;
+            var bones = snapshot.Bones;
+            var weights = snapshot.Weights;
 
             var drivenIndex = new bool[bones.Length];
             bool anyDriven = false;
@@ -998,6 +1231,8 @@ namespace SPCRSkirt.Core
 
         private static void CollectDeformRenderers(DetectedSkirtGroup group, List<SkinnedMeshRenderer> output)
         {
+            if (group == null) return;
+
             if (group.DetachedHandle != null)
             {
                 var detached = group.DetachedHandle.Renderers;
@@ -1005,6 +1240,18 @@ namespace SPCRSkirt.Core
                 {
                     if (detached[i] != null && !output.Contains(detached[i])) output.Add(detached[i]);
                 }
+                return;
+            }
+
+            // B1: 検出時に最近接境界で許可済みと確定した SMR のみを参照し、入れ子 OFF アクセサリを混入させない。
+            if (group.HasPermittedRenderers)
+            {
+                for (int i = 0; i < group.PermittedRenderers.Count; i++)
+                {
+                    var smr = group.PermittedRenderers[i];
+                    if (smr != null && !output.Contains(smr)) output.Add(smr);
+                }
+                return;
             }
 
             if (group.ClothObjects != null)
@@ -1027,22 +1274,65 @@ namespace SPCRSkirt.Core
             }
         }
 
+        private static bool DisposeDeformer(SkirtMeshDeformer deformer)
+        {
+            try
+            {
+                bool restored = deformer.ReleasePublication();
+                deformer.Dispose();
+                return restored;
+            }
+            catch (System.Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Release failed: " + ex);
+                return false;
+            }
+        }
+
+        private bool ReleaseRegistration(SkirtSurfaceDeformManager.Registration registration)
+        {
+            bool released = false;
+            try { SkirtSurfaceDeformManager.Unregister(registration.Deformer); }
+            catch (System.Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Unregister failed: " + ex);
+                return false;
+            }
+            finally
+            {
+                _deformerRegistrations.Remove(registration);
+                _deformers.Remove(registration.Deformer);
+                released = DisposeDeformer(registration.Deformer);
+            }
+            return released;
+        }
+
+        private bool ReleaseRegistrationForHandoff(SkirtSurfaceDeformManager.Registration registration)
+        {
+            bool ok = ReleaseRegistration(registration);
+            if (!_tornDown && !_disposingAllDeformers)
+            {
+                SyncColliders(_effectiveConfig);
+            }
+            return ok;
+        }
+
         public void DisposeDeformers()
         {
             _deformersBuiltForCurrentConfig = false;
-
-            for (int i = 0; i < _deformerRegistrations.Count; i++)
+            _skippedDeformerRecords.Clear();
+            _disposingAllDeformers = true;
+            try
             {
-                var registration = _deformerRegistrations[i];
-                if (registration != null) SkirtSurfaceDeformManager.Unregister(registration.Deformer);
+                while (_deformerRegistrations.Count != 0)
+                    ReleaseRegistration(_deformerRegistrations[_deformerRegistrations.Count - 1]);
+                for (int i = 0; i < _deformers.Count; i++) DisposeDeformer(_deformers[i]);
+                _deformers.Clear();
             }
-            _deformerRegistrations.Clear();
-
-            for (int i = 0; i < _deformers.Count; i++)
+            finally
             {
-                _deformers[i]?.Dispose();
+                _disposingAllDeformers = false;
             }
-            _deformers.Clear();
         }
 
         private void SyncDeformerConfig(SPCRSkirtConfig config)
@@ -1058,7 +1348,7 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            if (!_deformersBuiltForCurrentConfig)
+            if (!_deformersBuiltForCurrentConfig || _retryMeshReservation)
             {
                 RebuildDeformers(_chaControl, _group, config);
                 return;
@@ -1075,7 +1365,7 @@ namespace SPCRSkirt.Core
         {
             for (int i = 0; i < _deformers.Count; i++)
             {
-                _deformers[i]?.SetPaused(true);
+                SetFkPause(_deformers[i], true);
             }
         }
 
@@ -1083,10 +1373,22 @@ namespace SPCRSkirt.Core
         {
             for (int i = 0; i < _deformers.Count; i++)
             {
-                var deformer = _deformers[i];
-                if (deformer == null) continue;
-                deformer.ResyncBones();
-                deformer.SetPaused(false);
+                SetFkPause(_deformers[i], false);
+            }
+        }
+
+        private static void SetFkPause(SkirtMeshDeformer deformer, bool paused)
+        {
+            if (deformer == null) return;
+            try
+            {
+                if (!paused) deformer.ResyncBones();
+                deformer.SetPaused(paused);
+            }
+            catch (System.Exception ex)
+            {
+                deformer.SuspendAndReleaseClone();
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] FK suspended: " + ex);
             }
         }
 
@@ -1120,12 +1422,7 @@ namespace SPCRSkirt.Core
                 return baseConfig;
             }
 
-            SPCRSkirtConfig source = group.CustomPhysics;
-            if (source == null && !string.IsNullOrEmpty(group.PresetName))
-            {
-                source = PresetManager.LoadPreset(group.PresetName);
-            }
-            if (source == null) source = baseConfig;
+            SPCRSkirtConfig source = PresetManager.Resolve(group, baseConfig);
 
             var merged = source == baseConfig
                 ? baseConfig.ClonePhysicsSnapshot()
@@ -1138,8 +1435,8 @@ namespace SPCRSkirt.Core
             return merged;
         }
 
-        private static void CollectWeightedBones(
-            List<GameObject> clothObjs,
+        private static void CollectWeightedBonesFromRenderers(
+            List<SkinnedMeshRenderer> smrs,
             out HashSet<Transform> readableWeightedBones,
             out HashSet<Transform> fallbackBoundBones,
             out bool hasReadableWeightInfo,
@@ -1149,57 +1446,42 @@ namespace SPCRSkirt.Core
             fallbackBoundBones = new HashSet<Transform>();
             hasReadableWeightInfo = false;
             hasAnyBoneBinding = false;
-            if (clothObjs == null || clothObjs.Count == 0) return;
+            if (smrs == null || smrs.Count == 0) return;
 
-            for (int c = 0; c < clothObjs.Count; c++)
+            for (int s = 0; s < smrs.Count; s++)
             {
-                var clothObj = clothObjs[c];
-                if (clothObj == null) continue;
-                var smrs = clothObj.GetComponentsInChildren<SkinnedMeshRenderer>(false);
-                if (smrs == null || smrs.Length == 0) continue;
-
-                for (int s = 0; s < smrs.Length; s++)
+                var smr = smrs[s];
+                if (!SkirtSmrSnapshot.TryReadDepth(smr, out var bones, out var weights)) continue;
+                if (weights != null)
                 {
-                    var smr = smrs[s];
-                    if (smr == null || smr.bones == null || smr.bones.Length == 0) continue;
-
-                    Transform[] bones = smr.bones;
-                    Mesh mesh = smr.sharedMesh;
-                    if (mesh != null && mesh.isReadable)
+                    var used = new bool[bones.Length];
+                    for (int v = 0; v < weights.Length; v++)
                     {
-                        BoneWeight[] weights = mesh.boneWeights;
-                        if (weights != null && weights.Length > 0)
-                        {
-                            var used = new bool[bones.Length];
-                            for (int v = 0; v < weights.Length; v++)
-                            {
-                                BoneWeight bw = weights[v];
-                                if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
-                                if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
-                                if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
-                                if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
-                            }
-                            for (int b = 0; b < bones.Length; b++)
-                            {
-                                if (used[b] && bones[b] != null)
-                                {
-                                    readableWeightedBones.Add(bones[b]);
-                                    hasReadableWeightInfo = true;
-                                    hasAnyBoneBinding = true;
-                                }
-                            }
-                            continue;
-                        }
+                        BoneWeight bw = weights[v];
+                        if (bw.weight0 >= 0.05f && bw.boneIndex0 >= 0 && bw.boneIndex0 < used.Length) used[bw.boneIndex0] = true;
+                        if (bw.weight1 >= 0.05f && bw.boneIndex1 >= 0 && bw.boneIndex1 < used.Length) used[bw.boneIndex1] = true;
+                        if (bw.weight2 >= 0.05f && bw.boneIndex2 >= 0 && bw.boneIndex2 < used.Length) used[bw.boneIndex2] = true;
+                        if (bw.weight3 >= 0.05f && bw.boneIndex3 >= 0 && bw.boneIndex3 < used.Length) used[bw.boneIndex3] = true;
                     }
-
-                    // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
                     for (int b = 0; b < bones.Length; b++)
                     {
-                        if (bones[b] != null)
+                        if (used[b] && bones[b] != null)
                         {
-                            fallbackBoundBones.Add(bones[b]);
+                            readableWeightedBones.Add(bones[b]);
+                            hasReadableWeightInfo = true;
                             hasAnyBoneBinding = true;
                         }
+                    }
+                    continue;
+                }
+
+                // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
+                for (int b = 0; b < bones.Length; b++)
+                {
+                    if (bones[b] != null)
+                    {
+                        fallbackBoundBones.Add(bones[b]);
+                        hasAnyBoneBinding = true;
                     }
                 }
             }
@@ -1227,43 +1509,49 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// このチェーン根を駆動する DynamicBone のフィルタを返す。該当する DB が無ければグループ和集合へフォールバックする
-        /// （DetachedSlotHandle のクローンボーンは元 DB の Transform と一致しないため）。
+        /// B4 / R03: 原根に対する担当 DB のフィルタを「根完全一致 → 最近祖先 → 決定論的固定順位」で返す。
+        /// 該当 DB が無ければ空フィルタを返す（他 DB の誤混入を防ぐ）。
         /// </summary>
         private static DbBoneFilter ResolveChainFilter(
-            Transform chainRoot,
-            List<DynamicBone> sourceDbs,
-            Dictionary<DynamicBone, DbBoneFilter> filterByDb,
-            DbBoneFilter fallback)
+            Transform originalChainRoot,
+            List<DynamicBone> orderedSourceDbs,
+            Dictionary<DynamicBone, DbBoneFilter> filterByDb)
         {
-            if (chainRoot == null || sourceDbs == null) return fallback;
-            for (int i = 0; i < sourceDbs.Count; i++)
+            if (originalChainRoot == null || orderedSourceDbs == null || orderedSourceDbs.Count == 0)
+                return EmptyBoneFilter;
+
+            int idx = SkirtDetectionMergeLogic.SelectResponsibleDbIndex(
+                originalChainRoot,
+                orderedSourceDbs,
+                db => db != null ? db.m_Root : null,
+                t => t != null ? t.parent : null);
+            if (idx >= 0 && idx < orderedSourceDbs.Count)
             {
-                var db = sourceDbs[i];
-                if (db == null || db.m_Root == null) continue;
-                if (chainRoot != db.m_Root && !chainRoot.IsChildOf(db.m_Root)) continue;
                 DbBoneFilter filter;
-                if (filterByDb.TryGetValue(db, out filter)) return filter;
+                if (filterByDb.TryGetValue(orderedSourceDbs[idx], out filter))
+                    return filter;
             }
-            return fallback;
+            return EmptyBoneFilter;
         }
 
-        private void BuildGrabChainMap()
+        private void BuildGrabChainMap(Transform sharedWaistBone)
         {
             _grabChains = null;
             _initialChainAnglesRad = null;
+            _initialChainAnglesValid = null;
+            HasValidInitialChainAngles = false;
+            InitialChainAngleDepth = -1;
             if (Controller == null || Controller._RootPointTbl == null || Controller._RootPointTbl.Length == 0)
                 return;
 
-            var chains = new List<int[]>(Controller._RootPointTbl.Length);
-            var angles = new List<float>(Controller._RootPointTbl.Length);
-            for (int i = 0; i < Controller._RootPointTbl.Length; i++)
+            int builtCount = Controller._RootPointTbl.Length;
+            var chains = new int[builtCount][];
+            for (int i = 0; i < builtCount; i++)
             {
                 var root = Controller._RootPointTbl[i];
                 if (root == null)
                 {
-                    chains.Add(new int[0]);
-                    angles.Add(0f);
+                    chains[i] = new int[0];
                     continue;
                 }
 
@@ -1275,32 +1563,114 @@ namespace SPCRSkirt.Core
                     if (cur._Index >= 0) path.Add(cur._Index);
                     cur = cur._RefChildPoint;
                 }
-                chains.Add(path.ToArray());
-
-                // Ring トポロジでのチェーン重心偏角（X-Z 平面の角度）を記録する。
-                float angle = 0f;
-                if (root != null && root.transform != null)
-                {
-                    Vector3 p = root.transform.position;
-                    angle = (float)System.Math.Atan2(p.z, p.x);
-                }
-                angles.Add(angle);
+                chains[i] = path.ToArray();
             }
-            _grabChains = chains.ToArray();
-            _initialChainAnglesRad = angles.ToArray();
+            _grabChains = chains;
+
+            // C1: キャラ共通腰 W ローカル座標上で構築済み各鎖の環重心偏角と有効性フラグを算出する（復元後・Settle 前）。
+            var angles = new float[builtCount];
+            var valid = new bool[builtCount];
+            for (int i = 0; i < builtCount; i++)
+            {
+                angles[i] = float.NaN;
+                valid[i] = false;
+            }
+
+            Transform waist = sharedWaistBone != null
+                ? sharedWaistBone
+                : (_chaControl != null ? SkirtDetector.ResolveWaistRootBone(_chaControl) : null);
+
+            if (waist != null)
+            {
+                Vector3 ws = waist.lossyScale;
+                bool nonSingularScale =
+                    IsFinite(ws.x) && IsFinite(ws.y) && IsFinite(ws.z) &&
+                    Mathf.Abs(ws.x) >= SkirtGrabMath.MinAxisScale &&
+                    Mathf.Abs(ws.y) >= SkirtGrabMath.MinAxisScale &&
+                    Mathf.Abs(ws.z) >= SkirtGrabMath.MinAxisScale;
+
+                if (nonSingularScale)
+                {
+                    Matrix4x4 m = waist.worldToLocalMatrix;
+                    var worldToWaist = new SkirtMatrix3x4
+                    {
+                        M00 = m.m00, M01 = m.m01, M02 = m.m02, M03 = m.m03,
+                        M10 = m.m10, M11 = m.m11, M12 = m.m12, M13 = m.m13,
+                        M20 = m.m20, M21 = m.m21, M22 = m.m22, M23 = m.m23
+                    };
+                    var ptSource = new BuiltChainPointSource
+                    {
+                        Chains = chains,
+                        PointTbl = Controller.PointTbl
+                    };
+                    int usedDepth;
+                    HasValidInitialChainAngles = SkirtGrabMath.TryComputeWaistLocalChainAngles(
+                        worldToWaist,
+                        builtCount,
+                        ref ptSource,
+                        angles,
+                        valid,
+                        out usedDepth);
+                    InitialChainAngleDepth = usedDepth;
+                }
+            }
+
+            _initialChainAnglesRad = angles;
+            _initialChainAnglesValid = valid;
+        }
+
+        public bool HasMovableGrabPointOnChain(int chainIndex)
+        {
+            if (_grabChains == null || chainIndex < 0 || chainIndex >= _grabChains.Length ||
+                chainIndex > SkirtGrabMath.MaxManualChainIndex)
+            {
+                return false;
+            }
+            var path = _grabChains[chainIndex];
+            if (path == null || path.Length == 0) return false;
+            for (int i = 0; i < path.Length; i++)
+            {
+                if (IsValidGrabPoint(path[i])) return true;
+            }
+            return false;
+        }
+
+        /// <summary>C3/R06: 生存中 Rebuild での原根引き直し用。複製骨の場合は原骨 Transform を返す。</summary>
+        public Transform[] CaptureOriginalChainRoots()
+        {
+            int n = GrabChainCount;
+            var roots = new Transform[n];
+            if (Controller == null || Controller._RootPointTbl == null) return roots;
+            int count = Mathf.Min(n, Controller._RootPointTbl.Length);
+            for (int i = 0; i < count; i++)
+            {
+                var pt = Controller._RootPointTbl[i];
+                var tr = pt != null ? pt.transform : null;
+                if (tr != null && _detachedHandle != null && _detachedHandle.TryGetOriginalBone(tr, out Transform orig))
+                {
+                    tr = orig;
+                }
+                roots[i] = tr;
+            }
+            return roots;
         }
 
         public int ResolveGrabPointIndexForChain(int chainIndex, float depthRatio)
         {
-            if (_grabChains == null || _grabChains.Length == 0) return -1;
+            // R05/C1: 構築鎖数（_grabChains.Length）および保存上限（0..63）で厳密検証し、丸め（Clamp）を行わない。
+            if (_grabChains == null || chainIndex < 0 || chainIndex >= _grabChains.Length ||
+                chainIndex > SkirtGrabMath.MaxManualChainIndex)
+            {
+                return -1;
+            }
 
-            int ci = Mathf.Clamp(chainIndex, 0, _grabChains.Length - 1);
-            var path = _grabChains[ci];
+            var path = _grabChains[chainIndex];
             if (path == null || path.Length == 0) return -1;
 
             int pos = SkirtGrabMath.ResolveChainDepthIndex(path.Length, depthRatio);
             if (pos < 0 || pos >= path.Length) return -1;
-            return path[pos];
+            int pointIndex = path[pos];
+            return IsValidGrabPoint(pointIndex) ? pointIndex : -1;
         }
 
         public bool TryGetGrabChainAndDepthForPoint(int pointIndex, out int chainIndex, out float depthRatio)
@@ -1352,21 +1722,26 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// チェーンのトポロジ（Ring / OpenSheet / 1 本鎖）。トポロジ別マッチングの分岐に使う。
+        /// チェーンのトポロジ（Ring / OpenSheet / 1 本鎖）。構築鎖数（GrabChainCount）と AutoIsLoop を基準に判定する。
         /// </summary>
         public SkirtChainTopology SkirtChainTopology
         {
             get
             {
-                if (ChainCount <= 1) return SkirtChainTopology.OpenSheet;
+                if (GrabChainCount <= 1) return SkirtChainTopology.OpenSheet;
                 return AutoIsLoop ? SkirtChainTopology.Ring : SkirtChainTopology.OpenSheet;
             }
         }
 
         /// <summary>
-        /// ビルド時に記録した各チェーンの重心偏角（Ring トポロジの角度差マッピング用）。
+        /// ビルド時に記録した各チェーンの腰ローカル重心偏角（Ring トポロジの角度差マッピング用）。
         /// </summary>
         public float[] InitialChainAnglesRad => _initialChainAnglesRad;
+
+        /// <summary>
+        /// 各チェーンの腰ローカル重心偏角が有効か（退化・特異スケール・中心上では false）。
+        /// </summary>
+        public bool[] InitialChainAnglesValid => _initialChainAnglesValid;
 
         /// <summary>
         /// インスタンス個別の Auto ロック状態を記録する（A3 反映）。
@@ -1379,19 +1754,24 @@ namespace SPCRSkirt.Core
             _grabAutoLockedPoint[slot] = pointIndex;
         }
 
+        public void ClearGrabMapping(int slot)
+        {
+            _grabAutoLocked[slot] = false;
+            _grabAutoLockedPoint[slot] = -1;
+        }
+
         /// <summary>
         /// スロットに対応する解決済みポイント番号を返す。
         /// Auto ロック済みならロック済みポイントを使い、異なるチェーン数でも
         /// グループ内全インスタンスが同時に掴めるようにする（A3 反映）。
         /// </summary>
-        public int ResolveGrabPointIndexForSlot(int slot, int primaryPointIndex)
+        public int ResolveGrabPointIndexForSlot(int slot)
         {
             if (slot >= 0 && slot < _grabAutoLocked.Length && _grabAutoLocked[slot] &&
                 IsValidGrabPoint(_grabAutoLockedPoint[slot]))
             {
                 return _grabAutoLockedPoint[slot];
             }
-            if (IsValidGrabPoint(primaryPointIndex)) return primaryPointIndex;
             return -1;
         }
 
@@ -1415,31 +1795,50 @@ namespace SPCRSkirt.Core
             ClearGrabSlot(slot);
         }
 
-        public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight, float pinchSharpness, float releaseHardnessScale, bool explicitChain)
+        public void SetGrabGlobalTuning(float maxReachScale, int spreadHops)
         {
-            if (_tornDown || Controller == null) return;
-            if (slot < 0 || slot >= _grabSlotApplied.Length) return;
+            if (!_tornDown && Controller != null) Controller.SetGrabGlobalTuning(maxReachScale, spreadHops);
+        }
 
-            Controller.SetGrabPin(slot, pointIndex, targetPosition, weight, releaseHardnessScale);
-
-            Transform anchorBone = null;
-            if (explicitChain && pointIndex >= 0)
+        public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight,
+            float pinchSharpness, float releaseHardnessScale, bool explicitChain, int selfHand, int targetId)
+        {
+            if (_tornDown || Controller == null || (uint)slot >= _grabSlotApplied.Length) return;
+            var prior = _bindings[slot];
+            if (_grabSlotApplied[slot] && (prior.Point != pointIndex || prior.TargetId != targetId ||
+                prior.Hand != selfHand || prior.Explicit != explicitChain)) ClearGrabSlot(slot);
+            Controller.SetGrabPin(slot, pointIndex, targetPosition, weight, releaseHardnessScale, selfHand, targetId);
+            _bindings[slot] = new GrabBinding
             {
-                var points = Controller.PointTbl;
-                if (points != null && pointIndex < points.Length && points[pointIndex] != null)
+                Point = pointIndex, Weight = weight, Sharpness = pinchSharpness,
+                Explicit = explicitChain, Hand = selfHand, TargetId = targetId
+            };
+            _grabSlotApplied[slot] = true;
+        }
+
+        public void SyncResolvedGrabs()
+        {
+            if (_tornDown || Controller == null || _deformers.Count == 0) return;
+            int generation = Controller.GrabGeneration;
+            for (int s = 0; s < _bindings.Length; ++s)
+            {
+                if (!_grabSlotApplied[s]) continue;
+                var binding = _bindings[s];
+                bool completed = Controller.TryGetGrabPinDebugInfo(s, out _, out Vector3 target, out bool valid);
+                bool usable = IsValidGrabPoint(binding.Point) && Controller.IsJobInitialized;
+                // A paused frame has no new sample. Keep the last resolved input for this binding.
+                if (usable && generation == _lastGrabGeneration && Controller.HasHeldGrab(s)) continue;
+                valid &= completed && usable && generation != _lastGrabGeneration;
+                Transform bone = valid ? Controller.PointTbl[binding.Point].transform : null;
+                for (int i = 0; i < _deformers.Count; ++i)
                 {
-                    anchorBone = points[pointIndex].transform;
+                    var deformer = _deformers[i];
+                    if (deformer == null) continue;
+                    deformer.SetGrabInput(s, generation, valid, bone, binding.Explicit, target,
+                        binding.Weight, binding.Sharpness);
                 }
             }
-
-            for (int i = 0; i < _deformers.Count; i++)
-            {
-                var deformer = _deformers[i];
-                if (deformer == null) continue;
-                int anchorGroup = anchorBone != null ? deformer.ResolveAnchorGroupForBone(anchorBone) : -1;
-                deformer.SetGrabInput(slot, anchorGroup, targetPosition, weight, pinchSharpness);
-            }
-            _grabSlotApplied[slot] = true;
+            _lastGrabGeneration = generation;
         }
 
         public void ClearGrabSlot(int slot)
@@ -1452,7 +1851,7 @@ namespace SPCRSkirt.Core
             for (int i = 0; i < _deformers.Count; i++)
             {
                 var deformer = _deformers[i];
-                if (deformer != null) deformer.SetGrabInput(slot, -1, Vector3.zero, 0f, 0f);
+                if (deformer != null) deformer.ClearGrabInput(slot);
             }
         }
 
@@ -1482,8 +1881,8 @@ namespace SPCRSkirt.Core
             switch (paramId)
             {
             case "phys.blendRatio": value = Controller._BlendRatio; return true;
-            case "phys.allShrink": value = Controller._AllShrink; return true;
-            case "phys.allStretch": value = Controller._AllStretch; return true;
+            case "phys.horizontalTension": value = Controller._HorizontalTension; return true;
+            case "phys.horizontalCompression": value = Controller._HorizontalCompression; return true;
             case "phys.fakeWavePower": value = Controller._FakeWavePower; return true;
             case "phys.fakeWaveSpeed": value = Controller._FakeWaveSpeed; return true;
             case "deform.maxOffset":
@@ -1537,20 +1936,20 @@ namespace SPCRSkirt.Core
             Controller._BlendRatio = Mathf.Clamp01(blendRatio);
         }
 
-        public void SetAllShrinkInPlace(float allShrink)
+        public void SetHorizontalTensionInPlace(float horizontalTension)
         {
             if (_tornDown || Controller == null) return;
-            if (!IsFinite(allShrink)) return;
-            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._AllShrink, allShrink)) return;
-            Controller.SetAllShrinkInPlace(allShrink);
+            horizontalTension = IsFinite(horizontalTension) ? Mathf.Clamp01(horizontalTension) : 0.65f;
+            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._HorizontalTension, horizontalTension)) return;
+            Controller.SetHorizontalTensionInPlace(horizontalTension);
         }
 
-        public void SetAllStretchInPlace(float allStretch)
+        public void SetHorizontalCompressionInPlace(float horizontalCompression)
         {
             if (_tornDown || Controller == null) return;
-            if (!IsFinite(allStretch)) return;
-            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._AllStretch, allStretch)) return;
-            Controller.SetAllStretchInPlace(allStretch);
+            horizontalCompression = IsFinite(horizontalCompression) ? Mathf.Clamp01(horizontalCompression) : 0.45f;
+            if (Controller.IsJobInitialized && !GctValueGate.FloatChanged(Controller._HorizontalCompression, horizontalCompression)) return;
+            Controller.SetHorizontalCompressionInPlace(horizontalCompression);
         }
 
         public void SetFakeWavePowerInPlace(float power)
@@ -1587,17 +1986,88 @@ namespace SPCRSkirt.Core
             }
         }
 
+        public bool HasAnyOperationalDeformer()
+        {
+            return ResolveEffectiveOuterPusher(_effectiveConfig).HasOperationalDeformer;
+        }
+
+        public OuterPusherResolution ResolveEffectiveOuterPusher(SPCRSkirtConfig config = null)
+        {
+            // P3-1: 再構築待機窓（最大 2s）でも旧登録の registration.Config（_effectiveConfig）と
+            // 消費者判定が食い違わないよう、適用済みの _baseEnableSurfaceDeform / _appliedGroupEnableSurfaceDeform を基準にする。
+            bool globalL2;
+            bool groupL2;
+            if (_effectiveConfig != null)
+            {
+                globalL2 = _baseEnableSurfaceDeform;
+                groupL2 = _appliedGroupEnableSurfaceDeform;
+            }
+            else if (config != null)
+            {
+                globalL2 = config.EnableSurfaceDeform;
+                var liveGroup = config.FindGroup(PhysicsGroupId);
+                groupL2 = liveGroup != null ? liveGroup.EnableSurfaceDeform : globalL2;
+            }
+            else
+            {
+                globalL2 = _baseEnableSurfaceDeform;
+                groupL2 = _appliedGroupEnableSurfaceDeform;
+            }
+            bool configuredOuter = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
+            bool effectiveL2 = globalL2 && groupL2;
+
+            int operationalCount = 0;
+            if (effectiveL2 && _deformersBuiltForCurrentConfig)
+            {
+                for (int i = 0; i < _deformerRegistrations.Count; i++)
+                {
+                    var reg = _deformerRegistrations[i];
+                    if (reg == null || !reg.IsActiveRegistration) continue;
+                    var deformer = reg.Deformer;
+                    if (deformer != null && deformer.IsOperationalFor(effectiveL2))
+                    {
+                        operationalCount++;
+                    }
+                }
+            }
+
+            return SkirtLayer2Diagnostics.ResolveOuterPusher(
+                globalL2,
+                groupL2,
+                configuredOuter,
+                _deformersBuiltForCurrentConfig,
+                operationalCount);
+        }
+
         public void SyncColliders(SPCRSkirtConfig config)
         {
+            SyncColliders(config, true);
+        }
+
+        /// <param name="recordCharaTiming">
+        /// false only for the resync issued inside the manager tick: that time already belongs to the
+        /// "Manager" interval, and L2Total = CharaColliderSync + Manager must stay non-overlapping (N11).
+        /// </param>
+        internal void SyncColliders(SPCRSkirtConfig config, bool recordCharaTiming)
+        {
             if (_tornDown || Controller == null) return;
+            // L2 diagnostics: this is the single choke point of every collider sync (shared contract with offline tests).
+            int l2Session;
+            long start;
+            bool record = SkirtLayer2Diagnostics.BeginCharaColliderSyncTiming(
+                recordCharaTiming, SkirtPipelineDiagnostics.Enabled, SkirtPipelineDiagnostics.Session,
+                out l2Session, out start);
+            var timing = default(Layer2ColliderSyncTiming);
             // プールは共有。ジオメトリ計算はプール側（キャラあたり 1 回）で行い、
             // ここではグループ別 Enabled フラグの配布のみを行う。
             var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
-            bool groupEnableSurfaceDeform = _groupConfig != null && _groupConfig.EnableSurfaceDeform;
-            bool useHandArmOuterPusher = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
+            OuterPusherResolution decision = ResolveEffectiveOuterPusher(config);
+            bool hasSurfaceConsumer = SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(decision);
             _colliderBridge.SyncEveryFrame(
                 Controller, _effectiveConfig ?? config,
-                groupMask, groupEnableSurfaceDeform, useHandArmOuterPusher);
+                groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher,
+                hasSurfaceConsumer, ref timing);
+            SkirtLayer2Diagnostics.EndCharaColliderSyncTiming(record, l2Session, start, ref timing);
         }
 
         public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
@@ -1616,6 +2086,11 @@ namespace SPCRSkirt.Core
         public void CollectManagedDynamicBones(HashSet<DynamicBone> target)
         {
             if (target == null) return;
+            for (int i = 0; i < _leasedDynamicBones.Count; i++)
+            {
+                var db = _leasedDynamicBones[i];
+                if (db != null) target.Add(db);
+            }
             for (int i = 0; i < _savedDynamicBones.Count; i++)
             {
                 var db = _savedDynamicBones[i].Component;
@@ -1659,7 +2134,13 @@ namespace SPCRSkirt.Core
 
             var cfg = _effectiveConfig;
             bool enabled = cfg != null && cfg.EnableSurfaceDeform;
-            sb.AppendLine($"    SurfaceDeform: Enabled={enabled} Deformers={_deformers.Count}");
+            OuterPusherResolution decision = ResolveEffectiveOuterPusher(cfg);
+            string outerOwner = decision.EffectiveUseHandArmOuterPusher ? "L2" : "L1";
+            sb.AppendLine(
+                $"    SurfaceDeform: Enabled={enabled} Availability={decision.Availability}" +
+                $" Operational={decision.OperationalDeformerCount}/{_deformers.Count}" +
+                $" Skipped={_skippedDeformerRecords.Count} OuterOwner={outerOwner}" +
+                $" l2FallbackToL1={decision.FallbackToLayer1}");
 
             for (int i = 0; i < _deformers.Count; i++)
             {
@@ -1671,10 +2152,24 @@ namespace SPCRSkirt.Core
                 }
 
                 var smr = deformer.Renderer;
-                string mesh = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
+                string mesh = smr != null && smr.gameObject != null
+                    ? smr.gameObject.name
+                    : (!string.IsNullOrEmpty(deformer.CachedRendererName) ? deformer.CachedRendererName : "?");
+                bool isOp = deformer.IsOperationalFor(decision.EffectiveLayer2Enabled);
+                string reasonSuffix = isOp
+                    ? string.Empty
+                    : $" reason={deformer.DescribeNonOperationalReason(decision.EffectiveLayer2Enabled)}";
                 sb.AppendLine($"      * '{mesh}' verts={deformer.VertexCount} groups={deformer.GroupCount} clusters={deformer.ClusterCount}" +
-                              $" state={deformer.State} activeVerts={deformer.ActiveVertexCount} clone={deformer.IsCloneActive} residual={deformer.HasResidual}" +
-                              $" maxOffset={deformer.MaxLocalOffsetMm:F1}mm");
+                              $" state={deformer.State} operational={isOp}{reasonSuffix}" +
+                              $" activeVerts={deformer.ActiveVertexCount} clone={deformer.IsCloneActive} residual={deformer.HasResidual}" +
+                              $" maxOffset={deformer.MaxLocalOffsetMm:F1}mm" +
+                              $" maxWorld={deformer.MaxWorldOffsetMm:F1}mm invFallback={deformer.InverseFallbackCount}");
+            }
+
+            for (int i = 0; i < _skippedDeformerRecords.Count; i++)
+            {
+                var rec = _skippedDeformerRecords[i];
+                sb.AppendLine($"      * [skipped] '{rec.SmrName}' reason={rec.Reason}");
             }
 
             var manager = SkirtSurfaceDeformManager.Instance;
@@ -1689,15 +2184,28 @@ namespace SPCRSkirt.Core
                               $" ActiveVerts={manager.ActiveVertexCount} Rest={manager.StateRestCount} Active={manager.StateActiveCount}" +
                               $" Settled={manager.StateSettledCount} Susp={manager.StateSuspendedCount}");
             }
+
+            var l2 = SkirtLayer2Diagnostics.Recorder;
+            var counters = l2.Counters;
+            sb.AppendLine($"      L2Diag(all instances): recording={l2.Enabled} session={l2.Session} window={l2.WindowState}" +
+                          $" samples={l2.SampleCount} workUploads={counters.WorkUploads} originalUploads={counters.OriginalUploads}" +
+                          $" settleSkips={counters.SettleSkips} restSkips={counters.RestSkips} skippedSmrs={counters.SkippedSmrs}");
         }
 
-        public void ApplyConfigInPlace(SPCRSkirtConfig config)
+        private void ApplyConfigToControllerCore(
+            SPCRSkirtConfig config,
+            out SPCRSkirtConfig resolvedCfg,
+            out bool topologyChanged)
         {
-            if (_tornDown || Controller == null || config == null) return;
+            _baseEnableSurfaceDeform = config.EnableSurfaceDeform;
             _groupConfig = config.FindGroup(PhysicsGroupId);
+            _appliedGroupEnableSurfaceDeform = _groupConfig != null
+                ? _groupConfig.EnableSurfaceDeform
+                : _baseEnableSurfaceDeform;
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
             _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
             var cfg = _effectiveConfig;
+            resolvedCfg = cfg;
 
             // 1 本鎖は横拘束・SurfaceFace・RingAntiTwist・_IsLoopRootPoints を常に強制 OFF する。
             // 判定は純 C# コア（SkirtGroupLogic.ResolveChainConstraintFlags）へ委譲する。
@@ -1720,7 +2228,7 @@ namespace SPCRSkirt.Core
             }
 
             bool resolvedLoop = singleChain ? false : cfg.ResolveIsLoop(AutoIsLoop);
-            bool topologyChanged =
+            topologyChanged =
                 Controller._IsLoopRootPoints != resolvedLoop ||
                 Controller._IsComputeStructuralVertical != cfg.IsComputeStructuralVertical ||
                 Controller._IsComputeStructuralHorizontal != cfg.IsComputeStructuralHorizontal ||
@@ -1729,6 +2237,22 @@ namespace SPCRSkirt.Core
                 Controller._IsComputeBendingHorizontal != cfg.IsComputeBendingHorizontal;
 
             cfg.ApplyTo(Controller, resolvedLoop, _groupConfig != null ? _groupConfig.MovableLimitRadius : -1f);
+            Controller.ExecutionOrder = _groupConfig != null && _groupConfig.ExecutionOrder == 1
+                ? SPCRJointDynamicsController.eExecutionOrder.AfterDefault
+                : SPCRJointDynamicsController.eExecutionOrder.Default;
+        }
+
+        public void ApplyConfigInPlace(SPCRSkirtConfig config)
+        {
+            if (_tornDown || Controller == null || config == null) return;
+            if (_pausedForFk)
+            {
+                // FK2 / R07: FK 中は接続再初期化（InitializeAll 姿勢書戻し）や新規 L2 非休止登録を行わず保留する。
+                _hasPendingFkConfig = true;
+                return;
+            }
+
+            ApplyConfigToControllerCore(config, out var cfg, out bool topologyChanged);
             if (topologyChanged)
             {
                 Controller.UpdateJointConnection();
@@ -1738,40 +2262,171 @@ namespace SPCRSkirt.Core
             {
                 Controller.RefreshRuntimeParametersInPlace();
             }
-            SyncColliders(config);
             SyncDeformerConfig(cfg);
+            SyncColliders(config);
+        }
+
+        internal void EnterFkPause()
+        {
+            if (_tornDown) return;
+            _pausedForFk = true;
+            PauseDeformers();
+            if (Controller != null)
+            {
+                Controller.PauseRuntimeForFk();
+            }
+            _detachedHandle?.SetTemporarilyRestored(true);
+        }
+
+        internal void RefreshFkPauseIdempotent()
+        {
+            if (_tornDown) return;
+            if (!_pausedForFk)
+            {
+                EnterFkPause();
+                return;
+            }
+            PauseDeformers();
+            if (Controller != null && Controller.IsRuntimeActive)
+            {
+                Controller.PauseRuntimeForFk();
+            }
+            _detachedHandle?.SetTemporarilyRestored(true);
+        }
+
+        internal void ReconnectDetachedBonesForFkResume()
+        {
+            if (_tornDown) return;
+            _detachedHandle?.SetTemporarilyRestored(false);
+        }
+
+        internal void ApplyConfigWithoutInitBeforeFkResume(SPCRSkirtConfig config, bool forceRefreshConfig)
+        {
+            if (_tornDown || Controller == null || config == null) return;
+            if (!forceRefreshConfig && !_hasPendingFkConfig) return;
+            _hasPendingFkConfig = false;
+            if (!Controller.HasValidPoints()) return;
+
+            ApplyConfigToControllerCore(config, out _, out bool topologyChanged);
+            if (topologyChanged)
+            {
+                // R07 / FK2: 非稼働時の ImmediateParameterReflection() / InitializeAll() は呼ばず、接続のみ更新する。
+                Controller.UpdateJointConnection();
+            }
+        }
+
+        internal void ReapplyOwnedDynamicBonesDisable()
+        {
+            if (_tornDown) return;
+            // Keep owned vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
+            // (never touch B2 protected DBs that this instance does not own).
+            if (_dbLeaseRegistry != null)
+            {
+                for (int i = 0; i < _leasedDynamicBones.Count; i++)
+                {
+                    _dbLeaseRegistry.ReapplyDisableIfManaged(_leasedDynamicBones[i]);
+                }
+            }
+            for (int i = 0; i < _savedDynamicBones.Count; i++)
+            {
+                var db = _savedDynamicBones[i].Component;
+                if (db != null) db.enabled = false;
+            }
+        }
+
+        /// <summary>P1-01: この実体が停止・復元権限を持つ DB だけを収集する（保護 DB・未所有 DB は含まない）。</summary>
+        internal void CollectOwnedDynamicBones(ICollection<DynamicBone> target)
+        {
+            if (target == null) return;
+            for (int i = 0; i < _leasedDynamicBones.Count; i++)
+            {
+                var db = _leasedDynamicBones[i];
+                if (db != null) target.Add(db);
+            }
+            for (int i = 0; i < _savedDynamicBones.Count; i++)
+            {
+                var db = _savedDynamicBones[i].Component;
+                if (db != null) target.Add(db);
+            }
+        }
+
+        internal bool TryActivateControllerForFkResume(SPCRSkirtConfig config)
+        {
+            if (_tornDown || Controller == null || !Controller.HasValidPoints() || Controller._RootTransform == null)
+            {
+                return false;
+            }
+            bool activated = Controller.ResumeRuntimeFromFk();
+            if (!activated || !Controller.IsJobInitialized || !Controller.IsRuntimeActive)
+            {
+                return false;
+            }
+            _pausedForFk = false;
+            _hasPendingFkConfig = false;
+            if (config != null)
+            {
+                SyncColliders(config);
+            }
+            return true;
+        }
+
+        internal void CompleteDeformersAfterFkResume(SPCRSkirtConfig config, bool forceRebuildDeformers)
+        {
+            if (_tornDown) return;
+            var cfg = _effectiveConfig ?? config;
+            bool surfaceDeformEnabled = cfg != null && cfg.EnableSurfaceDeform;
+            if (!surfaceDeformEnabled)
+            {
+                DisposeDeformers();
+                SyncColliders(config ?? cfg);
+                return;
+            }
+            if (forceRebuildDeformers || !_deformersBuiltForCurrentConfig || _retryMeshReservation)
+            {
+                RebuildDeformers(_chaControl, _group, cfg);
+                ResetDeformerResiduals();
+                SyncColliders(config ?? cfg);
+                return;
+            }
+            for (int i = 0; i < _deformerRegistrations.Count; i++)
+            {
+                var registration = _deformerRegistrations[i];
+                if (registration != null) registration.Config = cfg;
+            }
+            ResumeDeformers();
+            SyncColliders(config ?? cfg);
         }
 
         public void SetPausedForFk(bool fkActive)
         {
-            if (_tornDown || Controller == null || !Controller.HasValidPoints()) return;
-            _pausedForFk = fkActive;
-
+            if (_tornDown) return;
             if (fkActive)
             {
-                PauseDeformers();
-                Controller.DeactivateRuntime();
-                Controller.enabled = false;
-                _detachedHandle?.SetTemporarilyRestored(true);
+                if (_pausedForFk) RefreshFkPauseIdempotent();
+                else EnterFkPause();
+                return;
             }
-            else
+
+            if (!_pausedForFk)
             {
-                _detachedHandle?.SetTemporarilyRestored(false);
-                ResumeDeformers();
-                // Keep vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
-                for (int i = 0; i < _savedDynamicBones.Count; i++)
-                {
-                    var db = _savedDynamicBones[i].Component;
-                    if (db != null) db.enabled = false;
-                }
-                Controller.enabled = true;
-                Controller.ActivateRuntime();
+                ReapplyOwnedDynamicBonesDisable();
+                return;
             }
+
+            ReconnectDetachedBonesForFkResume();
+            ApplyConfigWithoutInitBeforeFkResume(_effectiveConfig, forceRefreshConfig: false);
+            ReapplyOwnedDynamicBonesDisable();
+            if (!TryActivateControllerForFkResume(_effectiveConfig))
+            {
+                Teardown(true);
+                return;
+            }
+            CompleteDeformersAfterFkResume(_effectiveConfig, forceRebuildDeformers: false);
         }
 
         public void Warp()
         {
-            if (!_tornDown && Controller != null)
+            if (!_tornDown && !_pausedForFk && Controller != null)
             {
                 Controller.Warp();
                 ResetDeformerResiduals();
@@ -1780,7 +2435,7 @@ namespace SPCRSkirt.Core
 
         public void SettlePhysics(SPCRSkirtConfig config)
         {
-            if (!_tornDown && Controller != null)
+            if (!_tornDown && !_pausedForFk && Controller != null)
             {
                 if (config != null) SyncColliders(config);
                 Controller.SettlePhysics();
@@ -1790,7 +2445,7 @@ namespace SPCRSkirt.Core
 
         public void ResetPhysics(SPCRSkirtConfig config = null)
         {
-            if (!_tornDown && Controller != null)
+            if (!_tornDown && !_pausedForFk && Controller != null)
             {
                 if (config != null && config.AutoSettleOnInit)
                 {
@@ -1808,8 +2463,14 @@ namespace SPCRSkirt.Core
         {
             if (_tornDown) return;
             _tornDown = true;
+            _hasPendingFkConfig = false;
+            _initialSettleRan = false;
 
             _grabChains = null;
+            _initialChainAnglesRad = null;
+            _initialChainAnglesValid = null;
+            HasValidInitialChainAngles = false;
+            InitialChainAngleDepth = -1;
             MaxBuiltDepth = 0;
             for (int i = 0; i < _grabSlotApplied.Length; i++)
             {
@@ -1861,6 +2522,15 @@ namespace SPCRSkirt.Core
             _detachedHandle?.Dispose();
             _detachedHandle = null;
 
+            if (_dbLeaseRegistry != null)
+            {
+                for (int i = 0; i < _leasedDynamicBones.Count; i++)
+                {
+                    _dbLeaseRegistry.Release(_leasedDynamicBones[i], restoreDynamicBones);
+                }
+                _leasedDynamicBones.Clear();
+                _dbLeaseRegistry = null;
+            }
             if (restoreDynamicBones)
             {
                 for (int i = 0; i < _savedDynamicBones.Count; i++)

@@ -12,6 +12,8 @@ namespace SPCRSkirt.Core
         public const float OpenSheetFlatnessRatio = 0.25f;
         public const float MaxLoopGapDegrees = 110f;
         public const float RelativeGapFactor = 1.6f;
+        /// <summary>C1: 0° / 360° 継ぎ目近傍の浮動小数揺らぎ（±10^-8 m 等）でチェーン順が回転しないための許容角度（度）。</summary>
+        public const float ZeroDegreeSeamEpsilonDegrees = 1e-3f;
 
         public sealed class Result
         {
@@ -128,6 +130,10 @@ namespace SPCRSkirt.Core
                 {
                     double a = Math.Atan2(v[i] - cv, u[i] - cu) * (180.0 / Math.PI);
                     if (a < 0.0) a += 360.0;
+                    if (a <= ZeroDegreeSeamEpsilonDegrees || a >= 360.0 - ZeroDegreeSeamEpsilonDegrees)
+                    {
+                        a = 0.0;
+                    }
                     keys[i] = a;
                 }
             }

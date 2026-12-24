@@ -41,7 +41,7 @@ internal static partial class Program
         s.Enabled = true;
     }
 
-    // (v)-1: Schema v13 XML round-trip of external target fields + Anchors, GrabSlots.Count == 4.
+    // (v)-1: Schema v14 XML round-trip of external target fields + Anchors, GrabSlots.Count == 4.
     private static void TestGrabPhase2_XmlRoundtrip()
     {
         var cfg = NewGrabPhase2Config();

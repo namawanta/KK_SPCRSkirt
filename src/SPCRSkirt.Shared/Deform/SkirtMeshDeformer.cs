@@ -3,10 +3,11 @@ using System.Collections.Generic;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace SPCRSkirt.Deform
 {
-    public class SkirtMeshDeformer : IDisposable
+    public partial class SkirtMeshDeformer : IDisposable, ISkirtDeformDisplayHost, IClusterSource
     {
         public enum DeformState
         {
@@ -20,55 +21,12 @@ namespace SPCRSkirt.Deform
         public struct GrabDeformInput
         {
             public int AnchorGroup;
+            public int Generation;
+            public bool Valid;
+            public Vector3 BonePosition;
             public Vector3 TargetPosition;
             public float Weight;
             public float PinchSharpness;
-        }
-
-        private struct Mat3x4
-        {
-            public float M00, M01, M02, M03;
-            public float M10, M11, M12, M13;
-            public float M20, M21, M22, M23;
-
-            public Mat3x4(Matrix4x4 m)
-            {
-                M00 = m.m00; M01 = m.m01; M02 = m.m02; M03 = m.m03;
-                M10 = m.m10; M11 = m.m11; M12 = m.m12; M13 = m.m13;
-                M20 = m.m20; M21 = m.m21; M22 = m.m22; M23 = m.m23;
-            }
-
-            public Vector3 MultiplyPoint(Vector3 p)
-            {
-                return new Vector3(
-                    M00 * p.x + M01 * p.y + M02 * p.z + M03,
-                    M10 * p.x + M11 * p.y + M12 * p.z + M13,
-                    M20 * p.x + M21 * p.y + M22 * p.z + M23);
-            }
-
-            public Vec3f AxisX { get { return new Vec3f(M00, M10, M20); } }
-            public Vec3f AxisY { get { return new Vec3f(M01, M11, M21); } }
-            public Vec3f AxisZ { get { return new Vec3f(M02, M12, M22); } }
-
-            public float MaxColumnLength
-            {
-                get
-                {
-                    float lx = M00 * M00 + M10 * M10 + M20 * M20;
-                    float ly = M01 * M01 + M11 * M11 + M21 * M21;
-                    float lz = M02 * M02 + M12 * M12 + M22 * M22;
-                    float m = lx > ly ? lx : ly;
-                    if (lz > m) m = lz;
-                    return (float)Math.Sqrt(m);
-                }
-            }
-
-            public bool StrictEquals(Mat3x4 o)
-            {
-                return M00 == o.M00 && M01 == o.M01 && M02 == o.M02 && M03 == o.M03
-                    && M10 == o.M10 && M11 == o.M11 && M12 == o.M12 && M13 == o.M13
-                    && M20 == o.M20 && M21 == o.M21 && M22 == o.M22 && M23 == o.M23;
-            }
         }
 
         private const float WeldPositionEpsilonSq = 1e-10f;
@@ -128,7 +86,6 @@ namespace SPCRSkirt.Deform
         private Vector3[] _triBaseCross;
         private bool[] _normalGroupDirty;
 
-        private int[] _groupBone;
         private int[] _groupBone0;
         private int[] _groupBone1;
         private int[] _groupBone2;
@@ -141,13 +98,7 @@ namespace SPCRSkirt.Deform
         private bool[] _smoothMark;
         private int[] _smoothList;
         private int _smoothCount;
-        private int[] _clusterBone;
-        private int[] _clusterOfGroup;
-        private Vector3[] _clusterLocalCenter;
-        private float[] _clusterLocalRadius;
-        private int[] _clusterGroupStart;
-        private int[] _clusterGroupIdx;
-        private int _clusterCount;
+        private SkirtClusterBoundsLogic _clusterBounds;
 
         private int[] _usedBones;
         private Mat3x4[] _boneMatrices;
@@ -155,6 +106,7 @@ namespace SPCRSkirt.Deform
         private Vec3f[] _targetDelta;
         private Vec3f[] _decayedWorldDelta;
         private Vec3f[] _localDelta;
+        private bool[] _groupUsedInverseFallback;
         private Vec3f[] _prevLocalDelta;
         private Vec3f[] _uploadedLocalDelta;
         private Vec3f[] _nativeWorld;
@@ -166,6 +118,7 @@ namespace SPCRSkirt.Deform
         private bool[] _groupActive;
         private bool[] _groupPrepared;
         private bool[] _groupGrabInfluence;
+        private bool[] _isPinchAnchor;
         private readonly GrabDeformInput[] _grabInputs = new GrabDeformInput[MaxGrabInputs];
         private readonly int[] _grabAnchorGroup = new int[MaxGrabInputs];
         private readonly bool[] _grabAnchorLocked = new bool[MaxGrabInputs];
@@ -176,6 +129,9 @@ namespace SPCRSkirt.Deform
         private int[] _activeList;
         private int[] _finalList;
         private int _activeCount;
+        // L2 diagnostics scratch, valid only inside a recorded Step (main thread only).
+        private bool _diagTiming;
+        private long _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks, _diagFinalizeTicks, _diagUploadTicks;
         private float _currentDecay;
 
         private Vector3[] _workVertices;
@@ -185,7 +141,7 @@ namespace SPCRSkirt.Deform
         private bool _hasBlendShapes;
         private int _blendShapeCount;
         private float[] _capturedBlendWeights;
-        private float[] _blendFrameWeights;
+        private float[][] _blendFrameWeights;
         private Vec3f[] _blendOffset;
         private Vec3f[] _blendNormalOffset;
         private Vec3f[] _blendDeltaScratch;
@@ -214,8 +170,11 @@ namespace SPCRSkirt.Deform
         private int[] _nrmDirtyCur;
         private int _nrmDirtyPrevCount;
         private int _nrmDirtyCurCount;
-        private bool _tangentUploaded;
-        private bool _forceUploadOnce;
+        private readonly SkirtDeformDisplayState _displayState = new SkirtDeformDisplayState();
+        private int _pendingFinalCount;
+        private float _pendingMaxWorldSq;
+        private int _pendingFallbackCount;
+        private float _pendingMaxOffset;
         private int[] _pairOuter;
         private int[] _pairInner;
         private int _pairCount;
@@ -226,20 +185,128 @@ namespace SPCRSkirt.Deform
         private Bounds _writtenLocalBounds;
         private bool _boundsOwned;
         private bool _boundsForeign;
-        private bool _hasResidual;
-        private bool _paused;
         private Vector3 _bodyCenter;
+        private bool _hasCharacterOwner;
+        private bool _isRegistered;
+        private string _cachedSmrName = string.Empty;
+        private string _suspendReason = string.Empty;
 
-        public bool IsValid { get; private set; }
-        public DeformState State { get; private set; }
+        public bool IsValid { get { return _displayState.IsValid; } }
+        public DeformState State { get { return ToDeformState(_displayState.Phase); } }
+        public string CachedRendererName { get { return _cachedSmrName; } }
+        public string SuspendReason { get { return _suspendReason; } }
+        public bool HasActiveReservation { get { return _lease != null && _lease.IsActive; } }
+        internal bool IsRegistered { get { return _isRegistered; } }
+        internal void SetRegistered(bool registered) { _isRegistered = registered; }
+        public bool IsOperational { get { return IsOperationalFor(true); } }
+
+        public bool IsOperationalFor(bool effectiveLayer2Enabled)
+        {
+            if (!effectiveLayer2Enabled || !_isRegistered || !HasActiveReservation ||
+                !_displayState.IsValid || _displayState.IsPaused ||
+                _displayState.Phase == DeformDisplayPhase.Suspended ||
+                _displayState.Phase == DeformDisplayPhase.Invalid)
+            {
+                return false;
+            }
+            if (_smr == null || !_smr.enabled || _smr.gameObject == null || !_smr.gameObject.activeInHierarchy)
+            {
+                return false;
+            }
+            if (!IsOwnerVisible())
+            {
+                return false;
+            }
+            return SkirtLayer2Diagnostics.IsDeformerOperational(
+                true,
+                true,
+                true,
+                true,
+                false,
+                _displayState.Phase,
+                true,
+                true,
+                true,
+                true,
+                HasAllUsedBonesAlive());
+        }
+
+        public bool HasAllUsedBonesAlive()
+        {
+            var bones = _bones;
+            var poses = _bindposes;
+            var used = _usedBones;
+            var matrices = _boneMatrices;
+            if (bones == null || poses == null || used == null || matrices == null) return false;
+            if (bones.Length != poses.Length || poses.Length != matrices.Length) return false;
+            for (int i = 0; i < used.Length; i++)
+            {
+                int b = used[i];
+                if ((uint)b >= (uint)bones.Length || bones[b] == null) return false;
+            }
+            return true;
+        }
+
+        internal string DescribeNonOperationalReason(bool effectiveLayer2Enabled)
+        {
+            bool smrAlive = _smr != null;
+            bool smrEnabled = smrAlive && _smr.enabled;
+            bool smrActive = smrEnabled && _smr.gameObject != null && _smr.gameObject.activeInHierarchy;
+            return SkirtLayer2Diagnostics.DescribeNonOperationalReason(
+                effectiveLayer2Enabled,
+                _isRegistered,
+                HasActiveReservation,
+                _displayState.IsValid,
+                _displayState.IsPaused,
+                _displayState.Phase,
+                smrAlive,
+                smrEnabled,
+                smrActive,
+                IsOwnerVisible(),
+                HasAllUsedBonesAlive(),
+                _suspendReason);
+        }
+
+        private bool IsOwnerVisible()
+        {
+            return !_hasCharacterOwner || (_chaControl != null && _chaControl.visibleAll);
+        }
+
+        private bool IsRendererAndOwnerVisible()
+        {
+            return _smr != null && _smr.enabled && _smr.gameObject != null &&
+                _smr.gameObject.activeInHierarchy && IsOwnerVisible();
+        }
         public int VertexCount { get { return _vertexCount; } }
         public int GroupCount { get { return _groupCount; } }
-        public int ClusterCount { get { return _clusterCount; } }
+        public int ClusterCount { get { return _clusterBounds != null ? _clusterBounds.ClusterCount : 0; } }
         public int ActiveVertexCount { get; private set; }
         public SkinnedMeshRenderer Renderer { get { return _smr; } }
         public bool IsCloneActive { get { return _clone != null; } }
         public Mesh CloneMesh { get { return _clone; } }
-        public bool HasResidual { get { return _hasResidual; } }
+        public bool HasResidual { get { return _displayState.HasResidual; } }
+        public bool IsPaused { get { return _displayState.IsPaused; } }
+        public bool MeshHasNonZeroUpload { get { return _displayState.MeshHasNonZeroUpload; } }
+        public bool PendingDisplayReset { get { return _displayState.PendingDisplayReset; } }
+        public bool DirtyVertsPendingRestore { get { return _displayState.DirtyVertsPendingRestore; } }
+        public long WorkUploads { get { return _displayState.WorkUploads; } }
+        public long OriginalUploads { get { return _displayState.OriginalUploads; } }
+        public long SettleSkips { get { return _displayState.SettleSkips; } }
+        public long RestSkips { get { return _displayState.RestSkips; } }
+        public float MaxWorldOffsetMm { get; private set; }
+        public int InverseFallbackCount { get; private set; }
+
+        private static DeformState ToDeformState(DeformDisplayPhase phase)
+        {
+            switch (phase)
+            {
+                case DeformDisplayPhase.Rest: return DeformState.Rest;
+                case DeformDisplayPhase.Active: return DeformState.Active;
+                case DeformDisplayPhase.Settled: return DeformState.Settled;
+                case DeformDisplayPhase.Suspended: return DeformState.Suspended;
+                default: return DeformState.Invalid;
+            }
+        }
 
         public float MaxLocalOffsetMm
         {
@@ -256,57 +323,23 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        public bool Initialize(SkinnedMeshRenderer smr, HashSet<Transform> drivenSkirtBones, ChaControl chaControl)
+        internal bool Initialize(SkinnedMeshRenderer smr, SkirtSmrSnapshot snapshot,
+            HashSet<Transform> drivenSkirtBones, ChaControl chaControl)
         {
             Dispose();
-
-            if (smr == null)
-                return Fail("SkinnedMeshRenderer is null.");
-            _smr = smr;
-            Mesh mesh = smr.sharedMesh;
-            if (mesh == null)
-                return Fail("sharedMesh is null.");
-            if (!mesh.isReadable)
-                return Fail("sharedMesh is not readable.");
-            if (MeshNameConflicts(mesh))
-                return Fail("sharedMesh is owned by an external deformer.");
-
-            int vertexCount = mesh.vertexCount;
-            if (vertexCount < 3 || vertexCount > 65535)
-                return Fail("Unsupported vertex count: " + vertexCount);
-
-            Transform[] bones = smr.bones;
-            Matrix4x4[] bindposes = mesh.bindposes;
-            if (bones == null || bones.Length == 0 || bindposes == null || bindposes.Length != bones.Length)
-                return Fail("bones/bindposes mismatch.");
-
-            Vector3[] vertices = mesh.vertices;
-            Vector3[] normals = mesh.normals;
-            BoneWeight[] boneWeights = mesh.boneWeights;
-            int[] triangles = mesh.triangles;
-
-            if (vertices == null || vertices.Length != vertexCount ||
-                normals == null || normals.Length != vertexCount ||
-                boneWeights == null || boneWeights.Length != vertexCount ||
-                triangles == null || triangles.Length % 3 != 0)
-            {
-                return Fail("mesh attribute arrays are inconsistent.");
-            }
-
-            if (drivenSkirtBones == null || drivenSkirtBones.Count == 0)
-                return Fail("drivenSkirtBones is empty.");
-
-            for (int i = 0; i < vertexCount; i++)
-            {
-                if (!IsFinite(vertices[i]) || !IsFinite(normals[i]))
-                    return Fail("non-finite vertex/normal detected.");
-            }
-
             _smr = smr;
             _chaControl = chaControl;
-            _originalMesh = mesh;
-            _lease = SkirtMeshCloneLease.Find(smr);
-            if (_lease != null) _lease.AddDeformerRef();
+            _hasCharacterOwner = !ReferenceEquals(chaControl, null) && chaControl != null;
+            _cachedSmrName = smr != null && smr.gameObject != null ? smr.gameObject.name : "?";
+            _suspendReason = string.Empty;
+            var mesh = _originalMesh = snapshot.Mesh;
+            var bones = snapshot.Bones;
+            var bindposes = snapshot.Bindposes;
+            var vertices = snapshot.Vertices;
+            var normals = snapshot.Normals;
+            var triangles = snapshot.Triangles;
+            var boneWeights = snapshot.Weights;
+            int vertexCount = vertices.Length;
             _bones = bones;
             _bindposes = bindposes;
             _boneCount = bones.Length;
@@ -315,7 +348,7 @@ namespace SPCRSkirt.Deform
             _triangleCount = triangles.Length / 3;
             _origVertices = vertices;
             _origNormals = normals;
-            _origTangents = mesh.tangents;
+            _origTangents = snapshot.Tangents;
             if (_origTangents == null || _origTangents.Length != vertexCount)
                 _origTangents = null;
             _blendShapeCount = mesh.blendShapeCount;
@@ -376,24 +409,21 @@ namespace SPCRSkirt.Deform
             BuildNormalWeld(vertices, normals, triangles);
             if (_hasBlendShapes) InitializeBlendShapes();
             BuildClusters(boneWeights);
-            BuildUsedBones(boneWeights);
+            BuildUsedBones(snapshot.Used);
             BuildBoneAnchorGroups();
 
             _boneMatrices = new Mat3x4[_boneCount];
-            for (int b = 0; b < _boneCount; b++)
-            {
-                _boneMatrices[b] = new Mat3x4(bones[b] != null ? bones[b].localToWorldMatrix * bindposes[b] : Matrix4x4.identity);
-            }
+            if (!UpdateBoneMatrices()) return Fail("invalid initial bone matrix");
 
             AllocateWorkArrays();
             BuildSurfacePairs();
 
-            State = DeformState.Rest;
-            _hasResidual = false;
             _boundsOwned = false;
             _boundsForeign = false;
-            _paused = false;
-            IsValid = true;
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
+            ActiveVertexCount = 0;
+            _displayState.InitializeReady();
             return true;
         }
 
@@ -405,6 +435,7 @@ namespace SPCRSkirt.Deform
             _targetDelta = new Vec3f[g];
             _decayedWorldDelta = new Vec3f[g];
             _localDelta = new Vec3f[g];
+            _groupUsedInverseFallback = new bool[g];
             _prevLocalDelta = new Vec3f[g];
             _uploadedLocalDelta = new Vec3f[g];
             _nativeWorld = new Vec3f[g];
@@ -425,6 +456,7 @@ namespace SPCRSkirt.Deform
             _nrmDirtyCur = new int[vc];
             _groupHasContact = new bool[g];
             _groupGrabInfluence = new bool[g];
+            _isPinchAnchor = new bool[g];
             _smoothMark = new bool[g];
             _smoothList = new int[g];
             _pairOuter = new int[g];
@@ -698,49 +730,18 @@ namespace SPCRSkirt.Deform
             float w2 = bw.weight2;
             float w3 = bw.weight3;
 
-            if (b0 < 0 || b0 >= _boneCount || !IsFiniteWeight(w0)) w0 = 0f;
-            if (b1 < 0 || b1 >= _boneCount || !IsFiniteWeight(w1)) w1 = 0f;
-            if (b2 < 0 || b2 >= _boneCount || !IsFiniteWeight(w2)) w2 = 0f;
-            if (b3 < 0 || b3 >= _boneCount || !IsFiniteWeight(w3)) w3 = 0f;
-
-            if (w0 < 0f) w0 = 0f;
-            if (w1 < 0f) w1 = 0f;
-            if (w2 < 0f) w2 = 0f;
-            if (w3 < 0f) w3 = 0f;
-
-            float sum = w0 + w1 + w2 + w3;
-            if (sum <= 1e-6f)
-            {
-                _groupBone0[g] = _groupBone[g];
-                _groupBone1[g] = 0;
-                _groupBone2[g] = 0;
-                _groupBone3[g] = 0;
-                _groupWeight0[g] = 1f;
-                _groupWeight1[g] = 0f;
-                _groupWeight2[g] = 0f;
-                _groupWeight3[g] = 0f;
-                return;
-            }
-
-            float inverse = 1f / sum;
             _groupBone0[g] = b0;
             _groupBone1[g] = b1;
             _groupBone2[g] = b2;
             _groupBone3[g] = b3;
-            _groupWeight0[g] = w0 * inverse;
-            _groupWeight1[g] = w1 * inverse;
-            _groupWeight2[g] = w2 * inverse;
-            _groupWeight3[g] = w3 * inverse;
-        }
-
-        private static bool IsFiniteWeight(float w)
-        {
-            return !float.IsNaN(w) && !float.IsInfinity(w);
+            _groupWeight0[g] = w0;
+            _groupWeight1[g] = w1;
+            _groupWeight2[g] = w2;
+            _groupWeight3[g] = w3;
         }
 
         private void BuildClusters(BoneWeight[] boneWeights)
         {
-            _groupBone = new int[_groupCount];
             _groupBone0 = new int[_groupCount];
             _groupBone1 = new int[_groupCount];
             _groupBone2 = new int[_groupCount];
@@ -752,101 +753,55 @@ namespace SPCRSkirt.Deform
             for (int g = 0; g < _groupCount; g++)
             {
                 BoneWeight bw = boneWeights[_posRep[g]];
-                _groupBone[g] = DominantBone(bw, _boneCount);
                 CaptureGroupWeights(g, bw);
             }
 
-            _clusterBone = new int[0];
-            var boneToCluster = new Dictionary<int, int>();
-            var clusterBones = new List<int>();
-            var clusterCounts = new List<int>();
-            var clusterCenters = new List<Vector3>();
-
-            for (int g = 0; g < _groupCount; g++)
-            {
-                if (!_isMovableGroup[g])
-                {
-                    continue;
-                }
-
-                int bone = _groupBone[g];
-                int ci;
-                if (!boneToCluster.TryGetValue(bone, out ci))
-                {
-                    ci = clusterBones.Count;
-                    boneToCluster[bone] = ci;
-                    clusterBones.Add(bone);
-                    clusterCounts.Add(0);
-                    clusterCenters.Add(Vector3.zero);
-                }
-                clusterCounts[ci]++;
-                clusterCenters[ci] += BlendedVertex(_posRep[g]);
-            }
-
-            _clusterCount = clusterBones.Count;
-            _clusterBone = new int[_clusterCount];
-            for (int i = 0; i < _clusterCount; i++) _clusterBone[i] = clusterBones[i];
-            _clusterLocalCenter = new Vector3[_clusterCount];
-            _clusterLocalRadius = new float[_clusterCount];
-            _clusterOfGroup = new int[_groupCount];
-            for (int g = 0; g < _groupCount; g++) _clusterOfGroup[g] = -1;
-            for (int c = 0; c < _clusterCount; c++)
-            {
-                _clusterLocalCenter[c] = clusterCounts[c] > 0 ? clusterCenters[c] / clusterCounts[c] : Vector3.zero;
-            }
-
-            for (int g = 0; g < _groupCount; g++)
-            {
-                int c = _clusterOfGroup[g];
-                if (c < 0 && _isMovableGroup[g])
-                {
-                    for (int i = 0; i < _clusterCount; i++)
-                    {
-                        if (_clusterBone[i] == _groupBone[g])
-                        {
-                            c = i;
-                            break;
-                        }
-                    }
-                    _clusterOfGroup[g] = c;
-                }
-                if (c < 0) continue;
-                float d = (BlendedVertex(_posRep[g]) - _clusterLocalCenter[c]).magnitude;
-                if (d > _clusterLocalRadius[c]) _clusterLocalRadius[c] = d;
-            }
-
-            _clusterGroupStart = new int[_clusterCount + 1];
-            for (int g = 0; g < _groupCount; g++)
-            {
-                int c = _clusterOfGroup[g];
-                if (c >= 0) _clusterGroupStart[c + 1]++;
-            }
-            for (int c = 0; c < _clusterCount; c++) _clusterGroupStart[c + 1] += _clusterGroupStart[c];
-            _clusterGroupIdx = new int[_clusterGroupStart[_clusterCount]];
-            var cursor = new int[_clusterCount];
-            for (int g = 0; g < _groupCount; g++)
-            {
-                int c = _clusterOfGroup[g];
-                if (c >= 0) _clusterGroupIdx[_clusterGroupStart[c] + cursor[c]++] = g;
-            }
+            _clusterBounds = new SkirtClusterBoundsLogic(ClusterCullMode.AllInfluences, this, _isMovableGroup);
         }
 
-        private void BuildUsedBones(BoneWeight[] boneWeights)
+        CleanupBoneWeight IClusterSource.Weights(int g)
         {
-            bool[] used = new bool[_boneCount];
-            for (int g = 0; g < _groupCount; g++)
-            {
-                if (!_isMovableGroup[g]) continue;
-                for (int e = _posRowStart[g]; e < _posRowStart[g + 1]; e++)
-                {
-                    BoneWeight bw = boneWeights[_posRowIdx[e]];
-                    if (bw.weight0 > 0f) used[bw.boneIndex0] = true;
-                    if (bw.weight1 > 0f) used[bw.boneIndex1] = true;
-                    if (bw.weight2 > 0f) used[bw.boneIndex2] = true;
-                    if (bw.weight3 > 0f) used[bw.boneIndex3] = true;
-                }
-            }
+            return new CleanupBoneWeight {
+                BoneIndex0 = _groupBone0[g], BoneIndex1 = _groupBone1[g],
+                BoneIndex2 = _groupBone2[g], BoneIndex3 = _groupBone3[g],
+                Weight0 = _groupWeight0[g], Weight1 = _groupWeight1[g],
+                Weight2 = _groupWeight2[g], Weight3 = _groupWeight3[g] };
+        }
 
+        Vec3f IClusterSource.LocalPoint(int g)
+        {
+            return ToVec(BlendedVertex(_posRep[g]));
+        }
+
+        Vec3f IClusterSource.MixedWorldPoint(int g)
+        {
+            // Position only. Preparing here would decay residuals before PrepareActiveGroups.
+            return ToVec(GetGroupSkinMatrix(g).MultiplyPoint(BlendedVertex(_posRep[g])));
+        }
+
+        void IClusterSource.BoneAxes(int bone, out Vec3f x, out Vec3f y, out Vec3f z, out Vec3f t)
+        {
+            Mat3x4 m = _boneMatrices[bone];
+            x = m.AxisX;
+            y = m.AxisY;
+            z = m.AxisZ;
+            t = new Vec3f(m.M03, m.M13, m.M23);
+        }
+
+        bool IClusterSource.OverlapsCollider(Vec3f min, Vec3f max)
+        {
+            for (int i = 0; i < _frameColliderCount; i++)
+            {
+                SurfaceColliderInfo col = _frameColliders[i];
+                if (max.X >= col.AabbMin.x && min.X <= col.AabbMax.x &&
+                    max.Y >= col.AabbMin.y && min.Y <= col.AabbMax.y &&
+                    max.Z >= col.AabbMin.z && min.Z <= col.AabbMax.z) return true;
+            }
+            return false;
+        }
+
+        private void BuildUsedBones(bool[] used)
+        {
             int n = 0;
             for (int b = 0; b < _boneCount; b++) if (used[b]) n++;
             _usedBones = new int[n];
@@ -858,13 +813,14 @@ namespace SPCRSkirt.Deform
         {
             int vc = _vertexCount;
             _capturedBlendWeights = new float[_blendShapeCount];
-            int maxFrames = 1;
+            // Frame keys belong to the source mesh. Only the renderer's weights change during Step.
+            _blendFrameWeights = new float[_blendShapeCount][];
             for (int s = 0; s < _blendShapeCount; s++)
             {
                 int fc = _originalMesh.GetBlendShapeFrameCount(s);
-                if (fc > maxFrames) maxFrames = fc;
+                var keys = _blendFrameWeights[s] = new float[fc];
+                for (int f = 0; f < fc; f++) keys[f] = _originalMesh.GetBlendShapeFrameWeight(s, f);
             }
-            _blendFrameWeights = new float[maxFrames];
             _blendOffset = new Vec3f[vc];
             _blendNormalOffset = new Vec3f[vc];
             _blendDeltaScratch = new Vec3f[vc];
@@ -901,22 +857,12 @@ namespace SPCRSkirt.Deform
                 _capturedBlendWeights[s] = weight;
                 if (Mathf.Abs(weight) <= 1e-4f) continue;
 
-                int frameCount = _originalMesh.GetBlendShapeFrameCount(s);
-                if (frameCount <= 0) continue;
-                if (_blendFrameWeights.Length < frameCount)
-                {
-                    _blendFrameWeights = new float[frameCount];
-                }
-                for (int f = 0; f < frameCount; f++)
-                {
-                    _blendFrameWeights[f] = _originalMesh.GetBlendShapeFrameWeight(s, f);
-                }
-
+                float[] keys = _blendFrameWeights[s];
                 int lower;
                 int upper;
                 float mix;
                 if (!SkirtSurfaceSolver.ResolveBlendFrame(
-                    _blendFrameWeights, frameCount, weight, out lower, out upper, out mix))
+                    keys, keys.Length, weight, out lower, out upper, out mix))
                 {
                     continue;
                 }
@@ -950,6 +896,7 @@ namespace SPCRSkirt.Deform
                     _blendNormalDeltaScratch, 1f, _blendNormalOffset, _vertexCount);
             }
 
+            _clusterBounds?.Refit(this);
             RebuildBlendBaselines();
             return true;
         }
@@ -1005,43 +952,56 @@ namespace SPCRSkirt.Deform
             return _workVertices[v] + ToVector(_blendOffset[v]);
         }
 
-        public void SetGrabInput(int slot, int anchorGroup, Vector3 targetPosition, float weight, float pinchSharpness)
+        public void SetGrabInput(int slot, int generation, bool valid, Transform bone, bool explicitChain,
+            Vector3 resolvedTarget, float weight, float pinchSharpness)
         {
-            if (slot < 0 || slot >= MaxGrabInputs) return;
-
-            weight = Mathf.Clamp01(weight);
-            var input = _grabInputs[slot];
-            input.AnchorGroup = anchorGroup;
-            input.TargetPosition = targetPosition;
-            input.Weight = weight;
-            input.PinchSharpness = Mathf.Clamp01(pinchSharpness);
-            _grabInputs[slot] = input;
-
-            if (slot >= _grabInputCount) _grabInputCount = slot + 1;
-
-            if (weight <= GrabWeightEpsilon)
+            if ((uint)slot >= MaxGrabInputs) return;
+            var last = _grabInputs[slot];
+            if (last.Valid && unchecked(generation - last.Generation) < 0) return;
+            if (!valid || bone == null || float.IsNaN(weight) || float.IsInfinity(weight) ||
+                !(weight > GrabWeightEpsilon) || float.IsNaN(pinchSharpness) || float.IsInfinity(pinchSharpness) ||
+                !IsFinite(resolvedTarget))
             {
-                _grabAnchorGroup[slot] = -1;
-                _grabAnchorLocked[slot] = false;
+                ClearGrabInput(slot);
+                return;
             }
-            else if (anchorGroup >= 0)
+            Vector3 bonePos = bone.position;
+            if (!IsFinite(bonePos))
+            {
+                ClearGrabInput(slot);
+                return;
+            }
+
+            int anchorGroup = explicitChain ? ResolveAnchorGroupForBone(bone) : -1;
+            _grabInputs[slot] = new GrabDeformInput
+            {
+                Generation = generation, Valid = true, BonePosition = bonePos,
+                AnchorGroup = anchorGroup, TargetPosition = resolvedTarget,
+                Weight = Mathf.Clamp01(weight), PinchSharpness = Mathf.Clamp01(pinchSharpness)
+            };
+            if (slot >= _grabInputCount) _grabInputCount = slot + 1;
+            if (anchorGroup >= 0)
             {
                 _grabAnchorGroup[slot] = anchorGroup;
                 _grabAnchorLocked[slot] = true;
             }
         }
 
+        public void ClearGrabInput(int slot)
+        {
+            if ((uint)slot >= MaxGrabInputs) return;
+            if (_grabInputs[slot].Valid) _displayState.NoteGrabCleared();
+            _grabInputs[slot] = default;
+            _grabAnchorGroup[slot] = -1;
+            _grabAnchorLocked[slot] = false;
+            _grabAnchorPinchDelta[slot] = Vec3f.Zero;
+            _grabAnchorPinchActive[slot] = false;
+            while (_grabInputCount > 0 && !_grabInputs[_grabInputCount - 1].Valid) --_grabInputCount;
+        }
+
         public void ClearGrabInputs()
         {
-            for (int i = 0; i < MaxGrabInputs; i++)
-            {
-                _grabInputs[i] = default(GrabDeformInput);
-                _grabAnchorGroup[i] = -1;
-                _grabAnchorLocked[i] = false;
-                _grabAnchorPinchDelta[i] = Vec3f.Zero;
-                _grabAnchorPinchActive[i] = false;
-            }
-            _grabInputCount = 0;
+            for (int i = 0; i < MaxGrabInputs; ++i) ClearGrabInput(i);
         }
 
         public int ResolveAnchorGroupForBone(Transform bone)
@@ -1120,84 +1080,107 @@ namespace SPCRSkirt.Deform
 
         public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
-            if (!IsValid || _smr == null || cfg == null) return;
-
-            if (forceResetResidual)
+            var diag = SkirtLayer2Diagnostics.Recorder;
+            if (!diag.Enabled)
             {
-                Array.Clear(_prevLocalDelta, 0, _groupCount);
-                _hasResidual = false;
-            }
-
-            if (_paused) return;
-            if (State == DeformState.Suspended) return;
-
-            if (!_smr.enabled || !_smr.gameObject.activeInHierarchy)
-                return;
-            if (_chaControl != null && !_chaControl.visibleAll)
-                return;
-
-            if (_clone != null)
-            {
-                if (_smr.sharedMesh != _clone)
-                {
-                    SuspendAndReleaseClone();
-                    return;
-                }
-            }
-            else if (_smr.sharedMesh == null || MeshNameConflicts(_smr.sharedMesh))
-            {
-                State = DeformState.Suspended;
-                IsValid = false;
+                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual);
                 return;
             }
+
+            // Main-thread phase timing only; parallel ranges are measured around their join.
+            int session = diag.Session;
+            _diagCullTicks = _diagPrepareTicks = _diagSmoothTicks = _diagFinalizeTicks = _diagUploadTicks = 0;
+            _diagTiming = true;
+            try
+            {
+                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual);
+            }
+            finally
+            {
+                _diagTiming = false;
+                diag.AddDeformerBreakdown(session, _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks,
+                    _diagFinalizeTicks, _diagUploadTicks);
+            }
+        }
+
+        private void StepCore(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
+        {
+            if (cfg == null) return;
+
+            bool visible = IsRendererAndOwnerVisible();
+            // Identity check only in steady state; ownership and hidden reset run before visibility return.
+            StepGateOutcome gate = _displayState.BeginStep(this, visible, forceResetResidual);
+            if (gate != StepGateOutcome.Proceed && gate != StepGateOutcome.ProceedAfterPendingReset)
+                return;
+
+            bool resetJustRan = gate == StepGateOutcome.ProceedAfterPendingReset;
 
             if (_hasBlendShapes && UpdateBlendShapeOffsets(false))
             {
-                _forceUploadOnce = true;
+                _displayState.NoteBlendShapeChanged();
             }
 
             _bodyCenter = _chaControl != null
                 ? _chaControl.transform.position
                 : (_smr != null ? _smr.transform.position : _bodyCenter);
 
-            UpdateBoneMatrices();
+            if (!UpdateBoneMatrices())
+            {
+                SuspendAndReleaseClone(HasAllUsedBonesAlive() ? "non-finite-bone-matrix" : "missing-used-bone");
+                return;
+            }
             SyncGrabAnchors();
             _frameColliders = colliders;
             _frameColliderCount = colliderCount;
             _frameOuterPusherCount = Mathf.Clamp(outerPusherCount, 0, colliderCount);
 
-            int activeCount = CullGroups(colliders, colliderCount, cfg);
+            long mark = _diagTiming ? Stopwatch.GetTimestamp() : 0L;
+            int activeCount = CullGroups(cfg);
             _activeCount = activeCount;
-            if (activeCount == 0 && !_hasResidual)
+            if (_diagTiming)
             {
-                if (_clone != null && State != DeformState.Rest)
+                _diagCullTicks = Stopwatch.GetTimestamp() - mark;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.ActiveGroupsSum, activeCount);
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.CulledClustersSum, _clusterBounds.LastCulledClusterCount);
+            }
+            if (activeCount == 0 && !_displayState.HasResidual)
+            {
+                if (!resetJustRan)
                 {
-                    UploadOriginalMesh();
-                    RestoreBounds();
+                    ResetDisplayToOriginalIfNeeded(true);
                 }
-                State = DeformState.Rest;
-                ActiveVertexCount = 0;
                 return;
             }
 
             float effDt = SkirtSurfaceSolver.ResolveEffectiveDt(Time.captureFramerate, dt);
 
+            if (!_diagTiming)
+            {
+                PrepareActiveGroups(activeCount, effDt, cfg);
+                SmoothAndMerge(cfg);
+                FinalizeUpload(cfg, !resetJustRan);
+                return;
+            }
+
+            mark = Stopwatch.GetTimestamp();
             PrepareActiveGroups(activeCount, effDt, cfg);
+            long now = Stopwatch.GetTimestamp();
+            _diagPrepareTicks = now - mark;
+            mark = now;
             SmoothAndMerge(cfg);
-            FinalizeUpload(cfg);
+            now = Stopwatch.GetTimestamp();
+            _diagSmoothTicks = now - mark;
+            mark = now;
+            long uploadBefore = _diagUploadTicks;
+            FinalizeUpload(cfg, !resetJustRan);
+            // Mesh transfer is reported as Upload only, never also as Finalize.
+            _diagFinalizeTicks = Stopwatch.GetTimestamp() - mark - (_diagUploadTicks - uploadBefore);
+            SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.CandidateGroupsSum, _candidateCount);
         }
 
-        private void UpdateBoneMatrices()
+        private bool UpdateBoneMatrices()
         {
-            for (int i = 0; i < _usedBones.Length; i++)
-            {
-                int b = _usedBones[i];
-                Transform tr = _bones[b];
-                if (tr == null) continue;
-                Matrix4x4 m = tr.localToWorldMatrix * _bindposes[b];
-                var next = new Mat3x4(m);
-                _boneMatrices[b] = next;
-            }
+            return Mat3x4.UpdateBoneMatrices(_bones, _bindposes, _usedBones, _boneMatrices);
         }
 
         private bool HasActiveGrabInput()
@@ -1295,9 +1278,29 @@ namespace SPCRSkirt.Deform
                 int g = _grabAnchorGroup[i];
                 if (g < 0 || g >= _groupCount || !_isMovableGroup[g]) continue;
 
+                // Multiple bones can map to one welded group. Choose once before adding any offset.
+                bool winner = true;
+                for (int j = 0; j < _grabInputCount; ++j)
+                {
+                    if (j == i || _grabAnchorGroup[j] != g || !_grabInputs[j].Valid) continue;
+                    float other = _grabInputs[j].Weight;
+                    if (other > input.Weight || (other == input.Weight && j < i)) { winner = false; break; }
+                }
+                if (!winner) continue;
+                float scale = input.Weight * input.PinchSharpness;
+                if (scale <= 1e-6f) continue;
                 EnsurePrepared(g);
-                float scale = Mathf.Clamp01(input.Weight) * Mathf.Clamp01(input.PinchSharpness);
-                Vec3f pinch = (ToVec(input.TargetPosition) - _nativeWorld[g]) * scale;
+                // Keep only ordinary contact in the decay buffer. Pinch is regenerated from
+                // the completed bone pose each frame and must disappear immediately on release.
+                _isPinchAnchor[g] = true;
+                if (_groupHasContact[g])
+                {
+                    var local = SkirtSurfaceSolver.InverseSkin(_skinX[g], _skinY[g], _skinZ[g], _targetDelta[g]);
+                    if (SkirtSurfaceSolver.IsFinite(local)) _prevLocalDelta[g] = local;
+                }
+                Vec3f boneResidual = ToVec(input.TargetPosition - input.BonePosition);
+                Vec3f skinOffset = _nativeWorld[g] - ToVec(input.BonePosition);
+                Vec3f pinch = (boneResidual - skinOffset) * scale;
                 ClampMagnitude(ref pinch, maxOffset);
 
                 _grabAnchorPinchDelta[i] = pinch;
@@ -1331,41 +1334,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private int CullGroups(SurfaceColliderInfo[] colliders, int colliderCount, SPCRSkirtConfig cfg)
+        private int CullGroups(SPCRSkirtConfig cfg)
         {
-            bool anyMarked = false;
-            float radiusMargin = cfg.SurfaceDeformMargin + 0.02f;
-
-            for (int c = 0; c < _clusterCount; c++)
-            {
-                Mat3x4 m = _boneMatrices[_clusterBone[c]];
-                Vector3 worldCenter = m.MultiplyPoint(_clusterLocalCenter[c]);
-                float worldRadius = _clusterLocalRadius[c] * m.MaxColumnLength + radiusMargin;
-
-                bool hit = false;
-                for (int k = 0; k < colliderCount; k++)
-                {
-                    SurfaceColliderInfo col = colliders[k];
-                    if (SphereAabbOverlap(worldCenter, worldRadius, col.AabbMin, col.AabbMax))
-                    {
-                        hit = true;
-                        break;
-                    }
-                }
-                if (!hit) continue;
-
-                for (int e = _clusterGroupStart[c]; e < _clusterGroupStart[c + 1]; e++)
-                {
-                    int g = _clusterGroupIdx[e];
-                    if (!_isMovableGroup[g]) continue;
-                    if (!anyMarked)
-                    {
-                        Array.Clear(_groupActive, 0, _groupCount);
-                        anyMarked = true;
-                    }
-                    _groupActive[g] = true;
-                }
-            }
+            bool anyMarked = _clusterBounds.MarkCandidates(this, _isMovableGroup, _groupActive,
+                _frameColliderCount, cfg.SurfaceDeformMargin + 0.02f);
 
             for (int i = 0; i < _grabInputCount; i++)
             {
@@ -1373,18 +1345,13 @@ namespace SPCRSkirt.Deform
                 int g = _grabAnchorGroup[i];
                 if (g >= 0 && g < _groupCount && _isMovableGroup[g])
                 {
-                    if (!anyMarked)
-                    {
-                        Array.Clear(_groupActive, 0, _groupCount);
-                        anyMarked = true;
-                    }
-                    _groupActive[g] = true;
+                    SkirtClusterBoundsLogic.Mark(_groupActive, g, ref anyMarked);
                 }
             }
 
             // 接触・Grab 入力・前フレーム残留のすべてが無い Rest 待機時は、
             // Array.Clear と _groupCount 全体の走査をショートサーキットする（Backlog-3）。
-            if (SkirtSurfaceSolver.ShouldShortCircuitGroupCull(anyMarked, _hasResidual))
+            if (SkirtSurfaceSolver.ShouldShortCircuitGroupCull(anyMarked, _displayState.HasResidual))
             {
                 return 0;
             }
@@ -1415,6 +1382,7 @@ namespace SPCRSkirt.Deform
             Array.Clear(_localDelta, 0, _groupCount);
             Array.Clear(_groupHasContact, 0, _groupCount);
             Array.Clear(_groupGrabInfluence, 0, _groupCount);
+            Array.Clear(_isPinchAnchor, 0, _groupCount);
             Array.Clear(_smoothMark, 0, _groupCount);
             _smoothCount = 0;
 
@@ -1517,37 +1485,14 @@ namespace SPCRSkirt.Deform
 
         private Mat3x4 GetGroupSkinMatrix(int g)
         {
-            float w0 = _groupWeight0[g];
-            float w1 = _groupWeight1[g];
-            float w2 = _groupWeight2[g];
-            float w3 = _groupWeight3[g];
-
-            if (w1 <= 0f && w2 <= 0f && w3 <= 0f)
-            {
-                return _boneMatrices[_groupBone0[g]];
-            }
-
-            Mat3x4 a = _boneMatrices[_groupBone0[g]];
-            Mat3x4 b = _boneMatrices[_groupBone1[g]];
-            Mat3x4 c = _boneMatrices[_groupBone2[g]];
-            Mat3x4 d = _boneMatrices[_groupBone3[g]];
-
-            Mat3x4 m;
-            m.M00 = a.M00 * w0 + b.M00 * w1 + c.M00 * w2 + d.M00 * w3;
-            m.M01 = a.M01 * w0 + b.M01 * w1 + c.M01 * w2 + d.M01 * w3;
-            m.M02 = a.M02 * w0 + b.M02 * w1 + c.M02 * w2 + d.M02 * w3;
-            m.M03 = a.M03 * w0 + b.M03 * w1 + c.M03 * w2 + d.M03 * w3;
-            m.M10 = a.M10 * w0 + b.M10 * w1 + c.M10 * w2 + d.M10 * w3;
-            m.M11 = a.M11 * w0 + b.M11 * w1 + c.M11 * w2 + d.M11 * w3;
-            m.M12 = a.M12 * w0 + b.M12 * w1 + c.M12 * w2 + d.M12 * w3;
-            m.M13 = a.M13 * w0 + b.M13 * w1 + c.M13 * w2 + d.M13 * w3;
-            m.M20 = a.M20 * w0 + b.M20 * w1 + c.M20 * w2 + d.M20 * w3;
-            m.M21 = a.M21 * w0 + b.M21 * w1 + c.M21 * w2 + d.M21 * w3;
-            m.M22 = a.M22 * w0 + b.M22 * w1 + c.M22 * w2 + d.M22 * w3;
-            m.M23 = a.M23 * w0 + b.M23 * w1 + c.M23 * w2 + d.M23 * w3;
-            return m;
+            return Mat3x4.GetGroupSkinMatrix(_boneMatrices,
+                _groupBone0[g], _groupBone1[g], _groupBone2[g], _groupBone3[g],
+                _groupWeight0[g], _groupWeight1[g], _groupWeight2[g], _groupWeight3[g]);
         }
 
+
+        // Compiled out unless the linked offline host records the initial contact set.
+        partial void RecordInitialProjection(int g);
 
         private void ProjectRange(int start, int end)
         {
@@ -1556,6 +1501,7 @@ namespace SPCRSkirt.Deform
                 int g = _activeList[i];
                 if (_groupSoftWeight[g] <= 0f) continue;
                 ApplyColliders(g, _currentConfig);
+                RecordInitialProjection(g);
                 if (_targetDelta[g].SqrMagnitude >= ContactThresholdSq)
                 {
                     _groupHasContact[g] = true;
@@ -1695,7 +1641,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private void FinalizeUpload(SPCRSkirtConfig cfg)
+        private void FinalizeUpload(SPCRSkirtConfig cfg, bool countRestSkipWhenAlreadyClean)
         {
             _currentConfig = cfg;
             float maxOffset = cfg.SurfaceDeformMaxOffset;
@@ -1709,7 +1655,7 @@ namespace SPCRSkirt.Deform
 
                 if (_targetDelta[g].SqrMagnitude <= ResidualZeroEpsilonSq)
                 {
-                    _prevLocalDelta[g] = Vec3f.Zero;
+                    if (!_isPinchAnchor[g]) _prevLocalDelta[g] = Vec3f.Zero;
                     _localDelta[g] = Vec3f.Zero;
                     continue;
                 }
@@ -1725,59 +1671,40 @@ namespace SPCRSkirt.Deform
             if (UseParallelWork(_candidateCount)) SkirtDeformParallel.RunRange(_candidateCount, _finalizeRangeAction);
             else FinalizeRange(0, _candidateCount);
 
-            int finalCount = 0;
+            int finalCount = 0, fallbackCount = 0;
+            float maxWorldSq = 0f;
             for (int i = 0; i < _candidateCount; i++)
             {
                 int g = _candidateList[i];
+                float worldSq = _targetDelta[g].SqrMagnitude;
+                if (worldSq > maxWorldSq && !float.IsInfinity(worldSq)) maxWorldSq = worldSq;
+                if (_groupUsedInverseFallback[g]) ++fallbackCount;
                 if (_localDelta[g].SqrMagnitude > ResidualZeroEpsilonSq)
                 {
                     _finalList[finalCount++] = g;
                 }
-            }
-
-            _hasResidual = finalCount > 0;
-
-            if (finalCount == 0)
-            {
-                ActiveVertexCount = 0;
-                if (_clone != null)
+                else
                 {
-                    UploadOriginalMesh();
-                    RestoreBounds();
+                    _localDelta[g] = Vec3f.Zero;
+                    _prevLocalDelta[g] = Vec3f.Zero;
                 }
-                Array.Clear(_uploadedLocalDelta, 0, _groupCount);
-                State = DeformState.Rest;
-                return;
             }
 
-            if (_workTangents != null && cfg.SurfaceDeformUpdateTangents != _tangentUploaded)
-            {
-                _forceUploadOnce = true;
-            }
+            _pendingFinalCount = finalCount;
+            _pendingMaxWorldSq = maxWorldSq;
+            _pendingFallbackCount = fallbackCount;
+            _pendingMaxOffset = HasActiveGrabInput() ? Mathf.Max(maxOffset, cfg.GrabMaxVertexOffset) : maxOffset;
 
-            if (_clone != null && SettleSkip())
-            {
-                State = DeformState.Settled;
-                return;
-            }
-
-            if (_clone == null) EnsureClone();
-            if (_clone == null) return;
-
-            ExpandToVertices(finalCount);
-            UpdateSparseNormals(finalCount, cfg);
-            UploadWorkMesh(cfg);
-            Array.Copy(_localDelta, _uploadedLocalDelta, _groupCount);
-            UpdateBounds(HasActiveGrabInput() ? Mathf.Max(maxOffset, cfg.GrabMaxVertexOffset) : maxOffset);
-
-            int activeVertices = 0;
-            for (int i = 0; i < finalCount; i++)
-            {
-                int g = _finalList[i];
-                activeVertices += _posRowStart[g + 1] - _posRowStart[g];
-            }
-            ActiveVertexCount = activeVertices;
-            State = DeformState.Active;
+            _displayState.EvaluateFinalize(
+                this,
+                finalCount,
+                _workTangents != null,
+                cfg.SurfaceDeformUpdateTangents,
+                _localDelta,
+                _uploadedLocalDelta,
+                _groupCount,
+                SettleSkipThreshold,
+                countRestSkipWhenAlreadyClean);
         }
 
         private void BuildSurfacePairs()
@@ -1848,7 +1775,8 @@ namespace SPCRSkirt.Deform
 
                 _targetDelta[inner] = worldDelta;
                 _localDelta[inner] = local;
-                _prevLocalDelta[inner] = local;
+                if (_isPinchAnchor[outer]) _isPinchAnchor[inner] = true;
+                if (!_isPinchAnchor[inner]) _prevLocalDelta[inner] = local;
                 if (_groupGrabInfluence[outer]) _groupGrabInfluence[inner] = true;
 
                 if (!_candidateMark[inner] && _candidateCount < _candidateList.Length)
@@ -1891,36 +1819,47 @@ namespace SPCRSkirt.Deform
                 }
                 if (corrected) ClampMagnitude(ref target, groupMaxOffset * _groupSoftWeight[g]);
 
-                Vec3f local = SkirtSurfaceSolver.InverseSkin(_skinX[g], _skinY[g], _skinZ[g], target);
+                Vec3f local = SkirtSurfaceSolver.InverseSkin(_skinX[g], _skinY[g], _skinZ[g], target, out bool usedFallback);
+                _groupUsedInverseFallback[g] = usedFallback;
                 if (!SkirtSurfaceSolver.IsFinite(local)) local = Vec3f.Zero;
 
                 _targetDelta[g] = target;
                 _localDelta[g] = local;
-                _prevLocalDelta[g] = local;
+                if (!_isPinchAnchor[g]) _prevLocalDelta[g] = local;
             }
         }
 
-        private bool SettleSkip()
+        private bool HasDisplayOwnership()
         {
-            if (_forceUploadOnce)
+            return _lease != null && _lease.MatchesDisplay();
+        }
+
+        private bool ResetDisplayToOriginalIfNeeded(bool countRestSkipWhenAlreadyClean)
+        {
+            return _displayState.ResetDisplayToOriginalIfNeeded(this, countRestSkipWhenAlreadyClean);
+        }
+
+        private bool EnsureClone()
+        {
+            if (_lease == null || !_lease.CheckOwnership()) return false;
+            var clone = UnityEngine.Object.Instantiate(_originalMesh);
+            try
             {
-                _forceUploadOnce = false;
-                return false;
+                clone.name = _originalMesh.name + " [SPCRSurfaceDeform]";
+                clone.hideFlags = HideFlags.DontSave;
+                clone.MarkDynamic();
             }
-
-            return SkirtSurfaceSolver.ShouldSkipUpload(
-                _localDelta, _uploadedLocalDelta, _groupCount, SettleSkipThreshold);
-        }
-
-        private void EnsureClone()
-        {
-            _clone = UnityEngine.Object.Instantiate(_originalMesh);
-            _clone.name = _originalMesh.name + " [SPCRSurfaceDeform]";
-            _clone.hideFlags = HideFlags.DontSave;
-            _clone.MarkDynamic();
-            _smr.sharedMesh = _clone;
+            catch
+            {
+                UnityEngine.Object.Destroy(clone);
+                throw;
+            }
+            _clone = clone;
+            if (!_lease.PublishDeformer(clone)) return false;
+            RefreshBlendCache();
             _boundsOwned = false;
             _boundsForeign = false;
+            return true;
         }
 
         private void ExpandToVertices(int finalCount)
@@ -1936,6 +1875,7 @@ namespace SPCRSkirt.Deform
                 _workNormals[v] = _origNormals[v];
                 if (_workTangents != null) _workTangents[v] = _origTangents[v];
             }
+            _displayState.NoteWorkArraysRestored();
 
             _posDirtyCurCount = 0;
             for (int i = 0; i < finalCount; i++)
@@ -1962,7 +1902,7 @@ namespace SPCRSkirt.Deform
             _posDirtyCurCount = count;
         }
 
-        private void UpdateSparseNormals(int finalCount, SPCRSkirtConfig cfg)
+        private void UpdateSparseNormals(int finalCount, bool computeTangents)
         {
             if (_normalGroupCount == 0) return;
 
@@ -2000,7 +1940,7 @@ namespace SPCRSkirt.Deform
                 _normalGroupDirty[ng2] = true;
             }
 
-            bool updateTangents = cfg.SurfaceDeformUpdateTangents && _workTangents != null;
+            bool updateTangents = computeTangents && _workTangents != null;
             for (int a = 0; a < _affectedNormalGroups.Length; a++)
             {
                 int ng = _affectedNormalGroups[a];
@@ -2067,9 +2007,10 @@ namespace SPCRSkirt.Deform
             return g >= 0 && _localDelta[g].SqrMagnitude > ResidualZeroEpsilonSq;
         }
 
-        private void UploadWorkMesh(SPCRSkirtConfig cfg)
+        private bool UploadWorkMesh(bool uploadTangents)
         {
-            _forceUploadOnce = false;
+            if (_clone == null || !HasDisplayOwnership()) return false;
+            long mark = _diagTiming ? Stopwatch.GetTimestamp() : 0L;
 #if KK
             _clone.vertices = _workVertices;
             _clone.normals = _workNormals;
@@ -2078,30 +2019,22 @@ namespace SPCRSkirt.Deform
             _clone.SetNormals(_workNormals);
 #endif
 
-            if (_workTangents == null) return;
-            if (cfg.SurfaceDeformUpdateTangents)
+            if (_workTangents != null && uploadTangents)
             {
 #if KK
                 _clone.tangents = _workTangents;
 #else
                 _clone.SetTangents(_workTangents);
 #endif
-                _tangentUploaded = true;
             }
-            else if (_tangentUploaded)
-            {
-#if KK
-                _clone.tangents = _workTangents;
-#else
-                _clone.SetTangents(_workTangents);
-#endif
-                _tangentUploaded = false;
-            }
+            if (_diagTiming) _diagUploadTicks += Stopwatch.GetTimestamp() - mark;
+            return true;
         }
 
-        private void UploadOriginalMesh()
+        private bool UploadOriginalMesh()
         {
-            if (_clone == null) return;
+            if (_clone == null || !HasDisplayOwnership()) return false;
+            long mark = _diagTiming ? Stopwatch.GetTimestamp() : 0L;
 #if KK
             _clone.vertices = _origVertices;
             _clone.normals = _origNormals;
@@ -2111,154 +2044,270 @@ namespace SPCRSkirt.Deform
             _clone.SetNormals(_origNormals);
             if (_origTangents != null) _clone.SetTangents(_origTangents);
 #endif
-            _tangentUploaded = false;
-            _forceUploadOnce = false;
+            if (_diagTiming) _diagUploadTicks += Stopwatch.GetTimestamp() - mark;
+            return true;
         }
 
         private void UpdateBounds(float maxOffset)
         {
-            if (_smr == null || _boundsForeign) return;
+            if (_smr == null) return;
+            bool owned = HasDisplayOwnership();
+            Bounds current = owned ? _smr.localBounds : default(Bounds);
+            BoundsWriteDecision decision = SkirtDeformDisplayState.EvaluateBoundsUpdate(
+                owned,
+                _boundsOwned,
+                _boundsForeign,
+                owned && BoundsClose(current, _writtenLocalBounds, 1e-5f),
+                owned && BoundsClose(current, _originalLocalBounds, 1e-5f));
 
-            if (_boundsOwned && !BoundsClose(_smr.localBounds, _writtenLocalBounds, 1e-5f))
+            switch (decision)
             {
-                _boundsForeign = true;
-                _boundsOwned = false;
-                return;
-            }
-
-            if (!_boundsOwned)
-            {
-                Bounds current = _smr.localBounds;
-                if (!BoundsClose(current, _originalLocalBounds, 1e-5f))
-                {
-                    _boundsForeign = true;
+                case BoundsWriteDecision.DiscardOwnership:
+                    _boundsOwned = false;
                     return;
-                }
-                _boundsOwned = true;
+                case BoundsWriteDecision.MarkForeign:
+                    _boundsForeign = true;
+                    _boundsOwned = false;
+                    return;
+                case BoundsWriteDecision.WriteExpanded:
+                    _boundsOwned = true;
+                    Bounds expanded = _originalLocalBounds;
+                    expanded.Expand(maxOffset * 2f);
+                    _writtenLocalBounds = expanded;
+                    _smr.localBounds = expanded;
+                    return;
             }
-
-            Bounds expanded = _originalLocalBounds;
-            expanded.Expand(maxOffset * 2f);
-            _writtenLocalBounds = expanded;
-            _smr.localBounds = expanded;
         }
 
         private void RestoreBounds()
         {
-            if (_smr == null || !_boundsOwned || _boundsForeign) return;
+            if (_smr == null) return;
+            bool owned = HasDisplayOwnership();
+            BoundsWriteDecision decision = SkirtDeformDisplayState.EvaluateBoundsRestore(
+                owned,
+                _boundsOwned,
+                _boundsForeign,
+                owned && BoundsClose(_smr.localBounds, _writtenLocalBounds, 1e-5f));
 
-            if (!BoundsClose(_smr.localBounds, _writtenLocalBounds, 1e-5f))
+            switch (decision)
             {
-                _boundsForeign = true;
-                _boundsOwned = false;
-                return;
+                case BoundsWriteDecision.DiscardOwnership:
+                    _boundsOwned = false;
+                    return;
+                case BoundsWriteDecision.MarkForeign:
+                    _boundsForeign = true;
+                    _boundsOwned = false;
+                    return;
+                case BoundsWriteDecision.WriteOriginal:
+                    _smr.localBounds = _originalLocalBounds;
+                    _boundsOwned = false;
+                    return;
             }
+        }
 
-            _smr.localBounds = _originalLocalBounds;
-            _boundsOwned = false;
+        internal void Attach(SkirtMeshCloneLease lease)
+        {
+            _originalLocalBounds = _smr.localBounds;
+            RefreshBlendCache();
+            _lease = lease;
+        }
+
+        private void RefreshBlendCache()
+        {
+            if (_hasBlendShapes && UpdateBlendShapeOffsets(true)) _displayState.NoteBlendShapeChanged();
         }
 
         public void ResyncBones()
         {
-            if (!IsValid || _smr == null) return;
-
-            Transform[] bones = _smr.bones;
-            if (bones == null || bones.Length != _boneCount) return;
-            _bones = bones;
-            for (int i = 0; i < _usedBones.Length; i++)
+            if (!IsValid) return;
+            if (_lease == null || !_lease.CheckOwnership()) { SuspendAndReleaseClone("resync-ownership-lost"); return; }
+            var snapshot = SkirtSmrSnapshot.ReadLayer2(_smr, _lease.OriginalMesh, _originalMesh, out _);
+            if (snapshot == null || snapshot.Bones.Length != _boneCount)
             {
-                int b = _usedBones[i];
-                Transform tr = _bones[b];
-                if (tr == null) continue;
-                _boneMatrices[b] = new Mat3x4(tr.localToWorldMatrix * _bindposes[b]);
+                SuspendAndReleaseClone("resync-snapshot-mismatch");
+                return;
+            }
+            _bones = snapshot.Bones;
+            if (!UpdateBoneMatrices())
+            {
+                SuspendAndReleaseClone(HasAllUsedBonesAlive() ? "resync-non-finite-bone-matrix" : "resync-missing-used-bone");
             }
         }
 
         public void SetPaused(bool paused)
         {
-            if (!IsValid) return;
-
-            if (paused)
-            {
-                if (!_paused)
-                {
-                    ClearGrabInputs();
-                    UploadOriginalMesh();
-                    RestoreOriginalMeshReference();
-                    if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
-                    if (_localDelta != null) Array.Clear(_localDelta, 0, _groupCount);
-                    if (_targetDelta != null) Array.Clear(_targetDelta, 0, _groupCount);
-                    if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _groupCount);
-                    _hasResidual = false;
-                    ActiveVertexCount = 0;
-                    State = DeformState.Rest;
-                }
-                _paused = true;
-            }
-            else
-            {
-                _paused = false;
-                if (_clone != null && _smr != null && _smr.sharedMesh == _originalMesh)
-                {
-                    _smr.sharedMesh = _clone;
-                }
-            }
+            _displayState.SetPaused(this, paused);
         }
 
-        private void RestoreOriginalMeshReference()
+        private bool RestoreOriginalMeshReference()
         {
-            if (_smr != null && _clone != null && _smr.sharedMesh == _clone)
-            {
-                _smr.sharedMesh = _originalMesh;
-            }
+            if (_lease == null || !_lease.Swap(_originalMesh)) return false;
             RestoreBounds();
+            RefreshBlendCache();
+            return true;
         }
 
-        public void MarkOwnershipLost()
+        internal bool ReleasePublication()
         {
-            if (!IsValid) return;
-
-            SuspendAndReleaseClone();
-            State = DeformState.Suspended;
+            var lease = _lease;
+            var clone = _clone;
+            if (lease == null)
+            {
+                _boundsOwned = false;
+                _displayState.MarkPublicationReleased();
+                return true;
+            }
+            bool restored = false;
+            try
+            {
+                restored = RestoreOriginalMeshReference();
+            }
+            catch (Exception)
+            {
+                lease.Retire();
+                return false;
+            }
+            finally
+            {
+                _lease = null;
+                _clone = null;
+                _boundsOwned = false;
+                _displayState.MarkPublicationReleased();
+                lease.ReleaseDeformer(clone);
+            }
+            return restored && !lease.Retired;
         }
 
         public void SuspendAndReleaseClone()
         {
+            _displayState.MarkSuspended(this);
+        }
+
+        internal void SuspendAndReleaseClone(string reason)
+        {
+            if (!string.IsNullOrEmpty(reason)) _suspendReason = reason;
+            _displayState.MarkSuspended(this);
+        }
+
+        bool ISkirtDeformDisplayHost.HasDisplayOwnership()
+        {
+            return HasDisplayOwnership();
+        }
+
+        bool ISkirtDeformDisplayHost.VerifyOwnershipStrict()
+        {
+            return _lease != null && _lease.CheckOwnership();
+        }
+
+        bool ISkirtDeformDisplayHost.HasOwnedBounds
+        {
+            get { return _boundsOwned; }
+        }
+
+        bool ISkirtDeformDisplayHost.EnsureClonePublished()
+        {
+            return EnsureClone();
+        }
+
+        bool ISkirtDeformDisplayHost.UploadOriginalMesh()
+        {
+            return UploadOriginalMesh();
+        }
+
+        bool ISkirtDeformDisplayHost.PrepareAndUploadWork(bool computeTangents, bool uploadTangents)
+        {
+            if (!HasDisplayOwnership()) return false;
+            ExpandToVertices(_pendingFinalCount);
+            UpdateSparseNormals(_pendingFinalCount, computeTangents);
+            return UploadWorkMesh(uploadTangents);
+        }
+
+        bool ISkirtDeformDisplayHost.SwapToOriginalMesh()
+        {
+            return RestoreOriginalMeshReference();
+        }
+
+        bool ISkirtDeformDisplayHost.SwapToCloneMesh()
+        {
+            if (_clone == null || _lease == null || !_lease.Swap(_clone)) return false;
+            RefreshBlendCache();
+            return true;
+        }
+
+        void ISkirtDeformDisplayHost.RestoreBoundsIfOwned()
+        {
+            RestoreBounds();
+        }
+
+        void ISkirtDeformDisplayHost.UpdateBoundsIfOwned()
+        {
+            UpdateBounds(_pendingMaxOffset);
+        }
+
+        void ISkirtDeformDisplayHost.ClearResidualArray()
+        {
+            if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
+        }
+
+        void ISkirtDeformDisplayHost.ClearAllDeltaArrays()
+        {
+            if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
+            if (_localDelta != null) Array.Clear(_localDelta, 0, _groupCount);
+            if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _groupCount);
+            if (_targetDelta != null) Array.Clear(_targetDelta, 0, _groupCount);
+        }
+
+        void ISkirtDeformDisplayHost.ClearGrabInputs()
+        {
             ClearGrabInputs();
-            RestoreOriginalMeshReference();
+        }
 
-            if (_clone != null)
+        void ISkirtDeformDisplayHost.CommitUploadedDeltasAndStats()
+        {
+            MaxWorldOffsetMm = (float)Math.Sqrt(_pendingMaxWorldSq) * 1000f;
+            InverseFallbackCount = _pendingFallbackCount;
+            Array.Copy(_localDelta, _uploadedLocalDelta, _groupCount);
+
+            int activeVertices = 0;
+            for (int i = 0; i < _pendingFinalCount; i++)
             {
-                UnityEngine.Object.Destroy(_clone);
-                _clone = null;
+                int g = _finalList[i];
+                activeVertices += _posRowStart[g + 1] - _posRowStart[g];
             }
+            ActiveVertexCount = activeVertices;
+        }
 
-            _hasResidual = false;
+        void ISkirtDeformDisplayHost.ResetStatsForRest()
+        {
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
             ActiveVertexCount = 0;
-            _forceUploadOnce = false;
+        }
+
+        void ISkirtDeformDisplayHost.OnSuspendReleasePublication()
+        {
+            if (string.IsNullOrEmpty(_suspendReason)) _suspendReason = "ownership-lost";
+            ClearGrabInputs();
+            ReleasePublication();
+
             if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _prevLocalDelta.Length);
             if (_localDelta != null) Array.Clear(_localDelta, 0, _localDelta.Length);
             if (_uploadedLocalDelta != null) Array.Clear(_uploadedLocalDelta, 0, _uploadedLocalDelta.Length);
-            State = DeformState.Suspended;
+            if (_targetDelta != null) Array.Clear(_targetDelta, 0, _targetDelta.Length);
+            _boundsOwned = false;
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
+            ActiveVertexCount = 0;
         }
 
         public void Dispose()
         {
             ClearGrabInputs();
-            RestoreOriginalMeshReference();
+            ReleasePublication();
 
-            if (_clone != null)
-            {
-                UnityEngine.Object.Destroy(_clone);
-                _clone = null;
-            }
-
-            if (_lease != null)
-            {
-                _lease.ReleaseDeformer();
-                _lease = null;
-            }
-
+            _isRegistered = false;
+            _hasCharacterOwner = false;
+            _suspendReason = string.Empty;
             _smr = null;
             _chaControl = null;
             _originalMesh = null;
@@ -2290,7 +2339,6 @@ namespace SPCRSkirt.Deform
             _triBaseCross = null;
             _normalGroupDirty = null;
             _baseCrossTriCount = 0;
-            _groupBone = null;
             _groupBone0 = null;
             _groupBone1 = null;
             _groupBone2 = null;
@@ -2303,17 +2351,15 @@ namespace SPCRSkirt.Deform
             _smoothMark = null;
             _smoothList = null;
             _smoothCount = 0;
-            _clusterBone = null;
-            _clusterOfGroup = null;
-            _clusterLocalCenter = null;
-            _clusterLocalRadius = null;
-            _clusterGroupStart = null;
-            _clusterGroupIdx = null;
+            _clusterBounds = null;
             _usedBones = null;
             _boneMatrices = null;
             _targetDelta = null;
             _decayedWorldDelta = null;
             _localDelta = null;
+            _groupUsedInverseFallback = null;
+            MaxWorldOffsetMm = 0f;
+            InverseFallbackCount = 0;
             _prevLocalDelta = null;
             _uploadedLocalDelta = null;
             _nativeWorld = null;
@@ -2325,6 +2371,7 @@ namespace SPCRSkirt.Deform
             _groupActive = null;
             _groupPrepared = null;
             _groupGrabInfluence = null;
+            _isPinchAnchor = null;
             _boneAnchorGroup = null;
             _activeList = null;
             _finalList = null;
@@ -2338,8 +2385,6 @@ namespace SPCRSkirt.Deform
             _posDirtyCurCount = 0;
             _nrmDirtyPrevCount = 0;
             _nrmDirtyCurCount = 0;
-            _tangentUploaded = false;
-            _forceUploadOnce = false;
             _pairOuter = null;
             _pairInner = null;
             _pairCount = 0;
@@ -2364,15 +2409,11 @@ namespace SPCRSkirt.Deform
             _triangleCount = 0;
             _groupCount = 0;
             _normalGroupCount = 0;
-            _clusterCount = 0;
             _movedTriCount = 0;
-            _hasResidual = false;
-            _paused = false;
             _boundsOwned = false;
             _boundsForeign = false;
             ActiveVertexCount = 0;
-            State = DeformState.Invalid;
-            IsValid = false;
+            _displayState.MarkDisposed();
         }
 
         private bool Fail(string reason)
@@ -2382,22 +2423,12 @@ namespace SPCRSkirt.Deform
             SpcrSkirtPlugin.Log?.LogWarning(
                 $"[SurfaceDeform] Initialize skipped '{smrName}' verts={vertexCount}: {reason}");
             Dispose();
-            State = DeformState.Invalid;
             return false;
         }
 
         public static bool MeshNameConflicts(Mesh mesh)
         {
-            if (mesh == null) return false;
-            if (SkirtSurfaceSolver.IsOwnPluginMeshName(mesh.name)) return false;
-            return SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
-        }
-
-        private static bool SphereAabbOverlap(Vector3 center, float radius, Vector3 min, Vector3 max)
-        {
-            return center.x + radius >= min.x && center.x - radius <= max.x &&
-                   center.y + radius >= min.y && center.y - radius <= max.y &&
-                   center.z + radius >= min.z && center.z - radius <= max.z;
+            return mesh != null && SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
         }
 
         private static bool OutsideAabb(Vec3f p, SurfaceColliderInfo col, float margin)
@@ -2424,17 +2455,6 @@ namespace SPCRSkirt.Deform
         {
             float t = Mathf.Clamp01((x - edge0) / (edge1 - edge0));
             return t * t * (3f - 2f * t);
-        }
-
-        private static int DominantBone(BoneWeight bw, int boneCount)
-        {
-            int bone = bw.boneIndex0;
-            float w = bw.weight0;
-            if (bw.weight1 > w) { w = bw.weight1; bone = bw.boneIndex1; }
-            if (bw.weight2 > w) { w = bw.weight2; bone = bw.boneIndex2; }
-            if (bw.weight3 > w) { bone = bw.boneIndex3; }
-            if (bone < 0 || bone >= boneCount) return 0;
-            return bone;
         }
 
         private static int FindWeldGroup(

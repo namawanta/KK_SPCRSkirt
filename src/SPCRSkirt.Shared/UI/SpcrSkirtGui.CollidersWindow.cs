@@ -123,11 +123,11 @@ namespace SPCRSkirt.UI
 
                     if (rebuildNeeded)
                     {
-                        target.ApplyConfigAndRebuild(cfg);
+                        target.RebuildManualEdit(cfg);
                     }
                     else if (changed)
                     {
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit();
                     }
 
                     DrawSubWindowFooter();

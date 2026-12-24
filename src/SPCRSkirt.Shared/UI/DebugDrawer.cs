@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SPCRSkirt.Collider;
+using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using KKAPI.Studio;
 using SPCR;
@@ -122,6 +123,21 @@ namespace SPCRSkirt.UI
                                 if (ctrl._IsComputeShear)
                                 {
                                     DrawConstraints(ctrl.ConstraintsShear, new Color(0.3f, 0.6f, 1f, 0.6f));
+                                }
+                                if (!ctrl._IsPaused)
+                                {
+                                    for (int slot = 0; slot < SPCRSkirtConfig.MaxGrabSlots; slot++)
+                                    {
+                                        if (!ctrl.TryGetGrabPinDebugInfo(slot, out Vector3 raw, out Vector3 resolved, out bool valid) ||
+                                            !valid || !((raw - resolved).sqrMagnitude > 0.000025f)) continue;
+
+                                        const float crossRadius = 0.005f;
+                                        GL.Color(new Color(1f, 0.5f, 0f, 1f));
+                                        GL.Vertex(raw - Vector3.right * crossRadius); GL.Vertex(raw + Vector3.right * crossRadius);
+                                        GL.Vertex(raw - Vector3.up * crossRadius); GL.Vertex(raw + Vector3.up * crossRadius);
+                                        GL.Vertex(raw - Vector3.forward * crossRadius); GL.Vertex(raw + Vector3.forward * crossRadius);
+                                        GL.Vertex(resolved); GL.Vertex(raw);
+                                    }
                                 }
                             }
 

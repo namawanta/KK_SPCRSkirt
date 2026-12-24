@@ -68,6 +68,26 @@ namespace SPCRSkirt.UI
                     {
                         SPCRJointDynamicsJob.ForceMainThread = mainThread;
                     }
+
+                    bool skipInitBp = _theme.DrawToggleSwitch(Loc.T("debug.perf.p2a", "Skip Initial Broadphase (P-2a)"), SPCRJointDynamicsJob.SkipRedundantInitialBroadphase);
+                    if (skipInitBp != SPCRJointDynamicsJob.SkipRedundantInitialBroadphase)
+                    {
+                        SPCRJointDynamicsJob.SkipRedundantInitialBroadphase = skipInitBp;
+                        if (SpcrSkirtPlugin.SkipInitialBroadphaseConfig != null)
+                        {
+                            SpcrSkirtPlugin.SkipInitialBroadphaseConfig.Value = skipInitBp;
+                        }
+                    }
+
+                    bool compactCols = _theme.DrawToggleSwitch(Loc.T("debug.perf.p2b", "Compact Active Colliders (P-2b)"), SPCRJointDynamicsJob.CompactActiveColliders);
+                    if (compactCols != SPCRJointDynamicsJob.CompactActiveColliders)
+                    {
+                        SPCRJointDynamicsJob.CompactActiveColliders = compactCols;
+                        if (SpcrSkirtPlugin.CompactActiveCollidersConfig != null)
+                        {
+                            SpcrSkirtPlugin.CompactActiveCollidersConfig.Value = compactCols;
+                        }
+                    }
                     GUILayout.EndVertical();
 
                     // Card 2: Surface Deform (Layer 2)
@@ -90,6 +110,31 @@ namespace SPCRSkirt.UI
                         DrawStatTile(Loc.T("debug.deform.restActive", "Rest / Active"), $"{deformManager.StateRestCount} | {deformManager.StateActiveCount}");
                         DrawStatTile(Loc.T("debug.deform.settledSusp", "Settled / Susp"), $"{deformManager.StateSettledCount} | {deformManager.StateSuspendedCount}");
                         GUILayout.EndHorizontal();
+                    }
+
+                    GUILayout.Space(3f);
+                    bool skipSurface = _theme.DrawToggleSwitch(Loc.T("debug.deform.p3a", "Skip Unused Surface Build (P-3a)"), SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild);
+                    if (skipSurface != SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild)
+                    {
+                        // A bound entry syncs the flag and splits the session through SettingChanged.
+                        var p3aConfig = SpcrSkirtPlugin.SkipUnusedSurfaceBuildConfig;
+                        if (p3aConfig != null) p3aConfig.Value = skipSurface;
+                        if (SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild != skipSurface)
+                        {
+                            SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild = skipSurface;
+                            SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+                        }
+                    }
+                    bool shareSurface = _theme.DrawToggleSwitch(Loc.T("debug.deform.p3b", "Share Surface Collider Cache (P-3b)"), SkirtPipelineDiagnostics.ShareSurfaceColliderCache);
+                    if (shareSurface != SkirtPipelineDiagnostics.ShareSurfaceColliderCache)
+                    {
+                        var p3bConfig = SpcrSkirtPlugin.ShareSurfaceColliderCacheConfig;
+                        if (p3bConfig != null) p3bConfig.Value = shareSurface;
+                        if (SkirtPipelineDiagnostics.ShareSurfaceColliderCache != shareSurface)
+                        {
+                            SkirtPipelineDiagnostics.ShareSurfaceColliderCache = shareSurface;
+                            SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+                        }
                     }
                     GUILayout.EndVertical();
 

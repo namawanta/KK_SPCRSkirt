@@ -183,10 +183,14 @@ internal static partial class Program
         string controller = CleanupSource("src/SPCRSkirt.Shared/Core/SpcrSkirtCharaController.cs");
         string gui = CleanupSource("src/SPCRSkirt.Shared/UI/SpcrSkirtGui.cs");
         string tabs = CleanupSource("src/SPCRSkirt.Shared/UI/SpcrSkirtGui.MainTabs.cs");
+        int restore = lease.IndexOf("private void RestoreAndDestroyWeightClone()", StringComparison.Ordinal);
+        int swap = restore < 0 ? -1 : lease.IndexOf("Swap(OriginalMesh)", restore, StringComparison.Ordinal);
+        int destroy = swap < 0 ? -1 : lease.IndexOf("TryDestroyClones()", swap, StringComparison.Ordinal);
         bool lifecycle = lease.Contains("Dictionary<SkinnedMeshRenderer, SkirtMeshCloneLease>") &&
             lease.Contains("lower-priority") && lease.Contains("ownership-lost") && lease.Contains("external-deformer") &&
-            lease.Contains("DeformerRefCount == 0") && lease.Contains("Renderer.sharedMesh == WeightClone") &&
-            lease.IndexOf("Renderer.sharedMesh = OriginalMesh", StringComparison.Ordinal) < lease.IndexOf("UnityEngine.Object.Destroy(WeightClone)", StringComparison.Ordinal) &&
+            lease.Contains("CleanerOwner != null || DeformerRefCount != 0") &&
+            lease.Contains("Renderer.sharedMesh == Expected") && lease.Contains("TrySwapSharedMeshPreservingBlendShapes") &&
+            restore >= 0 && swap > restore && destroy > swap && lease.Contains("UnityEngine.Object.Destroy(WeightClone)") &&
             lease.Contains("HideFlags.DontSave") && !lease.Contains("MarkDynamic") &&
             controller.Contains("deferMeshLayer: true") && controller.Contains("HasPendingWeightCleanupChange(Config)") &&
             controller.Contains("priority--") && controller.Contains("catch (Exception ex)") &&
@@ -218,11 +222,16 @@ internal static partial class Program
             }
         }
         Check("ab24-ramp-monotonic", rampMonotonic, "All depths monotonic non-increasing; d>=1 reaches full 0 external at s=1.0");
-        string legacyXml = cfg.ToXml().Replace("<WeightCleanupStrength>0.6</WeightCleanupStrength>", "");
-        var legacy = SPCRSkirtConfig.FromXml(legacyXml);
+        string xml = cfg.ToXml();
+        string missingFieldXml = xml.Replace("<WeightCleanupStrength>0.6</WeightCleanupStrength>", "");
+        var loadedWithoutField = SPCRSkirtConfig.FromXml(missingFieldXml);
         var cloned = cfg.Groups[0].Clone();
-        Check("ab25-v13-clone", legacy != null && legacy.SchemaVersion == 13 && legacy.Groups[0].WeightCleanupStrength == 0f &&
-            cloned.WeightCleanupStrength == 0.6f && clamp, "Missing old v13 field defaults0; Clone and Normalize preserve contract");
+        Check("ab25-v14-clone", missingFieldXml != xml && loadedWithoutField != null &&
+            loadedWithoutField.SchemaVersion == 14 && loadedWithoutField.Groups[0].WeightCleanupStrength == 0f &&
+            cloned.WeightCleanupStrength == 0.6f && clamp, "Missing v14 field defaults to 0; Clone and Normalize preserve contract");
+        string legacyXml = xml.Replace("<SchemaVersion>14</SchemaVersion>", "<SchemaVersion>13</SchemaVersion>");
+        Check("ab25-legacy-schema-rejected", legacyXml != xml && SPCRSkirtConfig.FromXml(legacyXml) == null,
+            "Explicit v13 XML is rejected");
         cfg.Groups[0].CustomPhysics = cfg.ClonePhysicsSnapshot();
         Check("ab26-preset-snapshot", cfg.Groups[0].WeightCleanupStrength == 0.6f && cfg.Groups[0].Clone().WeightCleanupStrength == 0.6f,
             "Preset-equivalent physics snapshot does not erase group option");

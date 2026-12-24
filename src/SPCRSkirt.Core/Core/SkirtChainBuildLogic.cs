@@ -25,10 +25,24 @@ namespace SPCRSkirt.Core
         public TNode Node;
         /// <summary>親ポイントの <c>outputSteps</c> 内インデックス。ルート点は -1。</summary>
         public int ParentStepIndex;
+        public int OriginalChildren, BuiltChildren;
         /// <summary>0 始まりの Transform 階層深度。</summary>
         public int HierarchyDepth;
         /// <summary>1 始まりの構築済みポイント深度（ルート = 1, 子 = 2, ...）。</summary>
         public int PointDepth;
+    }
+
+    public struct SkirtBranchCounts
+    {
+        public int OriginalChildren, OriginalBranches, BuiltChildren, BuiltBranches;
+
+        public void Add<TNode>(SkirtBuiltPointStep<TNode> step)
+        {
+            OriginalChildren += step.OriginalChildren;
+            BuiltChildren += step.BuiltChildren;
+            if (step.OriginalChildren > 1) ++OriginalBranches;
+            if (step.BuiltChildren > 1) ++BuiltBranches;
+        }
     }
 
     /// <summary>
@@ -309,15 +323,23 @@ namespace SPCRSkirt.Core
             {
                 maxBuiltPointDepth = nextPointDepth;
             }
+            int childCount = hierarchy.GetChildCount(node);
+            if (parentStepIndex >= 0)
+            {
+                // Pass-through nodes retain their parent's index. Count only emitted children.
+                var parent = outputSteps[parentStepIndex];
+                ++parent.BuiltChildren;
+                outputSteps[parentStepIndex] = parent;
+            }
             outputSteps.Add(new SkirtBuiltPointStep<TNode>
             {
                 Node = node,
                 ParentStepIndex = parentStepIndex,
+                OriginalChildren = childCount,
                 HierarchyDepth = depth,
                 PointDepth = nextPointDepth
             });
 
-            int childCount = hierarchy.GetChildCount(node);
             for (int i = 0; i < childCount; i++)
             {
                 TraverseRecursive(

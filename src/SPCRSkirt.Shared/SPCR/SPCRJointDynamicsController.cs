@@ -12,6 +12,8 @@
 */
 
 using System;
+using SPCRSkirt.Core;
+using Xpbd = SPCRSkirt.Core.SkirtXpbdSolverLogic;
 using System.Linq;
 using System.Collections.Generic;
 using UnityEngine;
@@ -103,22 +105,10 @@ namespace SPCR
         public AnimationCurve _GravityScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
         public AnimationCurve _WindForceScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
         public AnimationCurve _ResistanceCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 5.0f) });
-        public AnimationCurve _HardnessCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 5.0f), new Keyframe(1.0f, 0.1f) });
+        public AnimationCurve _HardnessCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 3.0f), new Keyframe(1.0f, 0.15f) });
         public AnimationCurve _FrictionCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.7f), new Keyframe(1.0f, 0.7f) });
-        public AnimationCurve _SliderJointLengthCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.0f), new Keyframe(1.0f, 0.0f) });
 
-        public AnimationCurve _AllShrinkScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.8f), new Keyframe(1.0f, 0.7f) });
-        public AnimationCurve _AllStretchScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.8f), new Keyframe(1.0f, 0.7f) });
-        public AnimationCurve _StructuralShrinkVerticalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _StructuralStretchVerticalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _StructuralShrinkHorizontalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _StructuralStretchHorizontalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _ShearShrinkScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _ShearStretchScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _BendingShrinkVerticalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _BendingStretchVerticalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _BendingShrinkHorizontalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
-        public AnimationCurve _BendingStretchHorizontalScaleCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 1.0f), new Keyframe(1.0f, 1.0f) });
+        public AnimationCurve _HorizontalSlackCurve = AnimationCurve.Linear(0f, 0f, 1f, 0.015f);
 
         public AnimationCurve _CollisionAnimateRadius = new AnimationCurve(new Keyframe[] { new Keyframe(0.7f, 0.0f), new Keyframe(1.0f, 1.0f) });
         public float _CollisionReturn_Start = 0.5f;
@@ -132,36 +122,20 @@ namespace SPCR
 
         public float _RootSlideLimit = 5.0f;        // Negative value is disable
         public float _RootRotateLimit = 540.0f;     // Negative value is disable
-        public float _ConstraintShrinkLimit = -1.0f;// Negative value is disable
         public float _ResetDelaySeconds = 0.0f;
 
-        public float _AllShrink = 1.0f;
-        public float _AllStretch = 1.0f;
-        public float _StructuralShrinkVertical = 1.0f;
-        public float _StructuralStretchVertical = 1.0f;
-        public float _StructuralShrinkHorizontal = 1.0f;
-        public float _StructuralStretchHorizontal = 1.0f;
-        public float _ShearShrink = 1.0f;
-        public float _ShearStretch = 1.0f;
-        public float _BendingShrinkVertical = 1.0f;
-        public float _BendingStretchVertical = 1.0f;
-        public float _BendingShrinkHorizontal = 1.0f;
-        public float _BendingStretchHorizontal = 1.0f;
-
-        public bool _IsAllStructuralShrinkVertical = false;
-        public bool _IsAllStructuralStretchVertical = false;
-        public bool _IsAllStructuralShrinkHorizontal = true;
-        public bool _IsAllStructuralStretchHorizontal = true;
-        public bool _IsAllShearShrink = true;
-        public bool _IsAllShearStretch = true;
-        public bool _IsAllBendingShrinkVertical = true;
-        public bool _IsAllBendingStretchVertical = true;
-        public bool _IsAllBendingShrinkHorizontal = true;
-        public bool _IsAllBendingStretchHorizontal = true;
+        public float _HorizontalTension = 0.65f;
+        public float _HorizontalCompression = 0.45f;
+        public float _ShearStiffness = 0.30f;
+        public float _BendingVertical = 0.40f;
+        public float _BendingHorizontal = 0.35f;
+        public float _VerticalStiffness = 1f;
+        public float _GrabMaxReachScale = 1.05f;
+        public int _GrabSpreadHops = 2;
 
         public bool _IsCollideStructuralVertical = true;
         public bool _IsCollideStructuralHorizontal = true;
-        public bool _IsCollideShear = true;
+        public bool _IsCollideShear = false;
 
         public enum eFade
         {
@@ -212,7 +186,7 @@ namespace SPCR
         public bool _DisableSettleUnbury;
         public bool _IsComputeStructuralVertical = true;
         public bool _IsComputeStructuralHorizontal = true;
-        public bool _IsComputeShear = false;
+        public bool _IsComputeShear = true;
         public bool _IsComputeBendingVertical = true;
         public bool _IsComputeBendingHorizontal = true;
         public float _RingAntiTwist = 0.35f;
@@ -229,8 +203,8 @@ namespace SPCR
         public bool _IsDebugDraw_Collider = true;
 
         [SerializeField]
-        SPCRJointDynamicsJob.Constraint[][] _ConstraintTable;
-        public SPCRJointDynamicsJob.Constraint[][] ConstraintTable { get => _ConstraintTable; set => _ConstraintTable = value; }
+        SPCRJointDynamicsJob.ConstraintTable _ConstraintTable;
+        int _restGeneration;
 
         [SerializeField]
         int _MaxPointDepth = 0;
@@ -259,6 +233,57 @@ namespace SPCR
         public AnimationCurve _FakeWaveFreqCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.0f), new Keyframe(1.0f, 2.0f) });
 
         float _RestDeltaTime;
+        private float _initialDelta;
+        private L1Time _clock;
+        private int _lastSeek;
+        private L1History _history;
+
+        internal void EnableTrace()
+        {
+            SkirtPipelineDiagnostics.Capture.Attach(ref _history);
+            _lastSeek = SkirtPipelineDiagnostics.Seek;
+        }
+
+        internal void AppendTrace(System.Text.StringBuilder sb) => _Job.AppendTrace(sb, _history);
+
+        private void BeginTrace(L1Kind kind)
+        {
+            if (_history == null || !_Job.IsInitialized) return;
+            var call = _history.Begin(Time.frameCount, GetInstanceID(), _Job.InitializationGeneration,
+                (int)ExecutionOrder, kind);
+            _Job.BeginTrace(_history, call, _clock);
+        }
+
+        private void StartClock()
+        {
+            _clock = new L1Time
+            {
+                Before = _RestDeltaTime, After = _RestDeltaTime, Initial = _initialDelta,
+                Input = Time.deltaTime, Scaled = Time.deltaTime * _TimeScale
+            };
+            _initialDelta = 0;
+            if (_RequireWarp) _clock.Reasons |= L1Reason.Warp;
+            if (_IsPaused) _clock.Reasons |= L1Reason.Paused;
+            if (_clock.Scaled <= 0) _clock.Reasons |= L1Reason.StoppedClock;
+            if (Time.captureFramerate > 0)
+            {
+                _clock.Reasons |= L1Reason.Recording;
+                if (_UseExactCaptureStep) _clock.Reasons |= L1Reason.ExactCapture;
+            }
+            if (_lastSeek != SkirtPipelineDiagnostics.Seek)
+            {
+                _clock.Reasons |= L1Reason.Seek;
+                _lastSeek = SkirtPipelineDiagnostics.Seek;
+            }
+        }
+
+        private void RecordSkip(L1Reason reason)
+        {
+            _clock.Reasons |= reason;
+            _clock.After = _RestDeltaTime;
+            BeginTrace(L1Kind.Normal);
+            _Job.SkipTrace(_grabPins);
+        }
         float _DelayTime;
         bool _RequireWarp = false;
         SPCRJointDynamicsJob _Job = new SPCRJointDynamicsJob();
@@ -278,8 +303,7 @@ namespace SPCR
         public float _PoseSnapRootDistance = 0.25f;
         public float _PoseSnapRootAngleDeg = 50.0f;
         public float _PoseSnapColliderAngleDeg = 55.0f;
-        private bool _RuntimeActive = false;
-        private bool _hasActivatedOnce = false;
+        private SkirtControllerRuntimeState _runtimeLifecycle;
         private bool _awaitingEarlyUpdate = false;
         private bool _settledThisFrame = false;
 
@@ -287,6 +311,9 @@ namespace SPCR
         public int SettleGeneration { get; private set; }
         public int ActiveConstraintCount => _Job.ConstraintCount;
         public bool IsJobInitialized => _Job.IsInitialized;
+        public bool IsRuntimeActive => _runtimeLifecycle.IsActive;
+        public float RestDeltaTime => _RestDeltaTime;
+        public SkirtControllerRuntimeState RuntimeLifecycleState => _runtimeLifecycle;
         public string GetJobDebugTelemetry() => _Job.GetDebugTelemetry();
 
         public bool HasValidPoints()
@@ -299,50 +326,144 @@ namespace SPCR
             return true;
         }
 
-        public void UpdateColliderRuntimeParams(int index, float radius, float height, float friction, bool isInverse, SPCRJointDynamicsCollider.ColliderForce forceType, bool enabled, float radiusTailScale = 1.0f)
+        public void UpdateColliderRuntimeParams(int index, float radius, float height, float friction, bool isInverse, SPCRJointDynamicsCollider.ColliderForce forceType, bool enabled, float radiusTailScale = 1.0f, int selfHand = 0)
         {
-            _Job.UpdateColliderParams(index, radius, height, friction, isInverse, forceType, enabled, radiusTailScale);
+            _Job.UpdateColliderParams(index, radius, height, friction, isInverse, forceType, enabled, radiusTailScale, selfHand);
+        }
+
+        private struct ControllerRuntimeHost : ISkirtControllerRuntimeHost
+        {
+            private readonly SPCRJointDynamicsController _owner;
+
+            public ControllerRuntimeHost(SPCRJointDynamicsController owner)
+            {
+                _owner = owner;
+            }
+
+            public bool HasValidPointsAndRoot()
+            {
+                return _owner.HasValidPoints() && _owner._RootTransform != null;
+            }
+
+            public void CaptureInitialPointLocalsIfNeeded()
+            {
+                var pts = _owner._PointTbl;
+                if (pts == null) return;
+                for (int i = 0; i < pts.Length; ++i)
+                {
+                    var pt = pts[i];
+                    if (pt != null && !pt._HasCapturedInitialLocal)
+                    {
+                        pt._LocalScale = pt.transform.localScale;
+                        pt._LocalPosition = pt.transform.localPosition;
+                        pt._LocalRotation = pt.transform.localRotation;
+                        pt._HasCapturedInitialLocal = true;
+                    }
+                }
+            }
+
+            public bool IsGameObjectActiveSelf => _owner.gameObject.activeSelf;
+            public bool IsActiveInHierarchy => _owner.gameObject.activeInHierarchy;
+            public bool IsComponentEnabled => _owner.enabled;
+
+            public void SetGameObjectActive(bool active)
+            {
+                _owner.gameObject.SetActive(active);
+            }
+
+            public void SetComponentEnabled(bool enabled)
+            {
+                _owner.enabled = enabled;
+            }
+
+            public bool TryInitializeJobCore()
+            {
+                return _owner.TryInitializeJobCore();
+            }
+
+            public void UninitializeJobCore()
+            {
+                _owner.UninitializeAll();
+            }
+
+            public void ResetRestDeltaTimeToZero()
+            {
+                _owner._RestDeltaTime = 0.0f;
+                _owner._initialDelta = 0;
+            }
+
+            public void AccumulateInitialRestDeltaTime()
+            {
+                float delta = Time.deltaTime * _owner._TimeScale;
+                _owner._RestDeltaTime += delta;
+                if (SkirtPipelineDiagnostics.Enabled) _owner._initialDelta = delta;
+            }
+
+            public void ResetActivationTimingState()
+            {
+                _owner.ResetActivationTimingState();
+            }
+
+            public void PushToJobManager()
+            {
+                SPCRJointDynamicsJobManager.Push(_owner);
+            }
+
+            public void PopFromJobManager()
+            {
+                SPCRJointDynamicsJobManager.Pop(_owner);
+            }
         }
 
         public void ActivateRuntime()
         {
-            DeactivateRuntime();
-            if (!HasValidPoints() || _RootTransform == null) return;
+            ActivateRuntime(resetRestDeltaTime: false);
+        }
 
-            for (int i = 0; i < _PointTbl.Length; ++i)
-            {
-                var pt = _PointTbl[i];
-                if (pt != null && !pt._HasCapturedInitialLocal)
-                {
-                    pt._LocalScale = pt.transform.localScale;
-                    pt._LocalPosition = pt.transform.localPosition;
-                    pt._LocalRotation = pt.transform.localRotation;
-                    pt._HasCapturedInitialLocal = true;
-                }
-            }
-            if (!gameObject.activeSelf) gameObject.SetActive(true);
-            if (!enabled) enabled = true;
+        public bool ActivateRuntime(bool resetRestDeltaTime)
+        {
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.TryStart(
+                ref host,
+                forceReinit: false,
+                resetRestDeltaTime: resetRestDeltaTime,
+                fromOnEnable: false,
+                deferAutoInitialize: _DeferAutoInitialize);
+            return _runtimeLifecycle.IsActive;
+        }
 
-            _DelayTime = _ResetDelaySeconds;
-            _awaitingEarlyUpdate = true;
+        public bool ForceReinitializeRuntime()
+        {
+            var host = new ControllerRuntimeHost(this);
+            return _runtimeLifecycle.TryStart(
+                ref host,
+                forceReinit: true,
+                resetRestDeltaTime: false,
+                fromOnEnable: false,
+                deferAutoInitialize: _DeferAutoInitialize) == SkirtControllerStartResult.Activated;
+        }
+
+        public void PauseRuntimeForFk()
+        {
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.PauseForFk(ref host);
+            _awaitingEarlyUpdate = false;
             _settledThisFrame = false;
-            InitializeAll();
-            if (_Job.IsInitialized)
-            {
-                SPCRJointDynamicsJobManager.Push(this);
-                _RuntimeActive = true;
-                _hasActivatedOnce = true;
-            }
+        }
+
+        public bool ResumeRuntimeFromFk()
+        {
+            var host = new ControllerRuntimeHost(this);
+            var res = _runtimeLifecycle.ResumeFromFk(ref host, _DeferAutoInitialize);
+            return res == SkirtControllerStartResult.Activated || _runtimeLifecycle.IsActive;
         }
 
         public void DeactivateRuntime()
         {
-            if (_RuntimeActive)
-            {
-                SPCRJointDynamicsJobManager.Pop(this);
-                _RuntimeActive = false;
-            }
-            UninitializeAll();
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.Deactivate(ref host);
+            _awaitingEarlyUpdate = false;
+            _settledThisFrame = false;
         }
 
         public bool RunValidityChecks()
@@ -513,19 +634,47 @@ namespace SPCR
             _Job.SetGravityInPlace(gravity);
         }
 
-        public void SetAllShrinkInPlace(float allShrink)
+        public void SetHorizontalTensionInPlace(float value)
         {
-            _AllShrink = allShrink;
-            if (!_Job.IsInitialized) return;
-            _Job.SetAllShrinkInPlace(allShrink);
+            _HorizontalTension = float.IsNaN(value) || float.IsInfinity(value) ? 0.65f : Mathf.Clamp01(value);
+            _Job.SetHorizontalTensionInPlace(_HorizontalTension);
         }
 
-        public void SetAllStretchInPlace(float allStretch)
+        public void SetHorizontalCompressionInPlace(float value)
         {
-            _AllStretch = allStretch;
-            if (!_Job.IsInitialized) return;
-            _Job.SetAllStretchInPlace(allStretch);
+            _HorizontalCompression = float.IsNaN(value) || float.IsInfinity(value) ? 0.45f : Mathf.Clamp01(value);
+            _Job.SetHorizontalCompressionInPlace(_HorizontalCompression);
         }
+
+        public void SetGrabGlobalTuning(float maxReachScale, int spreadHops)
+        {
+            _GrabMaxReachScale = float.IsNaN(maxReachScale) || float.IsInfinity(maxReachScale)
+                ? 1.05f : Mathf.Clamp(maxReachScale, 1f, 1.3f);
+            _GrabSpreadHops = Mathf.Clamp(spreadHops, 0, 3);
+            _Job.SetGrabGlobalTuning(_GrabMaxReachScale, _GrabSpreadHops);
+        }
+
+        public bool TryGetGrabPinDebugInfo(int slot, out Vector3 rawTarget, out Vector3 resolvedTarget,
+            out bool valid, bool allowPreviousFrame = false)
+        {
+            return _Job.TryGetGrabPinDebugInfo(slot, out rawTarget, out resolvedTarget, out valid, allowPreviousFrame);
+        }
+
+        public int GrabGeneration => _Job.GrabGeneration;
+        public bool HasHeldGrab(int slot) => _Job.HasHeldGrab(slot);
+        public float ContactResidual => _Job.ContactResidual;
+        public float VerticalResidual => _Job.VerticalResidual;
+        public int AngleHitCount => _Job.AngleHitCount;
+        public int AngleFallbackCount => _Job.AngleFallbackCount;
+        public float MaxAngleBefore => _Job.MaxAngleBefore;
+        public float MaxAngleShift => _Job.MaxAngleShift;
+        public float VResAfterRelax => _Job.VResAfterRelax;
+        public float VResAfterRing => _Job.VResAfterRing;
+        public float VResAfterAngle => _Job.VResAfterAngle;
+        public float VResAfterContact => _Job.VResAfterContact;
+        public float MaxReconstructedSpeed => _Job.MaxReconstructedSpeed;
+        public float MovableLimitResidual => _Job.MovableLimitResidual;
+        public float GrabResidual => _Job.GrabResidual;
 
         public void SetPointDynamicsRatio(int Index, float Ratio)
         {
@@ -547,19 +696,24 @@ namespace SPCR
             _RequireWarp = true;
         }
 
-        public void SetGrabPin(int slotIndex, int pointIndex, Vector3 targetPosition, float weight, float releaseHardnessScale)
+        public void SetGrabPin(int slotIndex, int pointIndex, Vector3 targetPosition, float weight, float releaseHardnessScale, int selfHand = 0, int targetId = 0)
         {
             if (slotIndex < 0 || slotIndex >= _grabPins.Length) return;
 
             var pin = new SPCRJointDynamicsJob.GrabPinR();
-            if (pointIndex >= 0 && _PointTbl != null && pointIndex < _PointTbl.Length && _PointTbl[pointIndex] != null)
+            if (pointIndex >= 0 && _PointTbl != null && pointIndex < _PointTbl.Length &&
+                _PointTbl[pointIndex] != null && !_PointTbl[pointIndex]._IsFixed && weight > 0 &&
+                !float.IsInfinity(weight) && !float.IsNaN(releaseHardnessScale) && !float.IsInfinity(releaseHardnessScale))
             {
                 pin.Active = 1;
+                pin.SelfHand = selfHand;
+                pin.TargetId = targetId;
                 pin.PointIndex = pointIndex;
                 pin.TargetPosition = targetPosition;
                 pin.Weight = Mathf.Clamp01(weight);
                 pin.ReleaseHardnessScale = Mathf.Clamp01(releaseHardnessScale);
             }
+            _Job.InvalidatePin(slotIndex, _grabPins[slotIndex], pin);
             _grabPins[slotIndex] = pin;
         }
 
@@ -567,14 +721,27 @@ namespace SPCR
         {
             for (int i = 0; i < _grabPins.Length; ++i)
             {
-                _grabPins[i] = default(SPCRJointDynamicsJob.GrabPinR);
+                SetGrabPin(i, -1, Vector3.zero, 0, 0);
             }
         }
 
         public void SettlePhysics(int overrideSteps = -1)
         {
-            if (!_Job.IsInitialized || _RootTransform == null) return;
+            SettlePhysics(overrideSteps, L1Reason.Explicit);
+        }
 
+        internal void SettlePhysics(int overrideSteps, L1Reason reason)
+        {
+            if (!_Job.IsInitialized || _RootTransform == null) return;
+            if (SkirtPipelineDiagnostics.Enabled)
+            {
+                if (reason == L1Reason.Initial || reason == L1Reason.Explicit) StartClock();
+                _clock.Reasons |= reason;
+                _clock.After = _clock.Seconds = 0;
+                _clock.Steps = 0;
+                BeginTrace(L1Kind.Settle);
+            }
+            if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
             _Job.SetGrabPins(_grabPins);
             _Job.DisableUnbury = _DisableSettleUnbury;
             _Job.Settle(
@@ -582,7 +749,7 @@ namespace SPCR
                 overrideSteps > 0 ? overrideSteps : _SettleSteps,
                 _SettleFlareAngleDeg,
                 _SettleDamping,
-                _ConstraintShrinkLimit < 0.0f ? 1000000.0f : _ConstraintShrinkLimit,
+                1f / (Mathf.Max(15, _StabilizationFrameRate) * Mathf.Max(1, _SubSteps)),
                 _IsEnableSurfaceCollision,
                 _CollisionScale,
                 _Relaxation,
@@ -612,21 +779,13 @@ namespace SPCR
 
         void OnEnable()
         {
-            if (_DeferAutoInitialize && !_hasActivatedOnce) return;
-            if (_RuntimeActive) return;
-
-            if (_hasActivatedOnce)
-            {
-                ActivateRuntime();
-                return;
-            }
-
-            _DelayTime = _ResetDelaySeconds;
-            InitializeAll();
-
-            SPCRJointDynamicsJobManager.Push(this);
-            _RuntimeActive = true;
-            _hasActivatedOnce = true;
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.TryStart(
+                ref host,
+                forceReinit: false,
+                resetRestDeltaTime: false,
+                fromOnEnable: true,
+                deferAutoInitialize: _DeferAutoInitialize);
         }
 
         void OnDisable()
@@ -656,13 +815,20 @@ namespace SPCR
 
         public void GetCurrentBoneTransform()
         {
-            if (!isActiveAndEnabled || _awaitingEarlyUpdate) return;
+            if (!isActiveAndEnabled) return;
+            if (SkirtPipelineDiagnostics.Enabled) StartClock();
+            if (_awaitingEarlyUpdate)
+            {
+                if (SkirtPipelineDiagnostics.Enabled) RecordSkip(L1Reason.Early);
+                return;
+            }
 
             float DeltaTime = Time.deltaTime * _TimeScale;
             if (!_UseExactCaptureStep || Time.captureFramerate <= 0)
             {
                 DeltaTime = Mathf.Min(DeltaTime, Mathf.Max(0.01f, _MaxDeltaTime));
             }
+            if (SkirtPipelineDiagnostics.Enabled) _clock.Accept(_clock.Scaled, DeltaTime);
             _RestDeltaTime += DeltaTime;
 
             switch (_eFade)
@@ -693,10 +859,11 @@ namespace SPCR
                 if (_DelayTime <= 0.0f)
                 {
                     CreationConstraintTable();
-                    _Job.Reset(_ConstraintTable, _RootTransform.localToWorldMatrix);
+                    _Job.Reset(_ConstraintTable, _grabPins);
                 }
                 else
                 {
+                    if (SkirtPipelineDiagnostics.Enabled) RecordSkip(L1Reason.Delay);
                     return;
                 }
             }
@@ -727,6 +894,8 @@ namespace SPCR
 
             int subStepCount;
             float procTime;
+            float available = _RestDeltaTime;
+            int requested = 0;
             if (_UseExactCaptureStep && Time.captureFramerate > 0)
             {
                 float frameDt = Time.deltaTime * _TimeScale;
@@ -738,13 +907,15 @@ namespace SPCR
                 }
                 else
                 {
-                    subStepCount = Mathf.Clamp(Mathf.RoundToInt(frameDt / fixedSubStep), 1, Mathf.Max(8, maxSubSteps));
+                    requested = Mathf.RoundToInt(frameDt / fixedSubStep);
+                    subStepCount = Mathf.Clamp(requested, 1, Mathf.Max(8, maxSubSteps));
                     procTime = frameDt;
                 }
             }
             else
             {
                 subStepCount = Mathf.FloorToInt(_RestDeltaTime / fixedSubStep);
+                requested = subStepCount;
                 if (subStepCount > maxSubSteps)
                 {
                     subStepCount = maxSubSteps;
@@ -764,6 +935,8 @@ namespace SPCR
             }
 
             bool isStepPaused = _IsPaused || procTime <= 0.0f;
+            if (SkirtPipelineDiagnostics.Enabled)
+                _clock.Process(requested, subStepCount, available, procTime, _RestDeltaTime);
 
             if (!isStepPaused)
             {
@@ -777,25 +950,26 @@ namespace SPCR
                 }
                 _CollisionScale = Mathf.Clamp01(_CollisionScale);
             }
+            if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
 
-            if (!isStepPaused && _AutoSettleOnPoseSnap && (_RequireWarp || _Job.DetectPoseSnap(_RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg)))
+            L1Reason snap = L1Reason.Warp;
+            if (!isStepPaused && _AutoSettleOnPoseSnap && (_RequireWarp || _Job.DetectPoseSnap(
+                _RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg, out snap)))
             {
-                SettlePhysics();
+                SettlePhysics(-1, snap);
                 _settledThisFrame = true;
                 return;
             }
 
-            if (_pendingConstraintLengthRefresh)
+            if (SkirtPipelineDiagnostics.Enabled)
             {
-                _pendingConstraintLengthRefresh = false;
-                RefreshConstraintLengthsInPlace();
+                if (snap == L1Reason.Cooldown) _clock.Reasons |= snap;
+                BeginTrace(L1Kind.Normal);
             }
-
             _Job.Simulation(
                 _RootTransform,
                 _RequireWarp ? 0.0f : _RootSlideLimit * procTime,
                 _RequireWarp ? 0.0f : _RootRotateLimit * procTime,
-                _ConstraintShrinkLimit < 0.0f ? 1000000.0f : _ConstraintShrinkLimit,
                 isStepPaused ? 0.0f : procTime,
                 subStepCount,
                 _WindForce,
@@ -864,14 +1038,14 @@ namespace SPCR
                 points[i].GravityScale = gravityScale;
                 points[i].WindForceScale = _WindForceScaleCurve.Evaluate(rate) * rate;
                 points[i].FrictionScale = _FrictionCurve.Evaluate(rate);
-                points[i].SliderJointLength = _SliderJointLengthCurve.Evaluate(rate);
                 points[i].FakeWavePower = _FakeWavePowerCurve.Evaluate(rate);
                 points[i].FakeWaveFreq = _FakeWaveFreqCurve.Evaluate(rate);
                 points[i].BoneAxis = src._BoneAxis;
                 Transform parentTr = src._RefParentPoint != null ? src._RefParentPoint.transform : src.transform.parent;
-                points[i].Position = src.transform.position;
-                points[i].Direction = parentTr != null ? (parentTr.position - src.transform.position) : Vector3.down;
-                points[i].ParentLength = points[i].Direction.magnitude;
+                points[i].Position = _restPosScratch[i];
+                points[i].Direction = src._RefParentPoint != null
+                    ? _restPosScratch[src._RefParentPoint._Index] - _restPosScratch[i] : Vector3.down;
+                points[i].ParentLength = _parentLenScratch[i];
                 points[i].PointRadius = src._PointRadius;
                 points[i].LimitPower = Mathf.Clamp01(_LimitPowerCurve.Evaluate(rate));
                 bool singular = HasNearZeroScale(src.transform.lossyScale) ||
@@ -885,36 +1059,15 @@ namespace SPCR
                 points[i].MovableLimitIndex = -1;
                 points[i].MovableLimitRadius = src._MovableLimitRadius;
 
-                float allShrinkCurve = _AllShrinkScaleCurve.Evaluate(rate);
-                float allStretchCurve = _AllStretchScaleCurve.Evaluate(rate);
-                var AllShrinkScale = _AllShrink * allShrinkCurve;
-                var AllStretchScale = _AllStretch * allStretchCurve;
-
-                points[i].AllShrinkScale = allShrinkCurve;
-                points[i].AllStretchScale = allStretchCurve;
-                points[i].AllShrinkMask =
-                    (_IsAllStructuralShrinkVertical ? SPCRJointDynamicsJob.AllStructuralVertical : 0) |
-                    (_IsAllStructuralShrinkHorizontal ? SPCRJointDynamicsJob.AllStructuralHorizontal : 0) |
-                    (_IsAllShearShrink ? SPCRJointDynamicsJob.AllShear : 0) |
-                    (_IsAllBendingShrinkVertical ? SPCRJointDynamicsJob.AllBendingVertical : 0) |
-                    (_IsAllBendingShrinkHorizontal ? SPCRJointDynamicsJob.AllBendingHorizontal : 0);
-                points[i].AllStretchMask =
-                    (_IsAllStructuralStretchVertical ? SPCRJointDynamicsJob.AllStructuralVertical : 0) |
-                    (_IsAllStructuralStretchHorizontal ? SPCRJointDynamicsJob.AllStructuralHorizontal : 0) |
-                    (_IsAllShearStretch ? SPCRJointDynamicsJob.AllShear : 0) |
-                    (_IsAllBendingStretchVertical ? SPCRJointDynamicsJob.AllBendingVertical : 0) |
-                    (_IsAllBendingStretchHorizontal ? SPCRJointDynamicsJob.AllBendingHorizontal : 0);
-
-                points[i].StructuralShrinkVertical = _IsAllStructuralShrinkVertical ? AllShrinkScale : _StructuralShrinkVertical * _StructuralShrinkVerticalScaleCurve.Evaluate(rate);
-                points[i].StructuralStretchVertical = _IsAllStructuralStretchVertical ? AllStretchScale : _StructuralStretchVertical * _StructuralStretchVerticalScaleCurve.Evaluate(rate);
-                points[i].StructuralShrinkHorizontal = _IsAllStructuralShrinkHorizontal ? AllShrinkScale : _StructuralShrinkHorizontal * _StructuralShrinkHorizontalScaleCurve.Evaluate(rate);
-                points[i].StructuralStretchHorizontal = _IsAllStructuralStretchHorizontal ? AllStretchScale : _StructuralStretchHorizontal * _StructuralStretchHorizontalScaleCurve.Evaluate(rate);
-                points[i].ShearShrink = _IsAllShearShrink ? AllShrinkScale : _ShearShrink * _ShearShrinkScaleCurve.Evaluate(rate);
-                points[i].ShearStretch = _IsAllShearStretch ? AllStretchScale : _ShearStretch * _ShearStretchScaleCurve.Evaluate(rate);
-                points[i].BendingShrinkVertical = _IsAllBendingShrinkVertical ? AllShrinkScale : _BendingShrinkVertical * _BendingShrinkVerticalScaleCurve.Evaluate(rate);
-                points[i].BendingStretchVertical = _IsAllBendingStretchVertical ? AllStretchScale : _BendingStretchVertical * _BendingStretchVerticalScaleCurve.Evaluate(rate);
-                points[i].BendingShrinkHorizontal = _IsAllBendingShrinkHorizontal ? AllShrinkScale : _BendingShrinkHorizontal * _BendingShrinkHorizontalScaleCurve.Evaluate(rate);
-                points[i].BendingStretchHorizontal = _IsAllBendingStretchHorizontal ? AllStretchScale : _BendingStretchHorizontal * _BendingStretchHorizontalScaleCurve.Evaluate(rate);
+                points[i].HorizontalTension = _HorizontalTension;
+                points[i].HorizontalCompression = _HorizontalCompression;
+                points[i].ShearStiffness = _ShearStiffness;
+                points[i].BendingVertical = _BendingVertical;
+                points[i].BendingHorizontal = _BendingHorizontal;
+                points[i].VerticalStiffness = _VerticalStiffness;
+                float slack = _HorizontalSlackCurve.Evaluate(rate);
+                points[i].HorizontalSlack = float.IsNaN(slack) || float.IsInfinity(slack)
+                    ? 0.015f * rate : Mathf.Clamp(slack, 0f, 0.20f);
             }
 
             for (int i = 0; i < _PointTbl.Length; ++i)
@@ -948,56 +1101,111 @@ namespace SPCR
         private float[] _parentLenScratch;
         private Vector3[] _savedLocalPosScratch;
         private Quaternion[] _savedLocalRotScratch;
+        private Transform[] _savedTransforms;
 
         public void RequestRefreshConstraintLengths()
         {
             _pendingConstraintLengthRefresh = true;
         }
 
-        public void RefreshConstraintLengthsInPlace()
+        void EnsureRestScratch(int n)
         {
-            if (!HasValidPoints() || !_Job.IsInitialized) return;
-            int n = _PointTbl.Length;
             if (_restPosScratch == null || _restPosScratch.Length != n)
             {
                 _restPosScratch = new Vector3[n];
                 _parentLenScratch = new float[n];
                 _savedLocalPosScratch = new Vector3[n];
                 _savedLocalRotScratch = new Quaternion[n];
+                _savedTransforms = new Transform[n];
             }
+        }
 
-            for (int i = 0; i < n; ++i)
+        void WithRestPose(bool rebuild)
+        {
+            _Job.WaitInitialize();
+            var original = _PointTbl;
+            int n = original != null ? original.Length : 0;
+            EnsureRestScratch(n);
+            var positions = _savedLocalPosScratch;
+            var rotations = _savedLocalRotScratch;
+            var savedTransforms = _savedTransforms;
+            int saved = 0;
+            try
             {
-                var pt = _PointTbl[i];
-                if (pt == null || pt._IsFixed) continue;
-                var tr = pt.transform;
-                _savedLocalPosScratch[i] = tr.localPosition;
-                _savedLocalRotScratch[i] = tr.localRotation;
-                tr.localPosition = pt._LocalPosition;
-                tr.localRotation = pt._LocalRotation;
+                for (int i = 0; i < n; ++i)
+                {
+                    var pt = original[i];
+                    if (pt == null || pt._IsFixed || !pt._HasCapturedInitialLocal) continue;
+                    var tr = pt.transform;
+                    positions[saved] = tr.localPosition;
+                    rotations[saved] = tr.localRotation;
+                    savedTransforms[saved++] = tr;
+                    tr.localPosition = pt._LocalPosition;
+                    tr.localRotation = pt._LocalRotation;
+                }
+                if (rebuild) BuildJointConnection();
+                if (HasValidPoints()) CaptureRest();
             }
+            finally
+            {
+                for (int i = 0; i < saved; ++i)
+                {
+                    var tr = savedTransforms[i];
+                    savedTransforms[i] = null;
+                    if (tr == null) continue;
+                    tr.localPosition = positions[i];
+                    tr.localRotation = rotations[i];
+                }
+            }
+        }
 
+        void SyncLengths(SPCRJointDynamicsConstraint[] edges)
+        {
+            for (int i = 0; i < edges.Length; ++i)
+            {
+                var edge = edges[i];
+                edge._Length = (_restPosScratch[edge._PointA._Index] - _restPosScratch[edge._PointB._Index]).magnitude;
+            }
+        }
+
+        void CaptureRest()
+        {
+            int n = _PointTbl.Length;
+            EnsureRestScratch(n);
             for (int i = 0; i < n; ++i)
             {
                 var pt = _PointTbl[i];
                 if (pt == null) continue;
                 var tr = pt.transform;
-                Transform parentTr = pt._RefParentPoint != null ? pt._RefParentPoint.transform : tr.parent;
-                Vector3 pos = tr.position;
-                _restPosScratch[i] = pos;
-                _parentLenScratch[i] = parentTr != null ? (parentTr.position - pos).magnitude : 1.0f;
+                _restPosScratch[i] = tr.position;
             }
-
             for (int i = 0; i < n; ++i)
             {
-                var pt = _PointTbl[i];
-                if (pt == null || pt._IsFixed) continue;
-                var tr = pt.transform;
-                tr.localPosition = _savedLocalPosScratch[i];
-                tr.localRotation = _savedLocalRotScratch[i];
+                var parent = _PointTbl[i]._RefParentPoint;
+                _parentLenScratch[i] = parent != null
+                    ? (_restPosScratch[parent._Index] - _restPosScratch[i]).magnitude : 0f;
             }
+            SyncLengths(_ConstraintsStructuralVertical);
+            SyncLengths(_ConstraintsStructuralHorizontal);
+            SyncLengths(_ConstraintsShear);
+            SyncLengths(_ConstraintsBendingVertical);
+            SyncLengths(_ConstraintsBendingHorizontal);
+            ++_restGeneration;
+            if (_ConstraintTable != null)
+            {
+                var flat = _ConstraintTable.Edges;
+                for (int i = 0; i < flat.Length; ++i)
+                    flat[i].Length = (_restPosScratch[flat[i].IndexA] - _restPosScratch[flat[i].IndexB]).magnitude;
+                _ConstraintTable.RestGeneration = _restGeneration;
+            }
+            if (_Job.IsInitialized && _Job.PointCount == n)
+                _Job.RefreshConstraintLengths(_restPosScratch, _parentLenScratch, _restGeneration);
+            _pendingConstraintLengthRefresh = false;
+        }
 
-            _Job.RefreshConstraintLengths(_restPosScratch, _parentLenScratch);
+        public void RefreshConstraintLengthsInPlace()
+        {
+            if (HasValidPoints() && _Job.IsInitialized) WithRestPose(false);
         }
 
         public void RefreshRuntimeParametersInPlace()
@@ -1009,26 +1217,28 @@ namespace SPCR
             _Job.UpdateRuntimeParameters(points, GetAnglesConfig(), _ConstraintTable);
         }
 
-        void InitializeAll()
+        bool TryInitializeJobCore()
         {
-            if (!HasValidPoints() || _RootTransform == null) return;
+            if (!HasValidPoints() || _RootTransform == null) return false;
 
             for (int i = 0; i < _PointTbl.Length; ++i)
             {
                 var pt = _PointTbl[i];
-                if (pt == null) return;
+                if (pt == null) return false;
                 pt.transform.localPosition = pt._LocalPosition;
                 pt.transform.localRotation = pt._LocalRotation;
             }
 
+            CreationConstraintTable();
+            CaptureRest();
             var MovableLimitTargets = new List<Transform>(_PointTbl.Length);
             var PointTransforms = new Transform[_PointTbl.Length];
             var Points = BuildPointDataArray(PointTransforms, MovableLimitTargets);
-            if (Points == null) return;
+            if (Points == null) return false;
 
-            CreationConstraintTable();
+            SetGrabGlobalTuning(_GrabMaxReachScale, _GrabSpreadHops);
 
-            if (!_Job.Initialize(
+            return _Job.Initialize(
                 _RootTransform,
                 Points,
                 PointTransforms,
@@ -1038,19 +1248,19 @@ namespace SPCR
                 _PointGrabberTbl,
                 _PlaneLimitterTbl,
                 SurfaceFacePoints,
-                GetAnglesConfig()))
-            {
-                enabled = false;
-            }
+                GetAnglesConfig()) && _Job.IsInitialized;
+        }
 
-            _RestDeltaTime += Time.deltaTime * _TimeScale;
-
+        void ResetActivationTimingState()
+        {
             _eFade = eFade.None;
             _FadeSec = 0.0f;
             _FadeSecLength = 0.0f;
             _FadeBlendRatio = 0.0f;
 
             _DelayTime = _ResetDelaySeconds;
+            _awaitingEarlyUpdate = true;
+            _settledThisFrame = false;
         }
 
         void UninitializeAll()
@@ -1159,7 +1369,9 @@ namespace SPCR
             }
         }
 
-        public void UpdateJointConnection()
+        public void UpdateJointConnection() => WithRestPose(true);
+
+        void BuildJointConnection()
         {
             if (_RootPointTbl == null || _RootPointTbl.Length == 0)
             {
@@ -1170,7 +1382,7 @@ namespace SPCR
                 _ConstraintsBendingVertical = new SPCRJointDynamicsConstraint[0];
                 _ConstraintsBendingHorizontal = new SPCRJointDynamicsConstraint[0];
                 _surfaceFacePoints = new SPCRJointDynamicsSurfaceFace[0];
-                _ConstraintTable = new SPCRJointDynamicsJob.Constraint[0][];
+                _ConstraintTable = null;
                 return;
             }
             foreach (var root in _RootPointTbl)
@@ -1326,29 +1538,7 @@ namespace SPCR
             CreationConstraintTable();
         }
 
-        public void UpdateJointDistance()
-        {
-            for (int i = 0; i < _ConstraintsStructuralVertical.Length; ++i)
-            {
-                _ConstraintsStructuralVertical[i].UpdateLength();
-            }
-            for (int i = 0; i < _ConstraintsStructuralHorizontal.Length; ++i)
-            {
-                _ConstraintsStructuralHorizontal[i].UpdateLength();
-            }
-            for (int i = 0; i < _ConstraintsShear.Length; ++i)
-            {
-                _ConstraintsShear[i].UpdateLength();
-            }
-            for (int i = 0; i < _ConstraintsBendingVertical.Length; ++i)
-            {
-                _ConstraintsBendingVertical[i].UpdateLength();
-            }
-            for (int i = 0; i < _ConstraintsBendingHorizontal.Length; ++i)
-            {
-                _ConstraintsBendingHorizontal[i].UpdateLength();
-            }
-        }
+        public void UpdateJointDistance() => WithRestPose(false);
 
         public void StretchBoneLength(float BoneStretchScale)
         {
@@ -1545,16 +1735,8 @@ namespace SPCR
 
         public void ImmediateParameterReflection()
         {
-            if (!HasValidPoints()) return;
-            if (_RuntimeActive)
-            {
-                ActivateRuntime();
-            }
-            else
-            {
-                UninitializeAll();
-                InitializeAll();
-            }
+            var host = new ControllerRuntimeHost(this);
+            _runtimeLifecycle.ReflectParametersImmediate(ref host, _DeferAutoInitialize);
         }
 
         public void ResetPhysics(float Delay, bool RebuildParameter = false)
@@ -1573,7 +1755,7 @@ namespace SPCR
                 if (_Job.IsInitialized && _RootTransform != null)
                 {
                     CreationConstraintTable();
-                    _Job.Reset(_ConstraintTable, _RootTransform.localToWorldMatrix);
+                    _Job.Reset(_ConstraintTable, _grabPins);
                 }
             }
             else
@@ -1801,120 +1983,59 @@ namespace SPCR
             }
         }
 
-        bool FindSameIndexInList(List<SPCRJointDynamicsJob.Constraint> list, SPCRJointDynamicsJob.Constraint constraint)
+        static void AppendBlock(List<SPCRJointDynamicsJob.Constraint> flat,
+            SPCRJointDynamicsConstraint[] source, bool compute, float stiffness, bool collide = false, float compression = 0f)
         {
-            for (int i = 0; i < list.Count; ++i)
+            int start = flat.Count;
+            for (int i = 0; i < source.Length; ++i)
             {
-                if (list[i].IndexA == constraint.IndexA) return true;
-                if (list[i].IndexA == constraint.IndexB) return true;
-                if (list[i].IndexB == constraint.IndexA) return true;
-                if (list[i].IndexB == constraint.IndexB) return true;
-            }
-            return false;
-        }
-
-        void PushConstraintTable(List<List<SPCRJointDynamicsJob.Constraint>> ListTable, SPCRJointDynamicsJob.Constraint constraint)
-        {
-            for (int i = 0; i < ListTable.Count; ++i)
-            {
-                var table = ListTable[i];
-                if (!FindSameIndexInList(table, constraint))
+                var edge = source[i];
+                int a = edge._PointA._Index, b = edge._PointB._Index;
+                var kind = (Xpbd.Kind)edge._Type;
+                if (a == b || !Xpbd.EvaluateConstraintInclusion(kind, compute,
+                    edge._PointA._IsFixed && edge._PointB._IsFixed, stiffness, compression, collide,
+                    out _, out bool collision)) continue;
+                var pair = new Xpbd.Edge(a, b);
+                int j = start;
+                for (; j < flat.Count; ++j)
+                    if (pair.IsDuplicate(kind, new Xpbd.Edge(flat[j].IndexA, flat[j].IndexB), kind)) break;
+                if (j != flat.Count) continue;
+                flat.Add(new SPCRJointDynamicsJob.Constraint
                 {
-                    table.Add(constraint);
-                    return;
-                }
-            }
-
-            {
-                var list = new List<SPCRJointDynamicsJob.Constraint>();
-                list.Add(constraint);
-                ListTable.Add(list);
+                    Type = edge._Type, IndexA = a, IndexB = b, Length = edge._Length,
+                    IsCollision = collision ? 1 : 0
+                });
             }
         }
 
         void CreationConstraintTable()
         {
-            var ConstraintTable = new List<List<SPCRJointDynamicsJob.Constraint>>();
-
-            if (_IsComputeBendingHorizontal)
+            var flat = new List<SPCRJointDynamicsJob.Constraint>();
+            AppendBlock(flat, _ConstraintsBendingHorizontal, _IsComputeBendingHorizontal, _BendingHorizontal);
+            AppendBlock(flat, _ConstraintsBendingVertical, _IsComputeBendingVertical, _BendingVertical);
+            AppendBlock(flat, _ConstraintsShear, _IsComputeShear, _ShearStiffness, _IsCollideShear);
+            AppendBlock(flat, _ConstraintsStructuralHorizontal, _IsComputeStructuralHorizontal,
+                _HorizontalTension, _IsCollideStructuralHorizontal, _HorizontalCompression);
+            int nonVerticalCount = flat.Count;
+            // The vertical source is already in root order and parent-first DFS order.
+            AppendBlock(flat, _ConstraintsStructuralVertical, _IsComputeStructuralVertical,
+                _VerticalStiffness, _IsCollideStructuralVertical);
+            var roots = new int[_RootPointTbl.Length];
+            for (int i = 0; i < roots.Length; ++i) roots[i] = _RootPointTbl[i]._Index;
+            var horizontal = new Xpbd.Edge[_ConstraintsStructuralHorizontal.Length];
+            for (int i = 0; i < horizontal.Length; ++i)
             {
-                foreach (var src in _ConstraintsBendingHorizontal)
-                {
-                    PushConstraintTable(ConstraintTable, new SPCRJointDynamicsJob.Constraint()
-                    {
-                        Type = src._Type,
-                        IndexA = src._PointA._Index,
-                        IndexB = src._PointB._Index,
-                        Length = src._Length,
-                        IsCollision = 0,
-                    });
-                }
+                var h = _ConstraintsStructuralHorizontal[i];
+                horizontal[i] = new Xpbd.Edge(h._PointA._Index, h._PointB._Index);
             }
-            if (_IsComputeBendingVertical)
+            _ConstraintTable = new SPCRJointDynamicsJob.ConstraintTable
             {
-                foreach (var src in _ConstraintsBendingVertical)
-                {
-                    PushConstraintTable(ConstraintTable, new SPCRJointDynamicsJob.Constraint()
-                    {
-                        Type = src._Type,
-                        IndexA = src._PointA._Index,
-                        IndexB = src._PointB._Index,
-                        Length = src._Length,
-                        IsCollision = 0,
-                    });
-                }
-            }
-            if (_IsComputeShear)
-            {
-                var IsCollide = _IsEnableSurfaceCollision || _IsCollideShear;
-                foreach (var src in _ConstraintsShear)
-                {
-                    PushConstraintTable(ConstraintTable, new SPCRJointDynamicsJob.Constraint()
-                    {
-                        Type = src._Type,
-                        IndexA = src._PointA._Index,
-                        IndexB = src._PointB._Index,
-                        Length = src._Length,
-                        IsCollision = (!(src._PointA._IsFixed && src._PointB._IsFixed) && IsCollide) ? 1 : 0,
-                    });
-                }
-            }
-            if (_IsComputeStructuralHorizontal)
-            {
-                var IsCollide = _IsEnableSurfaceCollision || _IsCollideStructuralHorizontal;
-                foreach (var src in _ConstraintsStructuralHorizontal)
-                {
-                    PushConstraintTable(ConstraintTable, new SPCRJointDynamicsJob.Constraint()
-                    {
-                        Type = src._Type,
-                        IndexA = src._PointA._Index,
-                        IndexB = src._PointB._Index,
-                        Length = src._Length,
-                        IsCollision = (!(src._PointA._IsFixed && src._PointB._IsFixed) && IsCollide) ? 1 : 0,
-                    });
-                }
-            }
-            if (_IsComputeStructuralVertical)
-            {
-                var IsCollide = _IsEnableSurfaceCollision || _IsCollideStructuralVertical;
-                foreach (var src in _ConstraintsStructuralVertical)
-                {
-                    PushConstraintTable(ConstraintTable, new SPCRJointDynamicsJob.Constraint()
-                    {
-                        Type = src._Type,
-                        IndexA = src._PointA._Index,
-                        IndexB = src._PointB._Index,
-                        Length = src._Length,
-                        IsCollision = (!(src._PointA._IsFixed && src._PointB._IsFixed) && IsCollide) ? 1 : 0,
-                    });
-                }
-            }
-
-            _ConstraintTable = new SPCRJointDynamicsJob.Constraint[ConstraintTable.Count][];
-            for (int i = 0; i < ConstraintTable.Count; ++i)
-            {
-                _ConstraintTable[i] = ConstraintTable[i].ToArray();
-            }
+                Edges = flat.ToArray(), NonVerticalCount = nonVerticalCount,
+                Horizontal = horizontal, Roots = roots, Loop = _IsLoopRootPoints,
+                ComputeHorizontal = _IsComputeStructuralHorizontal,
+                Rigid = _IsComputeStructuralVertical && _VerticalStiffness >= 1f,
+                RestGeneration = _restGeneration
+            };
         }
 
         void CreateSurfaceFace(SPCRJointDynamicsPoint PointA, SPCRJointDynamicsPoint PointB, ref List<SPCRJointDynamicsSurfaceFace> faceList)

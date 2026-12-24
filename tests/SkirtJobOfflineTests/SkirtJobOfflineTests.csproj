@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsTestProject>true</IsTestProject>
+    <AssemblyName>SkirtJobOfflineTests</AssemblyName>
+  </PropertyGroup>
+
+  <Target Name="AppendOfflineJobDefines" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <DefineConstants>$(DefineConstants);KK;SPCRSKIRT_OFFLINE_TEST</DefineConstants>
+    </PropertyGroup>
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="UnityJobStubs.cs" />
+    <Compile Include="JobTestInspector.cs" />
+    <Compile Include="JobOfflineVerification.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtXpbdSolverLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
+  </ItemGroup>
+</Project>

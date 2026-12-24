@@ -116,12 +116,15 @@ namespace SPCRSkirt.UI
         private const float WeightCleanupDebounceSec = 0.15f;
         private bool _weightCleanupApplyPending;
         private float _weightCleanupPendingTime;
+        private int _weightCleanupGeneration;
+        private SPCRSkirtConfig _weightCleanupConfig;
         private SpcrSkirtCharaController _weightCleanupPendingTarget;
 
         private SpcrSkirtCharaController _lastTarget;
         private OCIChar _timelineOci;
         private SpcrSkirtCharaController _timelineOciOwner;
         private readonly Dictionary<string, string> _numericBuffers = new Dictionary<string, string>();
+        private int _presetRevision;
         private readonly Dictionary<string, SPCRSkirtConfig> _presetBaselineCache = new Dictionary<string, SPCRSkirtConfig>(StringComparer.Ordinal);
         private readonly SPCRSkirtConfig _defaultConfigBaseline = new SPCRSkirtConfig();
 
@@ -209,9 +212,11 @@ namespace SPCRSkirt.UI
             var pending = _weightCleanupPendingTarget;
             _weightCleanupApplyPending = false;
             _weightCleanupPendingTarget = null;
-            if (pending != null)
+            var original = _weightCleanupConfig;
+            _weightCleanupConfig = null;
+            if (pending != null && pending.Outfit.CanFlush(_weightCleanupGeneration, original, pending.Config))
             {
-                pending.ApplyParametersInPlace();
+                pending.ApplyParametersInPlace(false);
             }
         }
 
@@ -942,7 +947,7 @@ namespace SPCRSkirt.UI
 
             // 署名（Type/Key/SubPath）が変わるためロック／解決グループ／キャッシュを即リセットし再解決させる。
             target.ResetGrabSlotLock(_grabPickSlot);
-            target.ApplyParametersInPlace();
+            target.CommitManualEdit();
 
             string subSuffix = string.IsNullOrEmpty(newSubPath) ? string.Empty : " [" + newSubPath + "]";
             _grabPickStatus = Loc.F("grab.pick.captured", "Captured {0} #{1}{2}.", GrabTargetLabel(newType), newKey, subSuffix);
@@ -1065,6 +1070,12 @@ namespace SPCRSkirt.UI
         protected override void DrawContents()
         {
             var target = ResolveAndSyncTarget();
+            if (_presetRevision != PresetManager.Revision)
+            {
+                _presetRevision = PresetManager.Revision;
+                _presetBaselineCache.Clear();
+                InvalidateScratchPhysics();
+            }
 
             if (target == null)
             {
@@ -1122,12 +1133,13 @@ namespace SPCRSkirt.UI
                 return;
             }
 
-            // Keep current _selectedSlotKey as long as it exists in DetectedSkirtSlots
+            // Keep current _selectedSlotKey as long as it exists in DetectedSkirtSlots and is Include-permitted
             // (so selecting an unassigned slot in the Assign tab does not snap back).
             if (!string.IsNullOrEmpty(_selectedSlotKey))
             {
                 for (int i = 0; i < slots.Count; i++)
                 {
+                    if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                     if (string.Equals(slots[i].SlotKey, _selectedSlotKey, StringComparison.Ordinal))
                     {
                         return;
@@ -1138,6 +1150,7 @@ namespace SPCRSkirt.UI
             // Pick first slot belonging to _selectedGroupId, or empty if group currently has 0 slots
             for (int i = 0; i < slots.Count; i++)
             {
+                if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                 string gid = cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId);
                 if (string.Equals(gid, _selectedGroupId, StringComparison.Ordinal))
                 {
@@ -1190,7 +1203,7 @@ namespace SPCRSkirt.UI
                 if (nextEnabled != target.Config.Enabled)
                 {
                     target.Config.Enabled = nextEnabled;
-                    target.ApplyParametersInPlace();
+                    target.CommitManualEdit(nextEnabled ? ManualAction.Enable : ManualAction.Edit);
                 }
                 GUILayout.Space(6f);
             }
@@ -1300,10 +1313,10 @@ namespace SPCRSkirt.UI
                         return;
                     }
                     string xml = File.ReadAllText(selectedPath);
-                    var loaded = SPCRSkirtConfig.FromXml(xml);
-                    if (loaded == null)
+                    if (!SPCRSkirtConfig.TryParseXml(xml, out var loaded, out var status, out var version, out var detail))
                     {
-                        _statusMessage = Loc.T("status.importInvalidSchema", "Failed to import XML (invalid or unsupported schema < v13).");
+                        _statusMessage = Loc.T("status.importInvalidSchema", "Only v14 is supported. Settings unchanged.")
+                            + " " + status + " (v" + version + ") " + detail;
                         return;
                     }
 
@@ -1311,7 +1324,7 @@ namespace SPCRSkirt.UI
                     // 外部 3 種の Key/SubPath を -1/"" へサニタイズしてから適用する（Type/Weight 等は維持）。
                     int unlinkedExternal = loaded.SanitizeOrphanExternalGrabTargets();
 
-                    target.ApplyConfigAndRebuild(loaded);
+                    target.RebuildManualEdit(loaded, ManualAction.ImportXml);
                     _selectedGroupId = PhysicsGroupIds.Default;
                     _selectedSlotKey = string.Empty;
                     SyncTextBuffers(target);
@@ -2090,8 +2103,9 @@ namespace SPCRSkirt.UI
             dst.HardnessCurve = src.HardnessCurve?.Clone() ?? CurveDto.Linear(3f, 0.15f);
             dst.ResistanceCurve = src.ResistanceCurve?.Clone() ?? CurveDto.Linear(1f, 5f);
             dst.Gravity.Y = src.Gravity != null ? src.Gravity.Y : -9.8f;
-            dst.AllShrink = src.AllShrink;
-            dst.AllStretch = src.AllStretch;
+            dst.HorizontalTension = src.HorizontalTension;
+            dst.HorizontalCompression = src.HorizontalCompression;
+            dst.ShearStiffness = src.ShearStiffness;
             dst.PointRadius = src.PointRadius;
             dst.IsEnableSurfaceCollision = src.IsEnableSurfaceCollision;
             dst.LoopMode = src.LoopMode;
@@ -2114,7 +2128,6 @@ namespace SPCRSkirt.UI
             dst.BlendRatio = src.BlendRatio;
             dst.RootSlideLimit = src.RootSlideLimit;
             dst.RootRotateLimit = src.RootRotateLimit;
-            dst.ConstraintShrinkLimit = src.ConstraintShrinkLimit;
             dst.ResetDelaySeconds = src.ResetDelaySeconds;
             if (src.Gravity != null)
             {
@@ -2130,9 +2143,7 @@ namespace SPCRSkirt.UI
             dst.GravityScaleCurve = src.GravityScaleCurve?.Clone() ?? CurveDto.Constant(1f);
             dst.WindForceScaleCurve = src.WindForceScaleCurve?.Clone() ?? CurveDto.Constant(1f);
             dst.FrictionCurve = src.FrictionCurve?.Clone() ?? CurveDto.Constant(0.7f);
-            dst.SliderJointLengthCurve = src.SliderJointLengthCurve?.Clone() ?? CurveDto.Constant(0f);
-            dst.AllShrinkScaleCurve = src.AllShrinkScaleCurve?.Clone() ?? CurveDto.Linear(0.8f, 0.7f);
-            dst.AllStretchScaleCurve = src.AllStretchScaleCurve?.Clone() ?? CurveDto.Linear(0.8f, 0.7f);
+            dst.HorizontalSlackCurve = src.HorizontalSlackCurve?.Clone() ?? CurveDto.Linear(0f, 0.015f);
         }
 
         private static void CopySection_Constraints(SPCRSkirtConfig src, SPCRSkirtConfig dst)
@@ -2143,26 +2154,9 @@ namespace SPCRSkirt.UI
             dst.RingAntiTwist = src.RingAntiTwist;
             dst.IsComputeBendingVertical = src.IsComputeBendingVertical;
             dst.IsComputeBendingHorizontal = src.IsComputeBendingHorizontal;
-            dst.StructuralShrinkVertical = src.StructuralShrinkVertical;
-            dst.StructuralStretchVertical = src.StructuralStretchVertical;
-            dst.StructuralShrinkHorizontal = src.StructuralShrinkHorizontal;
-            dst.StructuralStretchHorizontal = src.StructuralStretchHorizontal;
-            dst.ShearShrink = src.ShearShrink;
-            dst.ShearStretch = src.ShearStretch;
-            dst.BendingShrinkVertical = src.BendingShrinkVertical;
-            dst.BendingStretchVertical = src.BendingStretchVertical;
-            dst.BendingShrinkHorizontal = src.BendingShrinkHorizontal;
-            dst.BendingStretchHorizontal = src.BendingStretchHorizontal;
-            dst.IsAllStructuralShrinkVertical = src.IsAllStructuralShrinkVertical;
-            dst.IsAllStructuralStretchVertical = src.IsAllStructuralStretchVertical;
-            dst.IsAllStructuralShrinkHorizontal = src.IsAllStructuralShrinkHorizontal;
-            dst.IsAllStructuralStretchHorizontal = src.IsAllStructuralStretchHorizontal;
-            dst.IsAllShearShrink = src.IsAllShearShrink;
-            dst.IsAllShearStretch = src.IsAllShearStretch;
-            dst.IsAllBendingShrinkVertical = src.IsAllBendingShrinkVertical;
-            dst.IsAllBendingStretchVertical = src.IsAllBendingStretchVertical;
-            dst.IsAllBendingShrinkHorizontal = src.IsAllBendingShrinkHorizontal;
-            dst.IsAllBendingStretchHorizontal = src.IsAllBendingStretchHorizontal;
+            dst.BendingVertical = src.BendingVertical;
+            dst.BendingHorizontal = src.BendingHorizontal;
+            dst.VerticalStiffness = src.VerticalStiffness;
         }
 
         private static void CopySection_EdgeCollisionAngle(SPCRSkirtConfig src, SPCRSkirtConfig dst)
@@ -2244,6 +2238,8 @@ namespace SPCRSkirt.UI
             if (src == null || dst == null) return;
 
             dst.GrabReleaseHardnessScale = src.GrabReleaseHardnessScale;
+            dst.GrabMaxReachScale = src.GrabMaxReachScale;
+            dst.GrabSpreadHops = src.GrabSpreadHops;
             dst.GrabExcludePushRadius = src.GrabExcludePushRadius;
             dst.GrabMaxVertexOffset = src.GrabMaxVertexOffset;
 
@@ -2285,6 +2281,8 @@ namespace SPCRSkirt.UI
 
             // ペースト／リセットで外部ターゲット設定が一括変化した全スロットのロック・解決グループ・キャッシュを即時リセット。
             target.ResetAllGrabRuntimeCaches();
+            // P1-03: 保留中の原根対応と再 Pick 固定を失効させ、旧個別深度が貼付値を上書き復活させるのを防ぐ。
+            target.InvalidatePendingLiveGrabForAllSlots();
         }
 
         /// <summary>Studio 内で target キャラ自身が持つ現行シーン dicKey（OCIChar.objectInfo.dicKey）を O(n) で引く。

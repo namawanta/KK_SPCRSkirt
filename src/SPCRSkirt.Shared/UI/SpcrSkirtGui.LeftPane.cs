@@ -121,7 +121,7 @@ namespace SPCRSkirt.UI
                 {
                     _selectedPresetIndex = (_selectedPresetIndex - 1 + presets.Count) % presets.Count;
                 }
-                GUILayout.Label(presets[_selectedPresetIndex], _theme.PresetReadoutStyle, GUILayout.ExpandWidth(true), GUILayout.Height(22f));
+                GUILayout.Label(PresetManager.ShortLabel(presets[_selectedPresetIndex]), _theme.PresetReadoutStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(22f));
                 if (GUILayout.Button(">", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(22f)))
                 {
                     _selectedPresetIndex = (_selectedPresetIndex + 1) % presets.Count;
@@ -129,14 +129,18 @@ namespace SPCRSkirt.UI
                 if (GUILayout.Button(Loc.T("left.load", "Load"), _theme.PrimaryButtonStyle, GUILayout.Width(52f), GUILayout.Height(22f)))
                 {
                     string presetName = presets[_selectedPresetIndex];
-                    var loaded = PresetManager.LoadPreset(presetName);
-                    if (loaded != null)
+                    var loaded = PresetManager.Reload(presetName);
+                    if (loaded == null)
+                    {
+                        _statusMessage = Loc.F("status.presetLoadFailed", "Settings unchanged. {0}", PresetManager.Label(presetName));
+                    }
+                    else
                     {
                         var grp = cfg.GetOrCreateGroup(_selectedGroupId);
                         grp.PresetName = presetName;
                         grp.CustomPhysics = null;
                         InvalidateScratchPhysics();
-                        target.ApplyParametersInPlace();
+                        target.CommitManualEdit(ManualAction.LoadPreset);
                         SyncTextBuffers(target);
                         _statusMessage = Loc.F("status.presetLoaded", "Loaded preset '{0}' into group [{1}].", presetName, _selectedGroupId);
                     }
@@ -147,6 +151,12 @@ namespace SPCRSkirt.UI
                 GUILayout.Label(Loc.T("left.noPresets", "(No presets)"), _theme.SmallMutedStyle);
             }
             GUILayout.EndHorizontal();
+            var active = cfg.FindGroup(_selectedGroupId);
+            string source = active?.CustomPhysics != null ? Loc.T("left.physicsCustom", "Custom physics")
+                : string.IsNullOrEmpty(active?.PresetName) ? Loc.T("left.physicsBase", "Character physics")
+                : PresetManager.Reason(active.PresetName) == null ? active.PresetName
+                : Loc.T("left.physicsBase", "Character physics") + " / " + PresetManager.Label(active.PresetName);
+            GUILayout.Label(Loc.F("left.physicsSource", "Using {0}", source), _theme.SmallMutedStyle, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
 
             GUILayout.Space(4f);
             _theme.DrawDivider();
@@ -178,6 +188,7 @@ namespace SPCRSkirt.UI
             for (int i = 0; i < slots.Count; i++)
             {
                 var slot = slots[i];
+                if (!IsSlotSelectableInUi(cfg, slot)) continue;
                 string gid = cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId);
                 if (!string.Equals(gid, _selectedGroupId, StringComparison.Ordinal)) continue;
                 inGroupTotal++;
@@ -230,6 +241,7 @@ namespace SPCRSkirt.UI
             for (int i = 0; i < slots.Count; i++)
             {
                 var slot = slots[i];
+                if (!IsSlotSelectableInUi(cfg, slot)) continue;
                 if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
                 if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
                 if (IsSingleChainSlot(slot)) singleChainCount++;
@@ -276,6 +288,7 @@ namespace SPCRSkirt.UI
                         for (int i = 0; i < slots.Count; i++)
                         {
                             var slot = slots[i];
+                            if (!IsSlotSelectableInUi(cfg, slot)) continue;
                             if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
                             if (IsSingleChainSlot(slot)) continue;
                             if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
@@ -301,6 +314,7 @@ namespace SPCRSkirt.UI
                         for (int i = 0; i < slots.Count; i++)
                         {
                             var slot = slots[i];
+                            if (!IsSlotSelectableInUi(cfg, slot)) continue;
                             if (!string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slot.SlotKey, slot.DefaultGroupId))) continue;
                             if (!IsSingleChainSlot(slot)) continue;
                             if (!MatchesSlotFilter(slot, _assignSlotFilter)) continue;
@@ -510,7 +524,7 @@ namespace SPCRSkirt.UI
 
             _numericBuffers.Clear();
             InvalidateScratchPhysics();
-            target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
+            target.RebuildManualEdit(cfg, rescanSlotsWhenDisabled: false);
             _statusMessage = string.IsNullOrEmpty(nextId)
                 ? Loc.F("status.slotUnassigned", "Unassigned '{0}' (OFF).", slot.DisplayName)
                 : Loc.F("status.slotAssigned", "Assigned '{0}' to group [{1}].", slot.DisplayName, nextId);
@@ -533,7 +547,7 @@ namespace SPCRSkirt.UI
                 assignment.GroupId = currentGroupId ?? string.Empty;
             }
             assignment.MaxDepth = newDepth;
-            target.ApplyConfigAndRebuild(cfg, markDirty: true, rescanSlotsWhenDisabled: false);
+            target.RebuildManualEdit(cfg, rescanSlotsWhenDisabled: false);
         }
 
         private List<DropdownOption> BuildGroupSelectorOptions(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots)
@@ -583,12 +597,21 @@ namespace SPCRSkirt.UI
             return groupId;
         }
 
+        /// <summary>B1: Include OFF 対象を所属中・再割当可能と誤表示しないための UI ゲート。</summary>
+        private static bool IsSlotSelectableInUi(SPCRSkirtConfig cfg, SkirtSlotInfo slot)
+        {
+            if (cfg == null || slot == null) return false;
+            var flags = new SkirtIncludeFlags(cfg.IncludeTopClothes, cfg.IncludeBotClothes, cfg.IncludeAccessorySkirts);
+            return SkirtDetectionMergeLogic.IsSlotActiveInUi(slot.Owner, slot.SlotKey, flags, slot.ExcludedByInclude);
+        }
+
         private void SelectFirstSlotInGroup(SPCRSkirtConfig cfg, IList<SkirtSlotInfo> slots, string groupId)
         {
             if (slots != null)
             {
                 for (int i = 0; i < slots.Count; i++)
                 {
+                    if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                     if (string.Equals(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId), groupId, StringComparison.Ordinal))
                     {
                         _selectedSlotKey = slots[i].SlotKey;
@@ -605,6 +628,7 @@ namespace SPCRSkirt.UI
             int count = 0;
             for (int i = 0; i < slots.Count; i++)
             {
+                if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                 if (string.Equals(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId), groupId, StringComparison.Ordinal))
                 {
                     count++;
@@ -619,6 +643,7 @@ namespace SPCRSkirt.UI
             int count = 0;
             for (int i = 0; i < slots.Count; i++)
             {
+                if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
                 if (string.IsNullOrEmpty(cfg.ResolveSlotGroupId(slots[i].SlotKey, slots[i].DefaultGroupId)))
                 {
                     count++;
@@ -654,7 +679,7 @@ namespace SPCRSkirt.UI
 
         private static bool IsSingleChainSlot(SkirtSlotInfo slot)
         {
-            return slot != null && slot.ChainCount <= 1;
+            return slot != null && SkirtDetectionMergeLogic.IsSingleChainUiSlot(slot.IsIndependent, slot.ChainCount);
         }
 
         private static string BuildSlotBadges(SkirtSlotInfo slot)

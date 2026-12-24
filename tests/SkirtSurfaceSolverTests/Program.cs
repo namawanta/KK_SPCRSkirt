@@ -19,8 +19,10 @@ internal static partial class Program
         if (!ok) _failures++;
     }
 
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (TryRunNegativeProbeArg(args)) return;
+
         Console.WriteLine("== (a) Zero-thickness two-sided normal coherence ==");
         TestZeroThicknessNormals();
 
@@ -70,7 +72,7 @@ internal static partial class Program
         Console.WriteLine("== (o) Fix-6 outward representative, decay retention, pair pass2 ==");
         TestFix6Geometry();
 
-        Console.WriteLine("== (p) Grab pin / exclusion / All constraint / Timeline key / GCT gate ==");
+        Console.WriteLine("== (p) Grab pin / exclusion / Timeline key / GCT gate ==");
         TestGrabTimelinePureLogic();
 
         Console.WriteLine("== (q) Grab pin normalization / reach clamp / anchor re-pin / depth ratio / timeline param ==");
@@ -85,7 +87,7 @@ internal static partial class Program
         Console.WriteLine("== (t) Mod slot separation: chain sorter / attach classifier / 3D waist / config ==");
         TestModSlotSeparation();
 
-        Console.WriteLine("== (u) Group & collider architecture (shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v13) ==");
+        Console.WriteLine("== (u) Group & collider architecture (shared-body plan / L1-L2 mask / single chain / chain mapping / timeline key / schema v14) ==");
         TestGroupColliderArchitecture();
 
         Console.WriteLine("== (u2) Tail m_notRolls depth cutoff fix (pass-through / uniform ring depth / unreadable & system-B guard / minCloneDepth) ==");
@@ -112,6 +114,22 @@ internal static partial class Program
         Console.WriteLine("== (ab) Weight Cleanup ==");
         TestWeightCleanup();
 
+        Console.WriteLine("== (ac) XPBD solver, grab propagation and jitter regression ==");
+        TestXpbdSolver();
+        Xpbd.GrabPinHistory();
+        Console.WriteLine("== (ad1) Persistence guards ==");
+        TestPersistence();
+        Console.WriteLine("== (ad2) Detection ownership, OFF protection, R03 cloned filters, R04 exception safety, B5 pre-wait release ==");
+        TestDetectionMergeAd2();
+        Console.WriteLine("== (ad3) Connected-component merge, deterministic total ordering, DB filter selection ==");
+        TestDetectionMergeAd3();
+        Console.WriteLine("== (ad4) Grab waist-local mapping, pre-normalization guards, live/reload merge-split ==");
+        TestGrabMappingAd4();
+        Console.WriteLine("== (ad5) FK lifecycle idempotent resume, character-level deferral, R07 single-path reconnect/build, LOG1 ==");
+        TestFkLifecycleAd5();
+        Console.WriteLine("== (ad6) L1 diagnostics, Settle, no-integration and branch counts ==");
+        TestL1DiagnosticsAd6();
+        TestTrack1b2bAe();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }
@@ -1418,13 +1436,6 @@ internal static partial class Program
         Check("grab-exclude-outside", !SkirtGrabMath.IsWithinRadius(0.061f, 0f, 0f, 0f, 0f, 0f, 0.06f), "0.061m > 0.06m");
         Check("grab-exclude-zero-radius", !SkirtGrabMath.IsWithinRadius(0f, 0f, 0f, 0f, 0f, 0f, 0f), "radius 0 disables");
 
-        float sv = 9f, sh = 9f, shear = 9f, bv = 9f, bh = 9f;
-        int mask = SkirtGrabMath.MaskStructuralVertical | SkirtGrabMath.MaskBendingHorizontal;
-        SkirtGrabMath.ApplyAllConstraint(0.5f, 1.5f, mask, ref sv, ref sh, ref shear, ref bv, ref bh);
-        Check("all-shrink-mask", Close(sv, 0.375f, 1e-6f) && Close(bh, 0.375f, 1e-6f) &&
-                                  Close(sh, 9f, 0f) && Close(shear, 9f, 0f) && Close(bv, 9f, 0f),
-            $"v={sv:F6} bh={bh:F6} untouched=({sh},{shear},{bv})");
-
         int h1 = SkirtTimelineKey.ComputeHash("slot", "grab.weight", 1);
         int h2 = SkirtTimelineKey.ComputeHash("slot", "grab.weight", 1);
         int h3 = SkirtTimelineKey.ComputeHash("slot", "grab.weight", 2);
@@ -2025,7 +2036,7 @@ internal static partial class Program
                 "7 rows + shared body skirt never auto-excluded");
         }
 
-        // ---- 4. Config: Groups / SlotAssignments / GrabSlots (SchemaVersion 13) ---------------
+        // ---- 4. Config: Groups / SlotAssignments / GrabSlots (SchemaVersion 14) ---------------
         {
             var cfg = new SPCRSkirtConfig();
             cfg.EnsureNonNullFields();
@@ -2060,7 +2071,8 @@ internal static partial class Program
             cfg.GrabSlots[0].ChainIndex = 48;
             cfg.GrabSlots[0].TargetGroupId = "hair";
             cfg.GrabSlots[0].Anchors.Add(new GrabInstanceAnchor { SlotKey = "Mod:Acc:36:n_j_ribon_00", ChainIndex = 48, DepthRatio = 0.85f });
-            cfg.GrabSlots[1].ChainIndex = 200; // clamp to 63
+            cfg.GrabSlots[1].ChainIndex = 200; // R05: out-of-domain (>63) must NOT clamp to 63; rejected to InvalidChainIndex (-2)
+            cfg.GrabSlots[2].ChainIndex = 63;  // valid max boundary 63 preserved
             string xml = cfg.ToXml();
             var loaded = SPCRSkirtConfig.FromXml(xml);
             bool xmlOk = loaded != null &&
@@ -2069,7 +2081,8 @@ internal static partial class Program
                          loaded.GrabSlots[0].ChainIndex == 48 &&
                          loaded.GrabSlots[0].Anchors.Count == 1 &&
                          loaded.GrabSlots[0].Anchors[0].SlotKey == "Mod:Acc:36:n_j_ribon_00" &&
-                         loaded.GrabSlots[1].ChainIndex == 63 &&
+                         loaded.GrabSlots[1].ChainIndex == SkirtGrabMath.InvalidChainIndex &&
+                         loaded.GrabSlots[2].ChainIndex == 63 &&
                          loaded.GrabSlots[2].TargetGroupId == string.Empty &&
                          loaded.Groups.Count == 2 &&
                          loaded.FindGroup(PhysicsGroupIds.Default) != null &&
@@ -2085,18 +2098,20 @@ internal static partial class Program
             Check("config-groups-default", defaultGroupOk && unassignedDefault && assignmentOk && newGroupDefaults,
                 "default group / unassigned=OFF / explicit assignment / new group defaults");
             Check("config-groups-xml-roundtrip", xmlOk && cloneOk,
-                "Groups + SlotAssignments + TargetGroupId + Anchors round-trip, ChainIndex<=63");
+                "Groups + SlotAssignments + TargetGroupId + Anchors round-trip, R05 out-of-domain rejected without clamping to 63");
         }
 
-        // ---- 4b. SchemaVersion < 13 の旧 XML は null を返す（N1 / クリーンスタート） ------------
+        // ---- 4b. SchemaVersion < 14 の旧 XML は null を返す（N1 / クリーンスタート） ------------
         {
             var cfg = new SPCRSkirtConfig();
             cfg.EnsureNonNullFields();
             string xml = cfg.ToXml();
-            string legacy = xml.Replace("<SchemaVersion>13</SchemaVersion>", "<SchemaVersion>12</SchemaVersion>");
-            var legacyLoaded = SPCRSkirtConfig.FromXml(legacy);
-            Check("config-legacy-schema-returns-null", legacyLoaded == null,
-                "SchemaVersion 12 -> null (PresetManager の再生成条件を壊さない)");
+            foreach (int version in new[] { 13, 12 })
+            {
+                string legacy = xml.Replace("<SchemaVersion>14</SchemaVersion>", $"<SchemaVersion>{version}</SchemaVersion>");
+                Check("config-legacy-schema-returns-null", legacy != xml && SPCRSkirtConfig.FromXml(legacy) == null,
+                    $"SchemaVersion {version} -> null (PresetManager の再生成条件を壊さない)");
+            }
         }
     }
 

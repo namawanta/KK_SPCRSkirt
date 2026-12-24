@@ -12,6 +12,7 @@ namespace SPCRSkirt.Deform
     {
         public sealed class Registration
         {
+            internal SkirtSpcrInstance Owner;
             public SkirtMeshDeformer Deformer;
             public ColliderBridge Bridge;
             public SPCRJointDynamicsController Controller;
@@ -20,22 +21,49 @@ namespace SPCRSkirt.Deform
             public bool ForceResetResidual;
             public int Priority;
             public int LastObservedSettleGeneration;
+            public bool IsActiveRegistration;
+            internal bool CachedOperationalForTick;
             public SurfaceColliderInfo[] SceneColliders = new SurfaceColliderInfo[0];
             public int SceneColliderCount;
             public int SceneOuterPusherCount;
         }
 
+        /// <summary>
+        /// L2 消費側の <see cref="Registration"/> と完全に分離された他キャラ四肢供給レジストリエントリ。
+        /// キャラ生成・登録順を保持し、デフォーマ再登録時にも他キャラ列挙順を決定論的に固定する。
+        /// </summary>
+        internal sealed class CharacterSupplierRecord
+        {
+            public SpcrSkirtCharaController Controller;
+            public ChaControl Character;
+            public CharacterColliderPool Pool;
+            public OtherCharacterSupplyMode LastSupplyMode;
+            public OtherCharacterSupplyMode CurrentMode;
+            public int LastPoolInitGeneration;
+            public SurfaceColliderInfo[] SnapshotColliders;
+            public int SnapshotOuterCount;
+            public int SnapshotCount;
+            public bool SnapshotActive;
+
+            public void ClearSnapshot()
+            {
+                SnapshotColliders = null;
+                SnapshotOuterCount = 0;
+                SnapshotCount = 0;
+                SnapshotActive = false;
+            }
+        }
+
         private const int StudioColliderScanInterval = 120;
         private static readonly SPCRSkirtConfig StudioColliderConfig = new SPCRSkirtConfig();
+        private static readonly List<CharacterSupplierRecord> SupplierRegistry = new List<CharacterSupplierRecord>(8);
 
         private static SkirtSurfaceDeformManager _instance;
         private readonly List<Registration> _registrations = new List<Registration>();
-        private readonly List<ColliderBridge> _uniqueBridges = new List<ColliderBridge>(8);
-        private readonly List<ChaControl> _uniqueCharacters = new List<ChaControl>(8);
-        private readonly List<ChaControl> _uniqueBridgeCharacters = new List<ChaControl>(8);
         private readonly Stopwatch _frameWatch = new Stopwatch();
         private SurfaceColliderInfo[] _studioColliders = new SurfaceColliderInfo[0];
         private SurfaceColliderInfo[] _otherColliders = new SurfaceColliderInfo[0];
+        private ChaControl[] _otherColliderOwners = new ChaControl[0];
         private DynamicBoneCollider[] _studioSources = new DynamicBoneCollider[0];
         private DynamicBoneCollider[] _otherCharSources = new DynamicBoneCollider[0];
         private ChaControl[] _otherCharOwners = new ChaControl[0];
@@ -82,12 +110,195 @@ namespace SPCRSkirt.Deform
             if (_instance == null) return;
 
             var go = _instance.gameObject;
-            _instance._registrations.Clear();
+            var list = _instance._registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var reg = list[i];
+                if (reg == null) continue;
+                reg.IsActiveRegistration = false;
+                if (reg.Deformer != null) reg.Deformer.SetRegistered(false);
+            }
+            list.Clear();
+            ClearAllSupplierSnapshots(resetLastModes: true);
             _instance = null;
             if (go != null) Destroy(go);
         }
 
-        public static Registration Register(
+        private static void RequestImmediateStudioRescan()
+        {
+            if (_instance != null)
+            {
+                _instance._studioScanCountdown = 0;
+            }
+        }
+
+        private static void ClearAllSupplierSnapshots(bool resetLastModes)
+        {
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var rec = SupplierRegistry[i];
+                if (rec == null) continue;
+                rec.ClearSnapshot();
+                rec.CurrentMode = OtherCharacterSupplyMode.None;
+                if (resetLastModes)
+                {
+                    rec.LastSupplyMode = OtherCharacterSupplyMode.None;
+                    rec.LastPoolInitGeneration = 0;
+                }
+            }
+        }
+
+        private static OtherCharacterSupplyMode EvaluateSingleSupplierMode(
+            SpcrSkirtCharaController controller,
+            out ChaControl character,
+            out CharacterColliderPool pool,
+            out int poolInitGen)
+        {
+            bool ctrlAlive = !ReferenceEquals(controller, null) && controller != null;
+            character = ctrlAlive ? controller.ChaControl : null;
+            bool charaAlive = IsCharacterAlive(character);
+            bool charaVisible = charaAlive && IsCharacterVisible(character);
+            pool = ctrlAlive ? controller.ColliderPool : null;
+            bool poolAlive = pool != null && pool.IsInitialized && pool.EntryCount > 0;
+            poolInitGen = poolAlive ? pool.InitGeneration : 0;
+            bool spcrEnabled = ctrlAlive && controller.IsConfigEnabled;
+            bool hasBuiltRuntime = ctrlAlive && controller.ActiveInstanceCount > 0;
+            return SkirtLayer2Diagnostics.ResolveOtherCharacterSupplyMode(
+                charaAlive,
+                charaVisible,
+                spcrEnabled,
+                hasBuiltRuntime,
+                poolAlive);
+        }
+
+        internal static void SyncCharacterSupplier(SpcrSkirtCharaController controller)
+        {
+            if (ReferenceEquals(controller, null) || controller == null) return;
+
+            CharacterSupplierRecord record = null;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var cur = SupplierRegistry[i];
+                if (cur != null && ReferenceEquals(cur.Controller, controller))
+                {
+                    record = cur;
+                    break;
+                }
+            }
+
+            if (record == null)
+            {
+                record = new CharacterSupplierRecord
+                {
+                    Controller = controller,
+                    Character = controller.ChaControl
+                };
+                SupplierRegistry.Add(record);
+            }
+
+            ChaControl cha;
+            CharacterColliderPool pool;
+            int initGen;
+            OtherCharacterSupplyMode nextMode = EvaluateSingleSupplierMode(controller, out cha, out pool, out initGen);
+            if (SkirtLayer2Diagnostics.RequiresDbRescanOnSupplyTransition(
+                    record.LastSupplyMode,
+                    nextMode,
+                    record.LastPoolInitGeneration,
+                    initGen))
+            {
+                RequestImmediateStudioRescan();
+            }
+
+            record.Character = cha;
+            if (nextMode != OtherCharacterSupplyMode.SharedPool)
+            {
+                if (record.Pool != null) record.Pool.InvalidateSharedLimbSlice();
+                if (pool != null) pool.InvalidateSharedLimbSlice();
+                record.Pool = null;
+                record.ClearSnapshot();
+            }
+            else
+            {
+                record.Pool = pool;
+            }
+        }
+
+        internal static void UnregisterCharacterSupplier(SpcrSkirtCharaController controller)
+        {
+            if (ReferenceEquals(controller, null)) return;
+            bool removed = false;
+            for (int i = SupplierRegistry.Count - 1; i >= 0; i--)
+            {
+                var rec = SupplierRegistry[i];
+                if (rec == null || ReferenceEquals(rec.Controller, controller))
+                {
+                    if (rec != null)
+                    {
+                        if (rec.Pool != null) rec.Pool.InvalidateSharedLimbSlice();
+                        rec.ClearSnapshot();
+                        rec.Pool = null;
+                        rec.Character = null;
+                        rec.Controller = null;
+                    }
+                    SupplierRegistry.RemoveAt(i);
+                    removed = true;
+                }
+            }
+            if (removed)
+            {
+                RequestImmediateStudioRescan();
+            }
+        }
+
+        internal static void NotifyPoolInitialized(ChaControl chaControl, CharacterColliderPool pool)
+        {
+            if (pool == null) return;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var rec = SupplierRegistry[i];
+                if (rec == null) continue;
+                if ((chaControl != null && rec.Character == chaControl) ||
+                    (rec.Controller != null && ReferenceEquals(rec.Controller.ColliderPool, pool)))
+                {
+                    rec.ClearSnapshot();
+                }
+            }
+            RequestImmediateStudioRescan();
+        }
+
+        internal static void NotifyPoolDisposed(CharacterColliderPool pool)
+        {
+            if (pool == null) return;
+            bool affected = false;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var rec = SupplierRegistry[i];
+                if (rec == null) continue;
+                if (ReferenceEquals(rec.Pool, pool))
+                {
+                    rec.Pool = null;
+                    rec.LastPoolInitGeneration = 0;
+                    rec.ClearSnapshot();
+                    affected = true;
+                }
+            }
+            if (affected)
+            {
+                RequestImmediateStudioRescan();
+            }
+        }
+
+        internal static Registration FindOwner(SkinnedMeshRenderer renderer)
+        {
+            if (_instance == null || renderer == null) return null;
+            var list = _instance._registrations;
+            for (int i = 0; i < list.Count; i++)
+                if (list[i].Deformer != null && list[i].Deformer.Renderer == renderer) return list[i];
+            return null;
+        }
+
+        internal static Registration Register(
+            SkirtSpcrInstance owner,
             SkirtMeshDeformer deformer,
             ColliderBridge bridge,
             SPCRJointDynamicsController controller,
@@ -95,44 +306,22 @@ namespace SPCRSkirt.Deform
             ChaControl character,
             int priority)
         {
-            if (deformer == null) return null;
-
             EnsureCreated();
-
+            if (FindOwner(deformer.Renderer) != null) throw new System.InvalidOperationException("SMR already registered");
             var list = _instance._registrations;
-            var renderer = deformer.Renderer;
-            if (renderer != null)
-            {
-                for (int i = 0; i < list.Count; i++)
-                {
-                    var other = list[i];
-                    if (other.Deformer == null || other.Deformer.Renderer != renderer) continue;
-
-                    if (other.Priority >= priority)
-                    {
-                        SpcrSkirtPlugin.Log?.LogWarning(
-                            $"[SurfaceDeform] SMR '{renderer.gameObject.name}' already owned by priority {other.Priority}; skipped duplicate (priority {priority}).");
-                        return null;
-                    }
-
-                    other.Deformer.MarkOwnershipLost();
-                    SpcrSkirtPlugin.Log?.LogInfo(
-                        $"[SurfaceDeform] SMR '{renderer.gameObject.name}' ownership moved to priority {priority} (was {other.Priority}).");
-                    list.RemoveAt(i);
-                    break;
-                }
-            }
-
             var registration = new Registration
             {
+                Owner = owner,
                 Deformer = deformer,
                 Bridge = bridge,
                 Controller = controller,
                 Config = config,
                 Character = character,
                 Priority = priority,
-                LastObservedSettleGeneration = controller != null ? controller.SettleGeneration : 0
+                LastObservedSettleGeneration = controller != null ? controller.SettleGeneration : 0,
+                IsActiveRegistration = true
             };
+            deformer.SetRegistered(true);
             list.Add(registration);
             // 新規追加・優先度上書き置換・衣装変更 Rebuild のいずれでも、次回 Tick で即スキャンさせる。
             _instance._studioScanCountdown = 0;
@@ -141,7 +330,9 @@ namespace SPCRSkirt.Deform
 
         public static void Unregister(SkirtMeshDeformer deformer)
         {
-            if (_instance == null || deformer == null) return;
+            if (deformer == null) return;
+            deformer.SetRegistered(false);
+            if (_instance == null) return;
 
             var list = _instance._registrations;
             bool removed = false;
@@ -149,13 +340,13 @@ namespace SPCRSkirt.Deform
             {
                 if (list[i].Deformer == deformer)
                 {
+                    list[i].IsActiveRegistration = false;
                     list.RemoveAt(i);
                     removed = true;
                 }
             }
 
-            // 1 件以上削除されたら即再スキャン。OFF キャラを他キャラ肢体ソースへ即復帰させ、
-            // 対象不在時の無駄な再スキャンを防ぐ（1 <-> 2 遷移時の二重／自己衝突防止 A1-1）。
+            // 1 件以上削除されたら即再スキャン。供給元と DB 再探索契機を更新する。
             if (removed)
             {
                 _instance._studioScanCountdown = 0;
@@ -206,6 +397,17 @@ namespace SPCRSkirt.Deform
 
         internal void TickLateUpdate()
         {
+            // L2 diagnostics: one outer "Manager" interval plus non-overlapping children. Zero work when OFF.
+            bool record = SkirtPipelineDiagnostics.Enabled;
+            int l2Session = 0;
+            long outerStart = 0, mark = 0;
+            long scanTicks = 0, studioGeoTicks = 0, otherGeoTicks = 0, cacheTicks = 0, stepTicks = 0;
+            if (record)
+            {
+                l2Session = SkirtPipelineDiagnostics.Session;
+                outerStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+
             // 登録 0 件（全キャラ OFF / Layer2 未使用）時は計測・スキャン・ジオメトリ構築を完全スキップする。
             // アイドル遷移 1 回だけ ResetIdleState で統計と参照をクリアし、以降の空フレームは即 return する。
             if (_registrations.Count == 0)
@@ -214,12 +416,24 @@ namespace SPCRSkirt.Deform
                 {
                     ResetIdleState();
                 }
+                if (record)
+                {
+                    SkirtLayer2Diagnostics.Recorder.RecordManagerFrame(
+                        l2Session, System.Diagnostics.Stopwatch.GetTimestamp() - outerStart, 0, 0, 0, 0, 0);
+                }
                 return;
             }
             _isIdle = false;
 
             _frameWatch.Reset();
             _frameWatch.Start();
+
+            // N08 / P1-11: DB スキャンより前に全キャラの供給 3 分類（共有プール / 通常 DB / 供給なし）を確定し、
+            // pool -> DB 切替時は _studioScanCountdown = 0 で即再探索、FK 供給者は必要時 1 回のみ姿勢更新する。
+            if (record) mark = System.Diagnostics.Stopwatch.GetTimestamp();
+            CacheRegistrationOperationalForTick();
+            SyncAndEvaluateSuppliersForTick(Time.frameCount);
+            if (record) otherGeoTicks += TakeInterval(ref mark);
 
             UpdateStudioScanTrigger();
 
@@ -233,9 +447,14 @@ namespace SPCRSkirt.Deform
                 _studioScanCountdown--;
             }
 
+            if (record) scanTicks = TakeInterval(ref mark);
+
             UpdateStudioColliderGeometry();
+            if (record) studioGeoTicks = TakeInterval(ref mark);
             UpdateOtherCharacterGeometry();
+            if (record) otherGeoTicks += TakeInterval(ref mark);
             BuildSceneColliderCache();
+            if (record) cacheTicks = TakeInterval(ref mark);
 
             int activeVertices = 0;
             int rest = 0;
@@ -252,26 +471,33 @@ namespace SPCRSkirt.Deform
                 SkirtMeshDeformer deformer = registration.Deformer;
                 if (deformer == null) continue;
 
-                bool forceReset = registration.ForceResetResidual;
-                registration.ForceResetResidual = false;
-
-                if (registration.Controller != null)
-                {
-                    int generation = registration.Controller.SettleGeneration;
-                    if (generation != registration.LastObservedSettleGeneration)
-                    {
-                        registration.LastObservedSettleGeneration = generation;
-                        forceReset = true;
-                    }
-                }
-
                 if (deformer.IsValid && registration.Config != null)
                 {
-                    deformer.Step(
-                        registration.SceneColliders,
-                        registration.SceneColliderCount,
-                        registration.SceneOuterPusherCount,
-                        registration.Config, Time.deltaTime, forceReset);
+                    bool hasController = registration.Controller != null;
+                    int currentGen = hasController ? registration.Controller.SettleGeneration : 0;
+                    bool forceReset = SkirtLayer2Diagnostics.ConsumeSettleAndForceReset(
+                        ref registration.ForceResetResidual,
+                        ref registration.LastObservedSettleGeneration,
+                        hasController,
+                        currentGen);
+
+                    try
+                    {
+                        deformer.Step(
+                            registration.SceneColliders,
+                            registration.SceneColliderCount,
+                            registration.SceneOuterPusherCount,
+                            registration.Config, Time.deltaTime, forceReset);
+                    }
+                    catch (System.Exception ex)
+                    {
+                        deformer.SuspendAndReleaseClone("step-exception");
+                        SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Step suspended: " + ex);
+                    }
+                }
+                else if (!deformer.IsValid)
+                {
+                    registration.ForceResetResidual = false;
                 }
 
                 if (registration.SceneColliderCount > maxSceneColliders)
@@ -294,6 +520,8 @@ namespace SPCRSkirt.Deform
                 }
             }
 
+            if (record) stepTicks = TakeInterval(ref mark);
+
             _frameWatch.Stop();
             LastFrameMs = (float)_frameWatch.Elapsed.TotalMilliseconds;
             if (_avgFrameMs <= 0f)
@@ -312,6 +540,21 @@ namespace SPCRSkirt.Deform
             StateSuspendedCount = suspended;
             _sceneColliderCount = maxSceneColliders;
             _sceneOuterPusherCount = maxOuterPushers;
+
+            if (record)
+            {
+                SkirtLayer2Diagnostics.Recorder.RecordManagerFrame(
+                    l2Session, System.Diagnostics.Stopwatch.GetTimestamp() - outerStart,
+                    scanTicks, studioGeoTicks, otherGeoTicks, cacheTicks, stepTicks);
+            }
+        }
+
+        private static long TakeInterval(ref long mark)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long ticks = now - mark;
+            mark = now;
+            return ticks;
         }
 
         private void ResetIdleState()
@@ -326,7 +569,12 @@ namespace SPCRSkirt.Deform
             _sceneColliderCount = 0;
             _sceneOuterPusherCount = 0;
             _studioColliderCount = 0;
-            _otherColliderCount = 0;
+            if (_otherColliderCount > 0)
+            {
+                System.Array.Clear(_otherColliderOwners, 0, _otherColliderCount);
+                _otherColliderCount = 0;
+            }
+            ClearAllSupplierSnapshots(resetLastModes: true);
 
             // 次回 0 -> 1 復帰フレームで即スキャンさせる。
             _studioScanCountdown = 0;
@@ -349,10 +597,159 @@ namespace SPCRSkirt.Deform
             _isIdle = true;
         }
 
+        private void SyncAndEvaluateSuppliersForTick(int frameCount)
+        {
+            var controllers = SpcrSkirtCharaController.AllControllers;
+            for (int i = 0; i < controllers.Count; i++)
+            {
+                var ctrl = controllers[i];
+                if (ReferenceEquals(ctrl, null) || ctrl == null) continue;
+                bool exists = false;
+                for (int k = 0; k < SupplierRegistry.Count; k++)
+                {
+                    var existing = SupplierRegistry[k];
+                    if (existing != null && ReferenceEquals(existing.Controller, ctrl))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists)
+                {
+                    SupplierRegistry.Add(new CharacterSupplierRecord
+                    {
+                        Controller = ctrl,
+                        Character = ctrl.ChaControl
+                    });
+                }
+            }
+
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var rec = SupplierRegistry[i];
+                bool ctrlAlive = rec != null && !ReferenceEquals(rec.Controller, null) && rec.Controller != null;
+                if (!ctrlAlive)
+                {
+                    if (rec != null && rec.LastSupplyMode != OtherCharacterSupplyMode.None)
+                    {
+                        _studioScanCountdown = 0;
+                    }
+                    if (rec != null && rec.Pool != null)
+                    {
+                        rec.Pool.InvalidateSharedLimbSlice();
+                    }
+                    SupplierRegistry.RemoveAt(i);
+                    i--;
+                    continue;
+                }
+
+                ChaControl cha;
+                CharacterColliderPool pool;
+                int initGen;
+                OtherCharacterSupplyMode mode = EvaluateSingleSupplierMode(
+                    rec.Controller,
+                    out cha,
+                    out pool,
+                    out initGen);
+
+                if (SkirtLayer2Diagnostics.RequiresDbRescanOnSupplyTransition(
+                        rec.LastSupplyMode,
+                        mode,
+                        rec.LastPoolInitGeneration,
+                        initGen))
+                {
+                    _studioScanCountdown = 0;
+                }
+
+                rec.Character = cha;
+                rec.CurrentMode = mode;
+                rec.LastSupplyMode = mode;
+                rec.LastPoolInitGeneration = initGen;
+                rec.ClearSnapshot();
+
+                if (mode != OtherCharacterSupplyMode.SharedPool)
+                {
+                    if (rec.Pool != null) rec.Pool.InvalidateSharedLimbSlice();
+                    if (pool != null && !ReferenceEquals(pool, rec.Pool)) pool.InvalidateSharedLimbSlice();
+                    rec.Pool = null;
+                    continue;
+                }
+
+                rec.Pool = pool;
+                bool hasExternalConsumer = HasOperationalExternalConsumerFor(cha);
+                if (!hasExternalConsumer)
+                {
+                    continue;
+                }
+
+                bool tickOnDemand = SkirtLayer2Diagnostics.ShouldTickSupplierPoolOnDemand(
+                    mode,
+                    true,
+                    pool.LastTickKey,
+                    frameCount,
+                    pool.InitGeneration,
+                    pool.FitGeneration);
+
+                int limbCount = 0;
+                try
+                {
+                    limbCount = pool.EnsureSharedLimbCollidersForTick(
+                        cha,
+                        rec.Controller.Config,
+                        tickOnDemand,
+                        frameCount);
+                }
+                catch (System.Exception ex)
+                {
+                    pool.InvalidateSharedLimbSlice();
+                    SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Supplier tick failed: " + ex);
+                    continue;
+                }
+
+                if (limbCount > 0)
+                {
+                    rec.SnapshotColliders = pool.SharedLimbColliders;
+                    rec.SnapshotOuterCount = pool.SharedLimbOuterPusherCount;
+                    rec.SnapshotCount = limbCount;
+                    rec.SnapshotActive = rec.SnapshotColliders != null;
+                }
+            }
+        }
+
+        private void CacheRegistrationOperationalForTick()
+        {
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var reg = list[i];
+                if (reg == null) continue;
+                reg.CachedOperationalForTick =
+                    reg.IsActiveRegistration &&
+                    reg.Deformer != null &&
+                    reg.Config != null &&
+                    IsCharacterVisible(reg.Character) &&
+                    reg.Deformer.IsOperationalFor(reg.Config.EnableSurfaceDeform);
+            }
+        }
+
+        private bool HasOperationalExternalConsumerFor(ChaControl supplierCharacter)
+        {
+            if (!IsCharacterAlive(supplierCharacter)) return false;
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var reg = list[i];
+                if (reg == null || !reg.CachedOperationalForTick)
+                    continue;
+                if (!AreDistinctAliveCharacters(reg.Character, supplierCharacter))
+                    continue;
+                return true;
+            }
+            return false;
+        }
+
         private void BuildSceneColliderCache()
         {
-            BuildUniqueBridges();
-
             var list = _registrations;
             for (int i = 0; i < list.Count; i++)
             {
@@ -360,54 +757,34 @@ namespace SPCRSkirt.Deform
             }
         }
 
-        private void BuildUniqueBridges()
-        {
-            _uniqueBridges.Clear();
-            _uniqueCharacters.Clear();
-            _uniqueBridgeCharacters.Clear();
-            var list = _registrations;
-            for (int i = 0; i < list.Count; i++)
-            {
-                ColliderBridge bridge = list[i].Bridge;
-                if (bridge == null) continue;
-                ChaControl character = list[i].Character;
-                if (!IsCharacterVisible(character)) continue;
-
-                if (character != null)
-                {
-                    if (_uniqueCharacters.Contains(character)) continue;
-                    _uniqueCharacters.Add(character);
-                }
-                else if (_uniqueBridges.Contains(bridge))
-                {
-                    continue;
-                }
-                _uniqueBridges.Add(bridge);
-                _uniqueBridgeCharacters.Add(character);
-            }
-        }
-
         private void BuildRegistrationColliders(Registration registration)
         {
             ColliderBridge own = registration.Bridge;
+            ChaControl ownCharacter = registration.Character;
+            // N09: 件数見積りと書込の双方に同じスナップショットを使い、失効した公開値は読まない。
+            SurfaceColliderInfo[] ownArray = null;
+            bool[] ownIsLimb;
             int ownCount = 0;
-            var ownArray = own != null ? own.SurfaceColliders : null;
-            if (ownArray != null && IsCharacterVisible(registration.Character))
+            if (own != null && IsCharacterVisible(ownCharacter) &&
+                !own.TryGetPublishedSurfaceColliders(out ownArray, out ownIsLimb, out ownCount) &&
+                TryResyncBeforeConsumption(registration))
             {
-                ownCount = own.SurfaceColliderCount;
-                if (ownCount > ownArray.Length) ownCount = ownArray.Length;
+                own.TryGetPublishedSurfaceColliders(out ownArray, out ownIsLimb, out ownCount);
             }
 
-            int needed = ownCount + _studioColliderCount + _otherColliderCount;
-            for (int i = 0; i < _uniqueBridges.Count; i++)
+            int needed = ownCount + _studioColliderCount;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
             {
-                var bridge = _uniqueBridges[i];
-                if (bridge == own || IsSameCharacterBridge(registration, i) || bridge.SurfaceColliders == null) continue;
-                int n = bridge.SurfaceColliderCount;
-                if (n > bridge.SurfaceColliders.Length) n = bridge.SurfaceColliders.Length;
-                for (int k = 0; k < n; k++)
+                var supplier = SupplierRegistry[i];
+                if (supplier == null || !supplier.SnapshotActive) continue;
+                if (!AreDistinctAliveCharacters(ownCharacter, supplier.Character)) continue;
+                needed += supplier.SnapshotCount;
+            }
+            for (int i = 0; i < _otherColliderCount; i++)
+            {
+                if (AreDistinctAliveCharacters(ownCharacter, _otherColliderOwners[i]))
                 {
-                    if (IsLimbCollider(bridge, k)) needed++;
+                    needed++;
                 }
             }
             EnsureRegistrationCapacity(registration, needed);
@@ -420,19 +797,16 @@ namespace SPCRSkirt.Deform
                     if (ownArray[k].IsOuterPusher) registration.SceneColliders[count++] = ownArray[k];
                 }
             }
-            for (int i = 0; i < _uniqueBridges.Count; i++)
+            for (int i = 0; i < SupplierRegistry.Count; i++)
             {
-                var bridge = _uniqueBridges[i];
-                if (bridge == own || IsSameCharacterBridge(registration, i) || bridge.SurfaceColliders == null) continue;
-                int n = bridge.SurfaceColliderCount;
-                if (n > bridge.SurfaceColliders.Length) n = bridge.SurfaceColliders.Length;
-                for (int k = 0; k < n; k++)
+                var supplier = SupplierRegistry[i];
+                if (supplier == null || !supplier.SnapshotActive) continue;
+                if (!AreDistinctAliveCharacters(ownCharacter, supplier.Character)) continue;
+                var shared = supplier.SnapshotColliders;
+                int outerN = supplier.SnapshotOuterCount;
+                for (int k = 0; k < outerN; k++)
                 {
-                    if (!IsLimbCollider(bridge, k)) continue;
-                    if (bridge.SurfaceColliders[k].IsOuterPusher)
-                    {
-                        registration.SceneColliders[count++] = bridge.SurfaceColliders[k];
-                    }
+                    registration.SceneColliders[count++] = shared[k];
                 }
             }
             for (int i = 0; i < _studioColliderCount; i++)
@@ -441,6 +815,7 @@ namespace SPCRSkirt.Deform
             }
             for (int i = 0; i < _otherColliderCount; i++)
             {
+                if (!AreDistinctAliveCharacters(ownCharacter, _otherColliderOwners[i])) continue;
                 if (_otherColliders[i].IsOuterPusher) registration.SceneColliders[count++] = _otherColliders[i];
             }
             registration.SceneOuterPusherCount = count;
@@ -452,19 +827,17 @@ namespace SPCRSkirt.Deform
                     if (!ownArray[k].IsOuterPusher) registration.SceneColliders[count++] = ownArray[k];
                 }
             }
-            for (int i = 0; i < _uniqueBridges.Count; i++)
+            for (int i = 0; i < SupplierRegistry.Count; i++)
             {
-                var bridge = _uniqueBridges[i];
-                if (bridge == own || IsSameCharacterBridge(registration, i) || bridge.SurfaceColliders == null) continue;
-                int n = bridge.SurfaceColliderCount;
-                if (n > bridge.SurfaceColliders.Length) n = bridge.SurfaceColliders.Length;
-                for (int k = 0; k < n; k++)
+                var supplier = SupplierRegistry[i];
+                if (supplier == null || !supplier.SnapshotActive) continue;
+                if (!AreDistinctAliveCharacters(ownCharacter, supplier.Character)) continue;
+                var shared = supplier.SnapshotColliders;
+                int start = supplier.SnapshotOuterCount;
+                int total = supplier.SnapshotCount;
+                for (int k = start; k < total; k++)
                 {
-                    if (!IsLimbCollider(bridge, k)) continue;
-                    if (!bridge.SurfaceColliders[k].IsOuterPusher)
-                    {
-                        registration.SceneColliders[count++] = bridge.SurfaceColliders[k];
-                    }
+                    registration.SceneColliders[count++] = shared[k];
                 }
             }
             for (int i = 0; i < _studioColliderCount; i++)
@@ -473,16 +846,45 @@ namespace SPCRSkirt.Deform
             }
             for (int i = 0; i < _otherColliderCount; i++)
             {
+                if (!AreDistinctAliveCharacters(ownCharacter, _otherColliderOwners[i])) continue;
                 if (!_otherColliders[i].IsOuterPusher) registration.SceneColliders[count++] = _otherColliders[i];
             }
 
             registration.SceneColliderCount = count;
         }
 
-        private static bool IsLimbCollider(ColliderBridge bridge, int index)
+        /// <summary>
+        /// N09: 稼働中の登録が失効した公開値のまま消費直前に達した場合だけ、姿勢を完走させて再同期する。
+        /// 計測は Manager 区間に含まれるため CharaColliderSync へは加算しない（N11）。
+        /// </summary>
+        private static bool TryResyncBeforeConsumption(Registration registration)
         {
-            var flags = bridge.SurfaceColliderIsLimb;
-            return flags != null && index < flags.Length && flags[index];
+            SkirtSpcrInstance owner = registration.Owner;
+            CharacterColliderPool pool = registration.Bridge.Pool;
+            if (owner == null || pool == null || !pool.IsInitialized) return false;
+            if (!registration.CachedOperationalForTick) return false;
+
+            // 通常経路の TickGeometry / SyncColliders と同じくキャラ側の Config を使う。
+            SPCRSkirtConfig config = registration.Config;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var controller = SupplierRegistry[i] != null ? SupplierRegistry[i].Controller : null;
+                if (ReferenceEquals(controller, null) || !ReferenceEquals(controller.ColliderPool, pool)) continue;
+                if (controller.Config != null) config = controller.Config;
+                break;
+            }
+
+            try
+            {
+                if (!pool.GeometryCompleted) pool.TickGeometry(registration.Character, config);
+                owner.SyncColliders(config, false);
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Pre-consumption resync failed: " + ex);
+                return false;
+            }
         }
 
         private static void EnsureRegistrationCapacity(Registration registration, int needed)
@@ -493,11 +895,9 @@ namespace SPCRSkirt.Deform
             registration.SceneColliders = new SurfaceColliderInfo[next];
         }
 
-        private bool IsSameCharacterBridge(Registration registration, int uniqueBridgeIndex)
+        private static bool AreDistinctAliveCharacters(ChaControl a, ChaControl b)
         {
-            if (registration.Character == null) return false;
-            return uniqueBridgeIndex < _uniqueBridgeCharacters.Count &&
-                   _uniqueBridgeCharacters[uniqueBridgeIndex] == registration.Character;
+            return IsCharacterAlive(a) && IsCharacterAlive(b) && !ReferenceEquals(a, b) && a != b;
         }
 
         private void ScanStudioColliderSources()
@@ -524,7 +924,7 @@ namespace SPCRSkirt.Deform
                 ChaControl owner = dbc.GetComponentInParent<ChaControl>();
                 if (owner != null)
                 {
-                    if (IsRegisteredCharacter(owner)) continue;
+                    if (IsSuppliedBySharedPool(owner)) continue;
                     if (!ContainsLimbPart(resolved)) continue;
                     _otherCharSources[otherCount] = dbc;
                     _otherCharOwners[otherCount] = owner;
@@ -582,11 +982,16 @@ namespace SPCRSkirt.Deform
                 var dbc = _otherCharSources[i];
                 var owner = _otherCharOwners[i];
                 if (dbc == null || !dbc.isActiveAndEnabled) continue;
-                // 二重防御: スキャン後・1 <-> 2 遷移の瞬間に自キャラが登録済みになっても、
-                // そのキャラ自身のバニラ DBC との自己衝突・二重押し出しを構造的に遮断する（A1-1）。
-                if (owner == null || IsRegisteredCharacter(owner) || !IsCharacterVisible(owner)) continue;
+                // 二重防御: 共有プール供給キャラ・非表示/破棄キャラ（null 含む）を毎フレーム遮断する。
+                if (!IsCharacterVisible(owner) || IsSuppliedBySharedPool(owner)) continue;
                 if (!TryBuildStudioCollider(dbc, _otherCharSourceParts[i], out var info)) continue;
-                _otherColliders[count++] = info;
+                _otherColliders[count] = info;
+                _otherColliderOwners[count] = owner;
+                count++;
+            }
+            if (count < _otherColliderCount)
+            {
+                System.Array.Clear(_otherColliderOwners, count, _otherColliderCount - count);
             }
             _otherColliderCount = count;
         }
@@ -640,13 +1045,18 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
-        private bool IsRegisteredCharacter(ChaControl character)
+        private static bool IsSuppliedBySharedPool(ChaControl character)
         {
-            if (character == null) return false;
-            var list = _registrations;
-            for (int i = 0; i < list.Count; i++)
+            if (!IsCharacterAlive(character)) return false;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
             {
-                if (list[i].Character == character) return true;
+                var rec = SupplierRegistry[i];
+                if (rec != null &&
+                    rec.CurrentMode == OtherCharacterSupplyMode.SharedPool &&
+                    rec.Character == character)
+                {
+                    return true;
+                }
             }
             return false;
         }
@@ -661,9 +1071,16 @@ namespace SPCRSkirt.Deform
                    (part & BodyColliderPartMask.ArmsHandsPreset) != 0;
         }
 
-        private static bool IsCharacterVisible(ChaControl character)
+        private static bool IsCharacterAlive(ChaControl character)
         {
-            if (character == null || character.gameObject == null) return true;
+            if (ReferenceEquals(character, null) || character == null) return false;
+            var go = character.gameObject;
+            return !ReferenceEquals(go, null) && go != null;
+        }
+
+        internal static bool IsCharacterVisible(ChaControl character)
+        {
+            if (!IsCharacterAlive(character)) return false;
             return character.visibleAll && character.gameObject.activeInHierarchy;
         }
 
@@ -700,11 +1117,20 @@ namespace SPCRSkirt.Deform
             int next = _otherColliders.Length > 0 ? _otherColliders.Length * 2 : 16;
             if (next < needed) next = needed;
             _otherColliders = new SurfaceColliderInfo[next];
+            _otherColliderOwners = new ChaControl[next];
         }
 
         private void OnDestroy()
         {
+            for (int i = 0; i < _registrations.Count; i++)
+            {
+                var reg = _registrations[i];
+                if (reg == null) continue;
+                reg.IsActiveRegistration = false;
+                if (reg.Deformer != null) reg.Deformer.SetRegistered(false);
+            }
             _registrations.Clear();
+            ClearAllSupplierSnapshots(resetLastModes: true);
             if (_instance == this) _instance = null;
         }
     }

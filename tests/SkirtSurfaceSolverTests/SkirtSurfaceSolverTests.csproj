@@ -17,7 +17,36 @@
   </Target>
 
   <ItemGroup>
+    <ProjectReference Include="..\SkirtJobOfflineTests\SkirtJobOfflineTests.csproj">
+      <Aliases>JobOffline</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\SkirtColliderPoolOfflineTests\SkirtColliderPoolOfflineTests.csproj">
+      <Aliases>PoolOffline</Aliases>
+    </ProjectReference>
+  </ItemGroup>
+
+  <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="ProgramPersistence.cs" />
+    <Compile Include="ProgramDetectionMerge.cs" />
+    <Compile Include="ProgramGrabMapping.cs" />
+    <Compile Include="ProgramFkLifecycle.cs" />
+    <Compile Include="ProgramL1Diagnostics.cs" />
+    <Compile Include="ProgramJobOffline.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />
+    <Compile Include="GrabInputTestAdapters.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.GrabInput.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Timeline\SpcrSkirtTimeline.Int.cs" />
+    <Compile Include="PersistenceTestAdapters.cs" />
+    <Compile Include="SceneTestAdapters.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtSceneController.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Config\SkirtPersistenceGuard.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtDetectionMergeLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtFkLifecycleState.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\ClothesPersistence.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\PresetManager.cs" />
+    <None Update="Fixtures\v13\*.xml" CopyToOutputDirectory="PreserveNewest" />
     <Compile Include="ProgramGroupArchitecture.cs" />
     <Compile Include="ProgramNotRollsDepth.cs" />
     <Compile Include="ProgramGrabPhase2.cs" />
@@ -26,10 +55,26 @@
     <Compile Include="ProgramBuildSpikeFix.cs" />
     <Compile Include="ProgramUiSteppers.cs" />
     <Compile Include="ProgramWeightCleanup.cs" />
+    <Compile Include="ProgramXpbdSolver.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtXpbdSolverLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtWeightCleanupLogic.cs" />
     <Compile Include="OfflineTestStubs.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtMeshOwnershipLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSmrValidationLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformDisplayState.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtClusterBoundsLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtLayer2Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SurfaceColliderInfo.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshDeformer.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtSmrSnapshot.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtSkinMatrix.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshCloneLease.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtMeshWeightCleaner.cs" />
+    <Compile Include="ProgramLayer2OwnershipAndInit.cs" />
+    <Compile Include="ProgramLayer2DisplayAndBounds.cs" />
+    <Compile Include="ProgramLayer2DiagnosticsAndPerf.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformParallel.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGroupLogic.cs" />
@@ -42,6 +87,7 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineKey.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Localization\SpcrLocalizationCore.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\BuiltInSkirtPresets.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\CurveDto.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Config\SPCRSkirtConfig.cs" />
   </ItemGroup>
