@@ -634,7 +634,7 @@ namespace SPCRSkirt.Collider
         public void AppendDiagnostics(StringBuilder sb, SPCRSkirtConfig config)
         {
             if (sb == null) return;
-            sb.AppendLine($"    CharacterColliderPool: Entries={_entries.Count} SurfaceCount={SurfaceColliderCount} GeometryGen={CompletedGeometryGeneration} SharedSlots={_surfaceCache.OccupiedSlotCount}/{_surfaceCache.SlotCount} Summary=\"{LastFitSummary}\"");
+            sb.AppendLine($"    CharacterColliderPool: Entries={_entries.Count} LastBuiltSurfaceCount={SurfaceColliderCount} GeometryGen={CompletedGeometryGeneration} SharedSlots={_surfaceCache.OccupiedSlotCount}/{_surfaceCache.SlotCount} Summary=\"{LastFitSummary}\"");
             for (int i = 0; i < _entries.Count; i++)
             {
                 var e = _entries[i];

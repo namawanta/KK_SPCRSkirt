@@ -125,6 +125,12 @@ internal static partial class Program
         Check(test, passed, "recorded production path");
     }
 
+    private static void AeReplica(string test, bool passed)
+    {
+        _aeChecks++;
+        Check(test, passed, "recording harness (shared core + real deformer)");
+    }
+
     private static void TestTrack1b2bAe()
     {
         _aeChecks = 0;

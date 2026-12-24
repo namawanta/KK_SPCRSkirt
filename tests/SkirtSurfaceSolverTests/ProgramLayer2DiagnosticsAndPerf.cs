@@ -125,14 +125,19 @@ internal static partial class Program
             Layer2SampleSeries.NearestRank(ten, 1, 99) == 1 &&
             Layer2SampleSeries.NearestRank(ten, 0, 99) == 0);
 
+        // Distinct values prove the oldest 100 slow samples (>1% of 8192) are overwritten while MaxTicks keeps them.
         r.ResetForSession(2, 0, 0, 0);
-        for (int f = 0; f < 8192; f++) Ae5DiagFrame(r, 2, 1000, 0);
-        bool exactlyFull = r.OverflowCount == 0 && r.WindowState == "FULL";
-        for (int f = 0; f < 8; f++) Ae5DiagFrame(r, 2, 1000, 0);
+        for (int f = 0; f < 8192; f++) Ae5DiagFrame(r, 2, f < 100 ? 99999 : 1000, 0);
+        Layer2SeriesSummary fullSummary = r.Summarize(Layer2Series.L2Total);
+        bool exactlyFull = r.OverflowCount == 0 && r.WindowState == "FULL" &&
+            fullSummary.P99 == 99999 && fullSummary.P50 == 1000 && fullSummary.MaxTicks == 99999;
+        for (int f = 0; f < 100; f++) Ae5DiagFrame(r, 2, 1000, 0);
+        Layer2SeriesSummary overflowed = r.Summarize(Layer2Series.L2Total);
         string dump = Ae5DiagDump(r);
         Ae("ae5-diag-8200-overflow-window",
-            exactlyFull && r.SampleCount == 8192 && r.OverflowCount == 8 && r.WindowState == "OVERFLOW" &&
-            dump.Contains("window=OVERFLOW") && dump.Contains("overflow=8"));
+            exactlyFull && r.SampleCount == 8192 && r.OverflowCount == 100 && r.WindowState == "OVERFLOW" &&
+            overflowed.P99 == 1000 && overflowed.P50 == 1000 && overflowed.MaxTicks == 99999 &&
+            dump.Contains("window=OVERFLOW") && dump.Contains("overflow=100"));
     }
 
     private static void TestAe5DiagWarmupReset()
@@ -150,9 +155,19 @@ internal static partial class Program
             Ae5DiagCountersAre(r.Counters, 3);
         for (int f = 0; f < 4; f++) Ae5DiagFrame(r, 1, 5000, 0);
         Layer2SeriesSummary s = r.Summarize(Layer2Series.L2Total);
+        Layer2Counters postWarmup = r.Counters;
+        // P3-2: SkippedSmrs is counted during build (before warmup ends) and preserved; other 11 counters reset.
+        bool countersResetKeepingSkipped =
+            postWarmup.SkippedSmrs == 3 &&
+            postWarmup.WorkUploads == 0 && postWarmup.OriginalUploads == 0 &&
+            postWarmup.SettleSkips == 0 && postWarmup.RestSkips == 0 &&
+            postWarmup.ActiveGroupsSum == 0 && postWarmup.CulledClustersSum == 0 &&
+            postWarmup.CandidateGroupsSum == 0 && postWarmup.SurfaceBuildCount == 0 &&
+            postWarmup.SurfaceCopyCount == 0 && postWarmup.SharedCacheHits == 0 &&
+            postWarmup.SharedCacheOverflows == 0;
         Ae("ae5-diag-warmup-frames-discarded",
             during && r.WindowState == "FULL" && s.Samples == 4 && s.MaxTicks == 5000 && s.MeanTicks == 5000.0 &&
-            r.WarmupExcludedCount == 3 && r.Breakdown.L1Distribute == 0 && Ae5DiagCountersAre(r.Counters, 0) &&
+            r.WarmupExcludedCount == 3 && r.Breakdown.L1Distribute == 0 && countersResetKeepingSkipped &&
             Ae5DiagDump(r).Contains("warmupExcluded=3"));
 
         // Tick-based limit (the product uses 30 s of Stopwatch ticks).
@@ -2531,7 +2546,22 @@ internal static partial class Program
         bool nullOwnerIsolated = nullOwnerReg.SceneColliderCount == 0 && nullOwnerReg.SceneOuterPusherCount == 0;
         mgr.Registrations.Remove(nullOwnerReg);
 
-        Ae("ae5-other-chara-3way-supply-and-fk-dedup",
+        // 2 -> 1 transition (1B-#4): once external consumers B and C are destroyed, A stops building SharedLimbColliders.
+        ctrlB.OnDestroy();
+        ctrlC.OnDestroy();
+        cfgA.EnableSurfaceDeform = true;
+        ctrlA.IsStudioSkirtFkActive = false;
+        instA.ApplyConfigInPlace(cfgA);
+        int buildsAfterTwoToOne = ctrlA.ColliderPool.SharedLimbBuildCalls;
+        ctrlA.TickLateUpdate(511);
+        mgr.TickLateUpdate(511);
+        ctrlA.TickLateUpdate(512);
+        mgr.TickLateUpdate(512);
+        bool twoToOneStoppedSharedLimb =
+            ctrlA.ColliderPool.SharedLimbBuildCalls == buildsAfterTwoToOne &&
+            !ctrlA.ColliderPool.IsSharedLimbBuilt;
+
+        AeReplica("ae5-other-chara-3way-supply-and-fk-dedup",
             singleCharaUnbuilt &&
             twoCharaSharedPool &&
             zeroL2RegKeepsSharedPool &&
@@ -2539,11 +2569,10 @@ internal static partial class Program
             fkTickDelta == 1 && fkBuildDelta == 1 &&
             fitAfter == fitBefore + 1 && refitTickDelta == 1 &&
             hiddenSupplierZeroTicks && hiddenConsumersZeroTicks &&
-            initGen2 == initGen1 + 1 && nullOwnerIsolated);
+            initGen2 == initGen1 + 1 && nullOwnerIsolated &&
+            twoToOneStoppedSharedLimb);
 
         ctrlA.OnDestroy();
-        ctrlB.OnDestroy();
-        ctrlC.OnDestroy();
         UnityEngine.Object.Destroy(smrA);
         UnityEngine.Object.Destroy(smrB);
         UnityEngine.Object.Destroy(smrC);
@@ -2690,7 +2719,7 @@ internal static partial class Program
         }
         long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
 
-        Ae("ae5-steady-256f-zero-gc", allocDelta == 0);
+        AeReplica("ae5-steady-256f-zero-gc", allocDelta == 0);
 
         ctrlA.OnDestroy();
         ctrlB.OnDestroy();
@@ -3279,7 +3308,7 @@ internal static partial class Program
             SkirtLayer2Diagnostics.Recorder.Disable();
         }
 
-        Ae("ae5-p3a-steady-256f-zero-gc", ok);
+        AeReplica("ae5-p3a-steady-256f-zero-gc", ok);
     }
 
     // -------------------------------------------------------------------------
@@ -3555,6 +3584,6 @@ internal static partial class Program
             world.Destroy();
             SkirtLayer2Diagnostics.Recorder.Disable();
         }
-        Ae(skip ? "ae5-p3b-11-steady-256f-zero-gc" : "ae5-p3b-01-steady-256f-zero-gc", ok);
+        AeReplica(skip ? "ae5-p3b-11-steady-256f-zero-gc" : "ae5-p3b-01-steady-256f-zero-gc", ok);
     }
 }

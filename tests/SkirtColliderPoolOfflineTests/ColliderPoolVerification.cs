@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using SPCR;
 using SPCRSkirt.Collider;
+using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using SPCRSkirt.Deform;
 using UnityEngine;
@@ -21,7 +22,7 @@ namespace SPCRSkirt.ColliderPoolOfflineTests
     /// </summary>
     public static class ColliderPoolVerification
     {
-        public const int ExpectedCheckCount = 14;
+        public const int ExpectedCheckCount = 17;
 
         private static readonly string[] Configurations = { "00", "10", "01", "11" };
 
@@ -38,6 +39,9 @@ namespace SPCRSkirt.ColliderPoolOfflineTests
             Run(results, "ae5-p3b-real-manager-resync-before-consumption", ManagerResync);
             Run(results, "ae5-p3b-real-manager-resync-not-double-timed", ManagerResyncTiming);
             Run(results, "ae5-p3b-real-manager-resync-guards", ManagerResyncGuards);
+            Run(results, "ae5-p3b-real-zero-reg-manager-frame-recorded", ZeroRegManagerTiming);
+            Run(results, "ae5-p3b-real-resync-uses-controller-config-two-charas", TwoCharaResyncControllerConfig);
+            Run(results, "ae5-p3b-real-supplier-and-resync-exception-isolation", SupplierAndResyncExceptionIsolation);
             Run(results, "ae5-p3b-real-four-config-equivalence-forward", delegate { return FourConfigurations(false); });
             Run(results, "ae5-p3b-real-four-config-equivalence-reverse", delegate { return FourConfigurations(true); });
             Run(results, "ae5-p3b-real-mid-frame-toggle-all-transitions", MidFrameToggles);
@@ -462,6 +466,84 @@ namespace SPCRSkirt.ColliderPoolOfflineTests
             c.ColliderPool.Dispose();
             SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
             return active.ResyncCalls == 0 && active.Deformer.SteppedCount == 0 ? null : "disposed pool still supplied colliders";
+        }
+
+        private static string ZeroRegManagerTiming()
+        {
+            // P2-1: 0-registration TickLateUpdate must still record a valid non-negative Manager sample.
+            Configure("11");
+            SkirtSurfaceDeformManager.EnsureCreated();
+            var r = SkirtLayer2Diagnostics.Recorder;
+            StartRecording(11);
+            r.BeginFrame(11);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            r.CommitFrame(11);
+            Layer2SeriesSummary m = r.Summarize(Layer2Series.Manager);
+            Layer2SeriesSummary t = r.Summarize(Layer2Series.L2Total);
+            if (m.Samples != 1 || t.Samples != 1) return "0-reg frame not sampled";
+            if (m.MaxTicks < 0 || t.MaxTicks != m.MaxTicks) return "0-reg timing invalid";
+            return null;
+        }
+
+        private static string TwoCharaResyncControllerConfig()
+        {
+            // P2-1 / P3-5: 2 characters / 2 pools where controller.Config != registration.Config.
+            // TryResyncBeforeConsumption must select the matching controller's Config without touching the other pool.
+            Configure("11");
+            var a = NewCharacter();
+            var b = NewCharacter();
+            var instA = AddInstance(a);
+            var instB = AddInstance(b);
+            var regCfgA = new SPCRSkirtConfig { EnableSurfaceDeform = true };
+            var regCfgB = new SPCRSkirtConfig { EnableSurfaceDeform = true };
+            instA.Registration.Config = regCfgA;
+            instB.Registration.Config = regCfgB;
+
+            TickCharacter(a);
+            TickCharacter(b);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+
+            // Invalidate only character B via RefitInPlace; A stays valid.
+            b.ColliderPool.RefitInPlace(b.ChaControl, b.Config);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            if (instA.ResyncCalls != 0) return "healthy character A was resynced";
+            if (instB.ResyncCalls != 1) return "character B resync calls=" + instB.ResyncCalls;
+            if (!ReferenceEquals(instB.LastSyncedConfig, b.Config)) return "resync did not use matching controller.Config";
+            if (ReferenceEquals(instB.LastSyncedConfig, regCfgB)) return "resync fell back to registration.Config";
+            return null;
+        }
+
+        private static string SupplierAndResyncExceptionIsolation()
+        {
+            // P3-4: throwing during supplier tick or pre-consumption resync must isolate only the failing entry.
+            Configure("11");
+            var a = NewCharacter();
+            var b = NewCharacter();
+            var instA = AddInstance(a);
+            var instB = AddInstance(b);
+            TickCharacter(a);
+            TickCharacter(b);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+
+            // 1) Registration resync exception on A must not block B's Step.
+            int stepsBBefore = instB.Deformer.StepCalls;
+            a.ColliderPool.RefitInPlace(a.ChaControl, a.Config);
+            instA.ThrowOnResync = true;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            instA.ThrowOnResync = false;
+            if (instB.Deformer.StepCalls != stepsBBefore + 1) return "resync exception blocked healthy character B";
+
+            // Recover A and test supplier on-demand TickGeometry exception on A while B is healthy.
+            TickCharacter(a);
+            TickCharacter(b);
+            Time.frameCount++;
+            a.ColliderPool.RefitInPlace(a.ChaControl, a.Config);
+            BodyMeshColliderFitter.ThrowAtIndex = 0;
+            stepsBBefore = instB.Deformer.StepCalls;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            BodyMeshColliderFitter.ThrowAtIndex = -1;
+            if (instB.Deformer.StepCalls != stepsBBefore + 1) return "supplier tick exception blocked healthy character B";
+            return null;
         }
 
         // ---------------------------------------------------------------- 00 / 10 / 01 / 11

@@ -223,14 +223,24 @@ namespace SPCRSkirt.Core
         public SkirtMeshDeformer Deformer;
         public SkirtSurfaceDeformManager.Registration Registration;
         public int ResyncCalls;
+        public SPCRSkirtConfig LastSyncedConfig;
+        public bool ThrowOnResync;
 
         public void SyncColliders(SPCRSkirtConfig config) { SyncColliders(config, true); }
 
         internal void SyncColliders(SPCRSkirtConfig config, bool recordCharaTiming)
         {
-            if (!recordCharaTiming) ResyncCalls++;
-            bool record = recordCharaTiming && SkirtPipelineDiagnostics.Enabled;
-            long start = record ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+            if (!recordCharaTiming)
+            {
+                ResyncCalls++;
+                if (ThrowOnResync) throw new InvalidOperationException("injected resync failure");
+            }
+            LastSyncedConfig = config;
+            int session;
+            long start;
+            bool record = SkirtLayer2Diagnostics.BeginCharaColliderSyncTiming(
+                recordCharaTiming, SkirtPipelineDiagnostics.Enabled, SkirtPipelineDiagnostics.Session,
+                out session, out start);
             var timing = default(Layer2ColliderSyncTiming);
             int operational = Deformer != null && Deformer.Operational ? 1 : 0;
             var decision = SkirtLayer2Diagnostics.ResolveOuterPusher(
@@ -238,12 +248,7 @@ namespace SPCRSkirt.Core
             Bridge.SyncEveryFrame(
                 Controller, config, Mask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher,
                 SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(decision), ref timing);
-            if (record)
-            {
-                SkirtLayer2Diagnostics.Recorder.AddCharaColliderSync(
-                    SkirtPipelineDiagnostics.Session, System.Diagnostics.Stopwatch.GetTimestamp() - start,
-                    timing.L1Distribute, timing.SurfaceBuild, timing.SurfaceCopy);
-            }
+            SkirtLayer2Diagnostics.EndCharaColliderSyncTiming(record, session, start, ref timing);
         }
     }
 }

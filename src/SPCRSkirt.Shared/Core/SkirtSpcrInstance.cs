@@ -119,6 +119,8 @@ namespace SPCRSkirt.Core
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
         private bool _baseEnableSurfaceDeform;
+        private bool _appliedGroupEnableSurfaceDeform = true;
+        private bool _initialSettleRan;
         private bool _deformersBuiltForCurrentConfig;
         private bool _disposingAllDeformers;
         private readonly List<SkirtMeshDeformer> _deformers = new List<SkirtMeshDeformer>();
@@ -221,6 +223,7 @@ namespace SPCRSkirt.Core
             _group = group;
             _dbLeaseRegistry = dbLeaseRegistry;
             _baseEnableSurfaceDeform = config != null && config.EnableSurfaceDeform;
+            _initialSettleRan = false;
             if (group != null && group.DetachedHandle != null) _detachedHandle = group.DetachedHandle;
             _pausedForFk = false;
             _hasPendingFkConfig = false;
@@ -256,6 +259,9 @@ namespace SPCRSkirt.Core
             AttachRegion = group.AttachRegion;
             RadialSortSummary = group.RadialSortSummary ?? string.Empty;
             _groupConfig = config != null ? config.FindGroup(PhysicsGroupId) : null;
+            _appliedGroupEnableSurfaceDeform = _groupConfig != null
+                ? _groupConfig.EnableSurfaceDeform
+                : _baseEnableSurfaceDeform;
             _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
 
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
@@ -575,11 +581,8 @@ namespace SPCRSkirt.Core
 
             if (deferMeshLayer)
             {
-                if (!deferInitialSettle)
-                {
-                    SyncColliders(_effectiveConfig);
-                    TryRunInitialSettle(_pausedForFk);
-                }
+                // P1-9 / 1B-#1: deferMeshLayer == true では呼出側が全優先度の RebuildDeformers を確定した後に
+                // 最終 SyncColliders -> TryRunInitialSettle を実行する契約。ここでは Initial Settle を先行実行しない。
                 return true;
             }
 
@@ -604,6 +607,7 @@ namespace SPCRSkirt.Core
 
         internal bool TryRunInitialSettle(bool isFkActive)
         {
+            if (_initialSettleRan) return false;
             bool autoSettle = _effectiveConfig != null && _effectiveConfig.AutoSettleOnInit;
             if (!SkirtLayer2Diagnostics.ShouldRunInitialSettle(
                     Controller != null && Controller.IsJobInitialized && Controller.IsRuntimeActive,
@@ -614,6 +618,7 @@ namespace SPCRSkirt.Core
             {
                 return false;
             }
+            _initialSettleRan = true;
             Controller.SettlePhysics(-1, L1Reason.Initial);
             return true;
         }
@@ -1988,12 +1993,26 @@ namespace SPCRSkirt.Core
 
         public OuterPusherResolution ResolveEffectiveOuterPusher(SPCRSkirtConfig config = null)
         {
-            bool globalL2 = (config != null && !ReferenceEquals(config, _effectiveConfig))
-                ? config.EnableSurfaceDeform
-                : _baseEnableSurfaceDeform;
-            bool groupL2 = _groupConfig != null
-                ? _groupConfig.EnableSurfaceDeform
-                : (_effectiveConfig != null ? _effectiveConfig.EnableSurfaceDeform : globalL2);
+            // P3-1: 再構築待機窓（最大 2s）でも旧登録の registration.Config（_effectiveConfig）と
+            // 消費者判定が食い違わないよう、適用済みの _baseEnableSurfaceDeform / _appliedGroupEnableSurfaceDeform を基準にする。
+            bool globalL2;
+            bool groupL2;
+            if (_effectiveConfig != null)
+            {
+                globalL2 = _baseEnableSurfaceDeform;
+                groupL2 = _appliedGroupEnableSurfaceDeform;
+            }
+            else if (config != null)
+            {
+                globalL2 = config.EnableSurfaceDeform;
+                var liveGroup = config.FindGroup(PhysicsGroupId);
+                groupL2 = liveGroup != null ? liveGroup.EnableSurfaceDeform : globalL2;
+            }
+            else
+            {
+                globalL2 = _baseEnableSurfaceDeform;
+                groupL2 = _appliedGroupEnableSurfaceDeform;
+            }
             bool configuredOuter = _groupConfig == null || _groupConfig.UseHandArmOuterPusher;
             bool effectiveL2 = globalL2 && groupL2;
 
@@ -2032,16 +2051,13 @@ namespace SPCRSkirt.Core
         internal void SyncColliders(SPCRSkirtConfig config, bool recordCharaTiming)
         {
             if (_tornDown || Controller == null) return;
-            // L2 diagnostics: this is the single choke point of every collider sync.
-            bool record = recordCharaTiming && SkirtPipelineDiagnostics.Enabled;
-            int l2Session = 0;
-            long start = 0;
+            // L2 diagnostics: this is the single choke point of every collider sync (shared contract with offline tests).
+            int l2Session;
+            long start;
+            bool record = SkirtLayer2Diagnostics.BeginCharaColliderSyncTiming(
+                recordCharaTiming, SkirtPipelineDiagnostics.Enabled, SkirtPipelineDiagnostics.Session,
+                out l2Session, out start);
             var timing = default(Layer2ColliderSyncTiming);
-            if (record)
-            {
-                l2Session = SkirtPipelineDiagnostics.Session;
-                start = System.Diagnostics.Stopwatch.GetTimestamp();
-            }
             // プールは共有。ジオメトリ計算はプール側（キャラあたり 1 回）で行い、
             // ここではグループ別 Enabled フラグの配布のみを行う。
             var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
@@ -2051,12 +2067,7 @@ namespace SPCRSkirt.Core
                 Controller, _effectiveConfig ?? config,
                 groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher,
                 hasSurfaceConsumer, ref timing);
-            if (record)
-            {
-                SkirtLayer2Diagnostics.Recorder.AddCharaColliderSync(
-                    l2Session, System.Diagnostics.Stopwatch.GetTimestamp() - start,
-                    timing.L1Distribute, timing.SurfaceBuild, timing.SurfaceCopy);
-            }
+            SkirtLayer2Diagnostics.EndCharaColliderSyncTiming(record, l2Session, start, ref timing);
         }
 
         public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
@@ -2188,6 +2199,9 @@ namespace SPCRSkirt.Core
         {
             _baseEnableSurfaceDeform = config.EnableSurfaceDeform;
             _groupConfig = config.FindGroup(PhysicsGroupId);
+            _appliedGroupEnableSurfaceDeform = _groupConfig != null
+                ? _groupConfig.EnableSurfaceDeform
+                : _baseEnableSurfaceDeform;
             UsesCustomSlotPhysics = _groupConfig != null && _groupConfig.CustomPhysics != null;
             _effectiveConfig = ResolveEffectiveConfig(config, PhysicsGroupId);
             var cfg = _effectiveConfig;
@@ -2450,6 +2464,7 @@ namespace SPCRSkirt.Core
             if (_tornDown) return;
             _tornDown = true;
             _hasPendingFkConfig = false;
+            _initialSettleRan = false;
 
             _grabChains = null;
             _initialChainAnglesRad = null;

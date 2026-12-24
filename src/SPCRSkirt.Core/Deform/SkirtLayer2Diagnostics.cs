@@ -357,7 +357,11 @@ namespace SPCRSkirt.Deform
             if (!Enabled || !IsWarmingUp) return;
             IsWarmingUp = false;
             _frameOpen = false;
+            // P3-2: SkippedSmrs is counted during build (typically before warmup ends),
+            // so preserve it across warmup completion while clearing per-frame counters.
+            long skippedSmrs = _counters.SkippedSmrs;
             ClearMeasurements();
+            _counters.SkippedSmrs = skippedSmrs;
         }
 
         public void BeginFrame(int session)
@@ -922,6 +926,43 @@ namespace SPCRSkirt.Deform
         public static bool ShouldBuildSurfaceColliders(bool skipUnusedSurfaceBuild, bool hasSurfaceConsumer)
         {
             return !skipUnusedSurfaceBuild || hasSurfaceConsumer;
+        }
+
+        /// <summary>
+        /// P2-1 / N11: shared collider-sync timing &amp; consumer-resolution contract used by both
+        /// <c>SkirtSpcrInstance.SyncColliders</c> and offline pool tests.
+        /// </summary>
+        public static bool BeginCharaColliderSyncTiming(
+            bool recordCharaTiming,
+            bool diagnosticsEnabled,
+            int currentSession,
+            out int session,
+            out long startTimestamp)
+        {
+            if (recordCharaTiming && diagnosticsEnabled)
+            {
+                session = currentSession;
+                startTimestamp = Stopwatch.GetTimestamp();
+                return true;
+            }
+            session = 0;
+            startTimestamp = 0L;
+            return false;
+        }
+
+        public static void EndCharaColliderSyncTiming(
+            bool active,
+            int session,
+            long startTimestamp,
+            ref Layer2ColliderSyncTiming timing)
+        {
+            if (!active) return;
+            Recorder.AddCharaColliderSync(
+                session,
+                Stopwatch.GetTimestamp() - startTimestamp,
+                timing.L1Distribute,
+                timing.SurfaceBuild,
+                timing.SurfaceCopy);
         }
 
         /// <summary>Dump-time only: configuration header of the L2 diagnostics block.</summary>

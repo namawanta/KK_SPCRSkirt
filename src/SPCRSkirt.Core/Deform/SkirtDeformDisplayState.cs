@@ -150,6 +150,7 @@ namespace SPCRSkirt.Deform
             TangentUploaded = false;
             PendingDisplayReset = false;
             ForceUploadOnce = false;
+            DirtyVertsPendingRestore = false;
 
             IsValid = false;
             Phase = DeformDisplayPhase.Suspended;

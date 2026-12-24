@@ -202,20 +202,32 @@ namespace SPCRSkirt.Deform
 
         public bool IsOperationalFor(bool effectiveLayer2Enabled)
         {
-            bool smrAlive = _smr != null;
-            bool smrEnabled = smrAlive && _smr.enabled;
-            bool smrActive = smrEnabled && _smr.gameObject != null && _smr.gameObject.activeInHierarchy;
+            if (!effectiveLayer2Enabled || !_isRegistered || !HasActiveReservation ||
+                !_displayState.IsValid || _displayState.IsPaused ||
+                _displayState.Phase == DeformDisplayPhase.Suspended ||
+                _displayState.Phase == DeformDisplayPhase.Invalid)
+            {
+                return false;
+            }
+            if (_smr == null || !_smr.enabled || _smr.gameObject == null || !_smr.gameObject.activeInHierarchy)
+            {
+                return false;
+            }
+            if (!IsOwnerVisible())
+            {
+                return false;
+            }
             return SkirtLayer2Diagnostics.IsDeformerOperational(
-                effectiveLayer2Enabled,
-                _isRegistered,
-                HasActiveReservation,
-                _displayState.IsValid,
-                _displayState.IsPaused,
+                true,
+                true,
+                true,
+                true,
+                false,
                 _displayState.Phase,
-                smrAlive,
-                smrEnabled,
-                smrActive,
-                IsOwnerVisible(),
+                true,
+                true,
+                true,
+                true,
                 HasAllUsedBonesAlive());
         }
 
@@ -1863,6 +1875,7 @@ namespace SPCRSkirt.Deform
                 _workNormals[v] = _origNormals[v];
                 if (_workTangents != null) _workTangents[v] = _origTangents[v];
             }
+            _displayState.NoteWorkArraysRestored();
 
             _posDirtyCurCount = 0;
             for (int i = 0; i < finalCount; i++)

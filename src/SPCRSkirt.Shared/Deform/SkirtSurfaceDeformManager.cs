@@ -22,6 +22,7 @@ namespace SPCRSkirt.Deform
             public int Priority;
             public int LastObservedSettleGeneration;
             public bool IsActiveRegistration;
+            internal bool CachedOperationalForTick;
             public SurfaceColliderInfo[] SceneColliders = new SurfaceColliderInfo[0];
             public int SceneColliderCount;
             public int SceneOuterPusherCount;
@@ -430,6 +431,7 @@ namespace SPCRSkirt.Deform
             // N08 / P1-11: DB スキャンより前に全キャラの供給 3 分類（共有プール / 通常 DB / 供給なし）を確定し、
             // pool -> DB 切替時は _studioScanCountdown = 0 で即再探索、FK 供給者は必要時 1 回のみ姿勢更新する。
             if (record) mark = System.Diagnostics.Stopwatch.GetTimestamp();
+            CacheRegistrationOperationalForTick();
             SyncAndEvaluateSuppliersForTick(Time.frameCount);
             if (record) otherGeoTicks += TakeInterval(ref mark);
 
@@ -688,11 +690,21 @@ namespace SPCRSkirt.Deform
                     pool.InitGeneration,
                     pool.FitGeneration);
 
-                int limbCount = pool.EnsureSharedLimbCollidersForTick(
-                    cha,
-                    rec.Controller.Config,
-                    tickOnDemand,
-                    frameCount);
+                int limbCount = 0;
+                try
+                {
+                    limbCount = pool.EnsureSharedLimbCollidersForTick(
+                        cha,
+                        rec.Controller.Config,
+                        tickOnDemand,
+                        frameCount);
+                }
+                catch (System.Exception ex)
+                {
+                    pool.InvalidateSharedLimbSlice();
+                    SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Supplier tick failed: " + ex);
+                    continue;
+                }
 
                 if (limbCount > 0)
                 {
@@ -704,6 +716,22 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        private void CacheRegistrationOperationalForTick()
+        {
+            var list = _registrations;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var reg = list[i];
+                if (reg == null) continue;
+                reg.CachedOperationalForTick =
+                    reg.IsActiveRegistration &&
+                    reg.Deformer != null &&
+                    reg.Config != null &&
+                    IsCharacterVisible(reg.Character) &&
+                    reg.Deformer.IsOperationalFor(reg.Config.EnableSurfaceDeform);
+            }
+        }
+
         private bool HasOperationalExternalConsumerFor(ChaControl supplierCharacter)
         {
             if (!IsCharacterAlive(supplierCharacter)) return false;
@@ -711,14 +739,11 @@ namespace SPCRSkirt.Deform
             for (int i = 0; i < list.Count; i++)
             {
                 var reg = list[i];
-                if (reg == null || !reg.IsActiveRegistration || reg.Deformer == null || reg.Config == null)
+                if (reg == null || !reg.CachedOperationalForTick)
                     continue;
                 if (!AreDistinctAliveCharacters(reg.Character, supplierCharacter))
                     continue;
-                if (!IsCharacterVisible(reg.Character))
-                    continue;
-                if (reg.Deformer.IsOperationalFor(reg.Config.EnableSurfaceDeform))
-                    return true;
+                return true;
             }
             return false;
         }
@@ -837,8 +862,7 @@ namespace SPCRSkirt.Deform
             SkirtSpcrInstance owner = registration.Owner;
             CharacterColliderPool pool = registration.Bridge.Pool;
             if (owner == null || pool == null || !pool.IsInitialized) return false;
-            if (!registration.IsActiveRegistration || registration.Deformer == null || registration.Config == null) return false;
-            if (!registration.Deformer.IsOperationalFor(registration.Config.EnableSurfaceDeform)) return false;
+            if (!registration.CachedOperationalForTick) return false;
 
             // 通常経路の TickGeometry / SyncColliders と同じくキャラ側の Config を使う。
             SPCRSkirtConfig config = registration.Config;
@@ -850,9 +874,17 @@ namespace SPCRSkirt.Deform
                 break;
             }
 
-            if (!pool.GeometryCompleted) pool.TickGeometry(registration.Character, config);
-            owner.SyncColliders(config, false);
-            return true;
+            try
+            {
+                if (!pool.GeometryCompleted) pool.TickGeometry(registration.Character, config);
+                owner.SyncColliders(config, false);
+                return true;
+            }
+            catch (System.Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[SurfaceDeform] Pre-consumption resync failed: " + ex);
+                return false;
+            }
         }
 
         private static void EnsureRegistrationCapacity(Registration registration, int needed)
