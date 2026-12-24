@@ -9,14 +9,14 @@ It replaces vanilla skirt behavior to reduce skirt splitting, leg clipping, and 
 
 ## What It Can Do
 
-- **Natural, cohesive cloth simulation**
-  - Simulates the skirt as a connected cloth sheet rather than independent bone chains, reducing unnatural splitting during turns or sitting poses and minimizing leg clipping.
-  - Works with both vanilla skirts and modded outfits/accessories (capes, ribbons, single-chain accessories, etc.).
+- **Natural, cohesive cloth simulation (XPBD)**
+  - Simulates the skirt as a connected XPBD cloth sheet (independent horizontal tension/compression, shear, vertical/horizontal bending, and hem slack) rather than independent bone chains, reducing unnatural splitting, sitting jitter, and leg clipping.
+  - Works with both vanilla skirts and modded outfits/accessories (capes, ribbons, single-chain accessories, etc.), with optional per-group **Weight Cleanup** to strip unintended body-bone weight leakage on modded outfits.
 - **Surface indentation and fine clipping reduction (Surface Deform)**
   - Adds natural cloth indentation when hands, forearms, other characters, or Studio items press against the skirt.
-  - Smooths out minor clipping around the thighs and buttocks at the mesh vertex level.
+  - Smooths out minor clipping around the thighs and buttocks at the mesh vertex level, with pre-validation safeguards for corrupted/unreadable meshes.
 - **Skirt grabbing and lifting (Skirt Grab)**
-  - Grab and lift skirt hems using the character's own hands, another character's hands, or Studio items/FK bones (up to 4 slots; multi-layered skirts in the same group can be grabbed together).
+  - Grab and lift skirt hems using the character's own hands, another character's hands, or Studio items/FK bones (up to 4 slots; multi-layered skirts in the same group lift together with horizontal cloth spread).
 - **Per-part physics groups & full-body collider tuning**
   - Organize clothing parts and accessories into separate physics groups with independent presets and physics settings.
   - Auto-fitted full-body colliders adapt to the character's body shape and can be toggled, resized, positioned, or muted per part with a live preview.
@@ -90,6 +90,14 @@ Place the DLL matching your game into `BepInEx\plugins\` inside your game direct
 - **Default XML export folder**: `BepInEx\config\SPCRSkirt\Exports\` (`Export` / `Import` remembers the last used folder)
 - **Diagnostic log**: `BepInEx\config\SPCRSkirt\diagnostics.txt`
 
+### Upgrading from v0.1.x to v0.2.0
+
+The cloth solver was replaced with XPBD, so the settings format changed from `SchemaVersion 13` to `14`. v13 settings are **not converted**.
+
+- **Scenes, character cards, and outfits**: v13 settings are not applied, so SPCR Skirt starts OFF with default values on those characters. The original data is kept until you explicitly turn SPCR Skirt on, change a setting, import XML, or load a preset for that character. After that, the next save stores the new v14 settings instead, so save under a new name if you want to keep the original.
+- **Presets**: Built-in presets that still match the v0.1.7 defaults are updated automatically at startup. Other v13 presets are left untouched and shown with `[v13]`. `Restore Built-in` does not overwrite them; see [Updating Presets from v0.1.x](docs/PARAMETERS_REFERENCE.md#updating-presets-from-v01x) for the steps.
+- **Going forward**: Load a v14 preset, readjust it if needed, and save the scene, card, or preset again.
+
 ---
 
 ## Bug Reports
@@ -101,7 +109,7 @@ When reporting an issue, please include as much of the following information as 
 - **Expected vs. actual behavior**: What you expected to happen and what actually happened
 - **Log file**: `BepInEx\LogOutput.log` after reproducing the issue
 - **Helpful extras**:
-  - `BepInEx\config\SPCRSkirt\diagnostics.txt`, generated via **`Dump Skirt & Collider Info to Log`** in the `Debug & Info` window
+  - `BepInEx\config\SPCRSkirt\diagnostics.txt`, generated via **`Dump Skirt & Collider Info to Log`** in the `Debug & Info` window (for performance issues, follow the [recording steps](docs/HOW_IT_WORKS.md#25-performance-optimizations--diagnostics) first)
   - Screenshots of UI or visual/physics issues, or an exported XML config if applicable
   - Relevant outfit/accessory mods and notable installed plugins (such as `IllusionFixes`, `KKABMX`, `MoreAccessories`, `Timeline`, `VideoExport`, `VNGE`, or `StudioSoftBody`)
 
@@ -134,7 +142,7 @@ The following plugins are required for your respective game (typically included 
 | **ABMX (`KK_ABMX`)** | Automatically tracks body/bone edits and refits colliders and rest lengths |
 | **MoreAccessories** | Automatically detects outfits and accessories beyond the default 20 accessory slots |
 | **KKShadersPlus** | Enable `Surface Deform Update Tangents` to preserve normal-map/tangent shading quality |
-| **StudioSoftBody** | Automatically detects conflicts on the same mesh and safely suspends Layer 2 (Surface Deform) to coexist |
+| **StudioSoftBody** | Automatically detects mesh-ownership conflicts on the same `SkinnedMeshRenderer` and safely suspends/skips Layer 2 & Weight Cleanup while keeping Layer 1 active (see [`docs/HOW_IT_WORKS.md`](docs/HOW_IT_WORKS.md) for single-mesh dress limitations) |
 | **IllusionFixes** | Works alongside outfit-change safeguards to avoid errors from destroyed bones |
 | **XUnity.AutoTranslator** | Built-in IMGUI guard (`Block AutoTranslator`, ON by default) prevents unwanted machine translation, layout breaks, and translation burst errors on SPCR Skirt windows |
 

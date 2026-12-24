@@ -2,7 +2,9 @@
 
 **Language:** English | [日本語](PARAMETERS_REFERENCE.ja.md)
 
-Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
+Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.2.0 (GUID: `spcr.skirt` / Toggle window: `LeftAlt + S`)
+
+> The screenshots on this page were taken on v0.1.0. Where a label or value differs, the tables below describe v0.2.0.
 
 ---
 
@@ -30,13 +32,13 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 | Control | Type / Options | Scope | Description & Expected Behavior |
 |---|---|---|---|
 | **Enable SPCR Skirt** (top-left toggle) | Toggle (default `OFF`) | Character global | Turns ON SPCR skirt physics and pauses vanilla `DynamicBone`. Turns OFF to restore vanilla behavior. |
-| **Export / Import** (top-right) | Button (native dialog) | Full character | Exports/imports all groups, slot assignments, and global settings for the selected character via native Windows file dialogs (remembers last folder). Legacy XML with `SchemaVersion <= 12` is not loaded. |
+| **Export / Import** (top-right) | Button (native dialog) | Full character | Exports/imports all groups, slot assignments, and global settings for the selected character via native Windows file dialogs (remembers last folder). Only `SchemaVersion = 14` XML is accepted; importing v13 or earlier (or v15 or later) leaves the current settings unchanged. |
 | **Settle / Warp / Reset / Rebuild** (top of right pane) | 4 Buttons | Character global | `Settle`: Force-drapes the skirt over the thighs for the current pose.<br>`Warp`: Clears velocity/inertia after teleporting.<br>`Reset`: Resets Layer 1 and Layer 2 to initial state.<br>`Rebuild`: Re-runs outfit detection, bone build, colliders, and Layer 2 setup. |
 | **Edit / Assign (N)** (left pane tabs) | Tab | View switch | `Edit`: Manage slots assigned to the selected group and load group presets.<br>`Assign (N)`: Browse unassigned (OFF) slots (`Other Accessory / Cloth Groups` and `Single-Chain Accessories`) and assign them to groups. Both tabs support `Filter:` search across slot names and clothing/accessory item names. |
 | **Group Selector** (top of `Edit`) | Dropdown | Active group | Selects the physics group to edit (scrollable for many groups). Empty groups with 0 slots can still be selected and configured ahead of time. |
-| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset bar | Selected group physics only | Overwrites the selected group's `Basic` / `Advanced` physics values without touching `Settings` or `Enabled`. `CustomPhysics` is created lazily only when values are edited afterward. |
+| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset bar | Selected group physics only | Overwrites the selected group's `Basic` / `Advanced` physics values without touching `Settings` or `Enabled`. `CustomPhysics` is created lazily only when values are edited afterward. Presets that cannot be read show a tag such as `[v13]`, and `Load` on them leaves the settings unchanged. |
 | **Per-Slot Group Assignment** | Dropdown | Per slot (Rebuild) | Assigns a slot to `OFF (Unassigned)` or any physics group. Single-chain accessories (`Single-Chain Accessories`) default to OFF; when assigned manually, horizontal constraints, `RingAntiTwist`, and loop closure are automatically disabled. |
-| **Max Depth** (`Auto` / `2`..`6`) | 6-way selector (default `Auto`) | Per slot (Rebuild) | Limits how many bone levels down each chain are simulated. Useful to restrict mini-skirts or jacket hems to `2`–`3` for stability. |
+| **Max Depth** (`Auto` / `<` `2`..`16` `>`) | Stepper (default `Auto`) | Per slot (Rebuild) | Limits how many bone levels down each chain are simulated. Useful to restrict mini-skirts or jacket hems to `2`–`3` for stability. |
 | **Colliders / Grab / Debug** Launchers | Toggle buttons | Windows | Opens/closes each independent sub-window (`Colliders` and `Grab` at bottom of left pane; `Debug` at bottom-right footer). |
 
 ---
@@ -54,8 +56,9 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 | **Hardness (Root→Tip)** | `0.0 .. 30.0` | `3.00 → 0.15` | — | Spring force pulling bones back toward their animated pose. **Higher** keeps the skirt rigid to the animation; **lower** lets gravity, wind, and grabs move it freely (higher Root, lower Tip looks most natural). |
 | **Resistance (Root→Tip)** | `0.0 .. 20.0` | `1.00 → 5.00` (default preset: `1.50 → 4.50`) | — | Air drag / damping. **Lower** creates light, fluttering motion; **higher** feels heavier and settles quickly. |
 | **Gravity Y** | `-25.0 .. 25.0` | `-9.80` | Vector3 row | Vertical gravity acceleration (m/s²). **More negative** hangs heavier; **`-4` to `-6`** gives a light chiffon feel; **positive** values lift the skirt upward. |
-| **All Shrink (Flare Lim)** | `0.0 .. 1.5` | `0.35` | Yes (group) | Horizontal/bending force pulling an over-expanded hem back toward rest width (not applied vertically by default). **Primary control for fullness and lift**: lower allows wider flaring/lifting; higher keeps the hem tight. |
-| **All Stretch (Volume)** | `0.0 .. 1.5` | `0.70` | Yes (group) | Horizontal/bending force pushing an inward-collapsed hem back out to rest width. Lower lets pleats fold inward; higher preserves cylindrical volume. |
+| **Horizontal Tension** | `0.0 .. 1.0` | `0.65` | Yes (group) | Horizontal stiffness when the hem spreads **wider** than its rest width. **Primary control for flare**: lower allows wider flaring; higher keeps the hem tight. |
+| **Horizontal Compression** | `0.0 .. 1.0` | `0.45` | Yes (group) | Horizontal stiffness when the hem collapses **narrower** than its rest width. Lower lets pleats fold inward; higher preserves cylindrical volume. |
+| **Shear Stiffness** | `0.0 .. 1.0` | `0.30` | — | Diagonal stiffness of the cloth sheet. Higher resists skewing; lower drapes more loosely. Requires `Compute Shear` ON. |
 | **Point Radius** | `0.000 .. 0.050` | `0.008` | — | Collision radius (m) of each bone point. **Higher** adds clearance and reduces clipping, but too high makes the skirt float off the body. |
 | **Surface Collision (Pushout)** | Toggle | `ON` | — | Resolves body collisions against **polygon faces** between adjacent chains, strongly reducing legs poking through gaps between bone chains. |
 | **Loop Mode** | `Auto` / `Loop` / `Open` | `Auto` | — | Controls whether the circumference closes. `Auto` closes full skirts and leaves open coats/panels open; override manually only if detection disagrees. |
@@ -68,7 +71,7 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 
 | Parameter | Range | Default | Timeline `[O]` | Description & Expected Behavior |
 |---|---|---|---|---|
-| **Wind X / Y / Z** | `-20.0 .. 20.0` | `0, 0, 0` | Yes (`Wind Force` Vector3, group) | World-space wind vector. Lower `All Shrink` produces larger wind billow; higher `All Shrink` yields subtle sway. |
+| **Wind X / Y / Z** | `-20.0 .. 20.0` | `0, 0, 0` | Yes (`Wind Force` Vector3, group) | World-space wind vector. Lower `Horizontal Tension` lets the hem billow wider in the wind; higher values keep the sway subtle. |
 
 ---
 
@@ -86,7 +89,6 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 | **Animation BlendRatio** | `0.0 .. 1.0` | `0.0` | Yes (group) | Blend toward animated pose (`0` = full physics, `1` = pure animation). Keyframing to `0.3–0.6` in Timeline during extreme motion prevents breakups. |
 | **Root Slide Limit** | `-1.0 .. 10.0` | `2.0` | — | Linear speed threshold for clamping excessive trailing during fast character translation (`-1` disables). |
 | **Root Rotate Limit** | `-1.0 .. 720.0` | `360.0` | — | Angular speed threshold (°/s) for clamping excessive trailing during rapid spins (`-1` disables). |
-| **Constraint Shrink Limit** | `-1.0 .. 5.0` | `-1.0` | — | Cap on horizontal/bending/shear shrink correction force (`-1` = unlimited). |
 | **Reset Delay (sec)** | `0.0 .. 2.0` | `0.0` | — | Delay (sec) before resuming physics after enable or reset. |
 | **Gravity X / Z** | `-20.0 .. 20.0` | `0.0` | Yes (`Gravity` Vector3, group) | Horizontal gravity components for tilted scenes or stylized effects. |
 | **Wind -> Anim Blend** | Toggle | `OFF` | — | Modulates `BlendRatio` based on wind magnitude. Normally `OFF`. |
@@ -100,11 +102,9 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 | **Gravity Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | Gravity multiplier. Increasing Tip pulls only the hem downward more heavily. |
 | **Wind Force Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | Wind multiplier (also scaled internally by depth). Higher Tip flutters the hem edge more strongly. |
 | **Friction Curve** | `0.0 .. 1.0` | `0.7 → 0.7` | Per-depth multiplier on global `Collider Friction`. |
-| **Slider Joint Length** | `0.0 .. 0.20` | `0.0 → 0.0` | Slack allowance (m) on horizontal/bending constraints. Raise Tip to `0.03–0.08` to allow wider hem flare while keeping `All Shrink` firm. |
-| **All Shrink Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | Root→Tip multiplier on `All Shrink`. |
-| **All Stretch Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | Root→Tip multiplier on `All Stretch`. |
+| **Horizontal Slack** | `0.0 .. 0.20` | `0.0 → 0.015` | Extra width (m) that horizontal structural constraints allow before `Horizontal Tension` starts pulling back. It affects **horizontal structure only**, not shear or bending. Raise Tip to widen the hem without softening `Horizontal Tension`. |
 
-### Constraints Compute & Individual
+### Constraints
 
 ![Advanced Tab - Constraints & Edge Collisions](images/ui_main_advanced_constraints.png)
 
@@ -112,16 +112,17 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 |---|---|---|---|
 | **Compute Structural Vertical** | Toggle | `ON` | Vertical bone-length constraint. **Keep ON** to prevent the skirt from stretching vertically. |
 | **Compute Structural Horizontal** | Toggle | `ON` | Horizontal distance constraint between adjacent chains; maintains ring cohesion. |
-| **Compute Shear (Rigid Truss; OFF rec.)** | Toggle | **`OFF`** | Diagonal shear constraint. On closed skirts this forms rigid triangles that resist gravity and bending—**keep OFF**. |
-| **Ring Anti-Twist (Stop Spin)** | `0.0 .. 1.0` | `0.35` | Dedicated anti-spin correction that stops hula-hoop twisting when `Shear` is OFF without blocking gravity or flaring (typical `0.25–0.55`). |
+| **Compute Shear** | Toggle | `ON` | Diagonal shear constraint, tuned with `Shear Stiffness` in the `Basic` tab. In v0.2.0 it is a compliant XPBD constraint and is ON in the defaults and all built-in presets. |
+| **Ring Anti-Twist (Stop Spin)** | `0.0 .. 1.0` | `0.35` | Dedicated correction that reduces hula-hoop twisting around the waist axis without blocking gravity or flaring (closed loops only; typical `0.25–0.55`). |
 | **Compute Bending Vertical / Horizontal** | Toggle | `ON` / `ON` | Skip-one bending constraints; prevent sharp creases and cylinder collapse. |
-| **All->Struct / Shear / Bend** & Individual Sliders | Toggle / `0.0 .. 1.5` | Vertical Struct OFF (`1.0`), others ON | When ON, uses `All Shrink` / `All Stretch`. Turn OFF to tune that constraint's stiffness independently. |
+| **Bending Vertical / Bending Horizontal** | `0.0 .. 1.0` | `0.40` / `0.35` | Stiffness of the vertical and horizontal bending constraints. Higher keeps smoother, firmer curves; lower folds more easily. |
+| **Vertical Stiffness** | `0.0 .. 1.0` | `1.00` | Stiffness of the vertical bone-length constraint. `1.00` is rigid; lower values let the skirt stretch vertically. |
 
 ### Edge Collisions & Angle Lock
 
 | Parameter | Range | Default | Description & Expected Behavior |
 |---|---|---|---|
-| **Collide Struct V / H / Shear** | Toggle | `ON` | Tests body collisions along constraint edges (segments) in addition to point spheres. |
+| **Collide Struct Vertical / Horizontal / Shear** | 3 toggles | `ON` / `ON` / `OFF` | Tests body collisions along constraint edges (segments) in addition to point spheres. Each edge type is switched independently and works even when that type's stiffness is `0`, as long as its `Compute` toggle is ON. |
 | **Collision Return Start / Speed** | `0.0 .. 1.0` / `0.0 .. 5.0` | `0.5` / `0.5` | Threshold and speed for restoring collider radius when returning from high `BlendRatio` to physics. |
 | **Use Limit Angles / Limit Angle / Limit From Root / Limit Power** | Toggle / `0..180` / Toggle / `0..1` | `ON` / `115` / `ON` / `1.0→1.0` | `Limit From Root` ON measures angle limits against the parent rest pose; OFF measures against the previous simulated segment. `Limit Power` controls return strength. |
 
@@ -155,7 +156,7 @@ Target plugin: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7 (GUID: `spcr.skirt` / Tog
 |---|---|---|---|---|
 | **Collider Parts (this group)** | 23-part 3-column toggle buttons | `LowerBodyPreset` | Yes | Chooses which shared body collider parts affect this group (`Head`, `Neck`, `Chest`, `BustL/R`, `ShoulderL/R`, `UpperArmL/R`, `ForearmL/R`, `HandL/R`, `UpperWaist`, `Waist`, `Pelvis`, `ButtL/R`, `ThighL/R`, `CalfL/R`, `Floor`). Master-muted parts show `(M)` in red. |
 | **Lower Body / Upper Head / Arms + Hands / Full Body / Clear** | Buttons | — | Yes | Quick mask presets. `Lower Body` omits `UpperWaist` (to avoid interference while bending forward) and includes `Floor`. |
-| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | Yes | When ON and `Surface Deform (L2)` is active, `ForearmL/R` and `HandL/R` are disabled in Layer 1 and routed exclusively to Layer 2 one-sided indentation (`UpperArm` is excluded). |
+| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | Yes | When ON and `Surface Deform (L2)` is active, `ForearmL/R` and `HandL/R` are disabled in Layer 1 and routed exclusively to Layer 2 one-sided indentation (`UpperArm` is excluded). If the group has no operational Layer 2 mesh, they return to Layer 1 automatically (see [How It Works §5.2](HOW_IT_WORKS.md#52-mixed-operational-and-skipped-layer-2-meshes-within-one-group-known-limit-002)). |
 
 ### Colliders [Character Global] (`Global` + 14-Part Accordions)
 
@@ -191,6 +192,8 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 | **Depth Ratio** | `0.00 .. 1.00` | `0.85` | Yes | Vertical grab position along the chain (`0.00` = movable root, `1.00` = hem tip). |
 | **Pinch Sharpness** | `0.0 .. 1.0` | `0.70` | — | Strength of the Layer 2 fingertip peak when `Surface Deform` is active. Higher forms a sharper pinched point; lower falls back to the rounder Layer 1 bone lift. |
 | **Offset X / Y / Z** | `-0.30 .. 0.30` | `0, 0, 0` | Yes (`Grab 1..4 Offset` Vector3) | Rotation-aligned target position offset (m) for fine alignment between fingers/items and cloth. |
+| **Grab Max Reach Scale** | `1.00 .. 1.30` | `1.05` | — | Upper limit of how far a grab may stretch the chain, as a multiple of its rest length from the fixed root. Targets beyond this are pulled back to a reachable position. |
+| **Grab Spread Hops** | `0 .. 3` | `2` | — | How many neighboring chains on each side follow the grabbed one. `0` lifts only the grabbed chain; higher lifts a wider area. |
 | **Grab Release Hardness Scale** | `0.01 .. 1.00` | `0.15` | — | Multiplier applied to `Hardness` on grabbed chains while grabbing. Lower lets stiff skirts lift higher. |
 | **Grab Exclude Push Radius** | `0.00 .. 0.30` | `0.06` | — | Radius (m) around the grab point where Layer 2 Pass 1 hand push-in is excluded, preventing finger-cloth fighting/flicker. |
 | **Grab Max Vertex Offset** | `0.005 .. 0.200` | `0.06` | — | Maximum Layer 2 vertex displacement (m) for grab anchors (can exceed `Surface Deform Max Offset` to track fingertips cleanly). |
@@ -213,9 +216,9 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 
 | Control | Type | Description & Expected Behavior |
 |---|---|---|
-| **Preset Name + Save Preset** | TextField + Button | Saves the currently selected group's active physics settings as a new XML preset. |
+| **Preset Name + Save Preset** | TextField + Button | Saves the currently selected group's active physics settings as a new XML preset. Saving over an unreadable file (such as a v13 preset with the same name) is refused, so use a different name. |
 | **Delete Preset (Dropdown + `Delete` → `YES`/`NO`)** | Dropdown + Button | Deletes a custom preset with inline confirmation. The 4 built-in presets (`MMDD_PleatedSkirt`, `MMDD_FlareSkirt`, `TightSkirt`, `SoftCloth`) are protected. |
-| **Restore Built-in** | Button | Regenerates the 4 built-in preset XML files on disk. |
+| **Restore Built-in** | Button | Creates missing built-in preset files and resets existing v14 ones to their defaults. Built-in files still in v13 format are **skipped** and listed in the status bar; see [Updating presets from v0.1.x](#updating-presets-from-v01x). |
 
 ### Physics Groups
 
@@ -226,7 +229,7 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 | **Allow Grab** | Toggle | `OFF` | Yes | Allows Skirt Grab slots to grab instances in this group. Groups with `Allow Grab` OFF cannot be grabbed. |
 | **Surface Deform (L2)** | Toggle | `OFF` | Yes | Enables Layer 2 vertex deformation for this group (combined via **AND** with character-global `Enable Surface Deform (Layer 2)`). |
 | **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | No (immediate) | Constrains each physics point within this radius of its animated pose (zero-GameObject implementation). |
-| **Weight Cleanup** | `OFF` / `ON` (`0.05..1.00`, ON default `0.85`) | `OFF` | No (0.15s debounce / on release) | Non-destructively attenuates mixed body-bone weights (e.g. `cf_s_waist02`) on movable skirt vertices via a cloned mesh (`HideFlags.DontSave`) so cloth surfaces align with SPCR bone constraints. Depth 0 root is strictly protected; Depth 1/2/3+ follow a power curve (`s^2.5 / s^1.5 / s`). Applies on mouse release or after 0.15s debounce with 0 ms ongoing frame overhead. |
+| **Weight Cleanup** | `OFF` / `ON` (`0.05..1.00`, ON default `0.85`) | `OFF` | No (0.15s debounce / on release) | Non-destructively attenuates mixed body-bone weights (e.g. `cf_s_waist02`) on movable skirt vertices via a cloned mesh (`HideFlags.DontSave`) so cloth surfaces align with SPCR bone constraints. Depth 0 root is strictly protected; Depth 1/2/3+ follow a power curve (`s^2.5 / s^1.5 / s`). Applies on mouse release or after 0.15s debounce with 0 ms ongoing frame overhead. Unreadable or corrupted meshes are skipped individually. |
 | **Execution Order** | `Default` / `AfterDefault` | `Default` | Yes | Execution stage; use `AfterDefault` if another plugin interferes during the default pass. |
 | **Delete** | Button | — | Yes | Deletes the group (the default `skirt` group is protected). Assigned slots revert to OFF and matching Grab `TargetGroupId` clears to empty. |
 | **Add Group** | Text + Button | — | Yes | Creates a new physics group (ID is sanitized to ASCII letters/digits/`_` with numeric suffix on collision). |
@@ -268,28 +271,58 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 | **Debug Lines / Selected Only** (Main bottom bar) | Draws cloth constraints and collider wireframes for the selected character (muted parts are hidden automatically).<br>**White**: Head / **Pink**: Neck / **Purple**: Chest / **Deep Pink**: Bust / **Light Green**: Shoulder / **Green**: UpperArm / **Teal**: Forearm / **Aqua**: Hand / **Cyan**: Waist & Pelvis / **Orange**: Butt / **Yellow**: Thigh / **Magenta**: Inverse collider / **Gray**: Calf & Other.<br>Enabling `Selected Only` filters the wireframe to the currently selected physics group. |
 | **Performance (All Active SPCR)** (`Debug & Info` window) | Displays total SPCR solver time (`Last / Avg ms`), tick counts, active bone/collider totals, and `captureFramerate`. |
 | **Force Main-Thread (No JobSystem)** | Debug toggle that runs `JobExecuteSimulation` on the main thread (normally leave `OFF`). |
+| **Skip Initial Broadphase (P-2a)** / **Compact Active Colliders (P-2b)** | Layer 1 optimizations, both default `ON`. Turn OFF only to compare performance or isolate a problem. |
 | **Surface Deform (Layer 2)** | Shows Layer 2 timing (`Last / Avg ms`), active vertex count, registered deformers, and `Rest / Active / Settled / Suspended` breakdown. |
+| **Skip Unused Surface Build (P-3a)** / **Share Surface Collider Cache (P-3b)** | Layer 2 optimizations, both default `ON`. Turn OFF only to compare performance or isolate a problem. |
 | **Dump Skirt & Collider Info to Log** | Writes full diagnostics (detected groups, radial sort results, telemetry, 23-part collider pool, Weight Cleanup stats, Layer 2 `maxOffset`, Grab slot state, pipeline state) to `BepInEx\config\SPCRSkirt\diagnostics.txt` and the BepInEx log. |
 | **Active Groups on Target** | Cards showing per-instance point count, trimmed bones, constraint count, collider count, effective depth, and job telemetry. |
+
+The following settings are also in the `Debug` category of the BepInEx F1 menu (ConfigurationManager):
+
+| Setting | Default | Description |
+|---|---|---|
+| **Record L1 Diagnostics** | `OFF` | Records Layer 1 **and** Layer 2 timings and counters for the dump. This toggle is in the F1 menu only, not in the `Debug & Info` window. |
+| **P-2a / P-2b / P-3a / P-3b** | `ON` | The same four optimization toggles as in the `Debug & Info` window. |
+
+See [How It Works §2.5](HOW_IT_WORKS.md#25-performance-optimizations--diagnostics) for what each optimization does and how to read the dump.
 
 ---
 
 ## 9. Built-in Preset Comparison
 
-| Preset | `Hardness (R→T)` | `Resistance (R→T)` | `All Shrink` | `All Stretch` | `Ring Anti-Twist` | `Limit Angle` | Best For |
-|---|---|---|---|---|---|---|---|
-| **`MMDD_PleatedSkirt`** | `3.00 → 0.15` | `1.50 → 4.50` | `0.35` | `0.70` | `0.35` | `115°` | Balanced all-rounder; keeps pleat silhouette while handling both dances and sitting poses naturally. |
-| **`MMDD_FlareSkirt`** | `2.00 → 0.15` | `0.80 → 2.50` | `0.20` | `0.65` | `0.35` | `120°` | Light and airy; flares widely on turns and wind for flared or long skirts. |
-| **`TightSkirt`** | `6.00 → 0.35` | `3.00 → 6.00` | `0.85` | `0.90` | `0.45` | `95°` | Firm and restrained; suited for tight skirts or controlled uniform sway. |
-| **`SoftCloth`** | `1.50 → 0.15` | `1.00 → 3.00` | `0.15` | `0.50` | `0.35` | `115°` | Soft, silky drape; great for nightdresses and thin one-pieces. |
+The values were retuned for the XPBD solver in v0.2.0.
+
+| Preset | `Hardness (R→T)` | `Resistance (R→T)` | `Horizontal Tension` | `Horizontal Compression` | `Shear Stiffness` | `Bending V / H` | `Horizontal Slack (R→T)` | `Ring Anti-Twist` | `Limit Angle` |
+|---|---|---|---|---|---|---|---|---|---|
+| **`MMDD_PleatedSkirt`** | `3.00 → 0.15` | `1.50 → 4.50` | `0.65` | `0.45` | `0.30` | `0.40 / 0.35` | `0 → 0.015` | `0.35` | `115°` |
+| **`MMDD_FlareSkirt`** | `2.00 → 0.10` | `0.80 → 2.50` | `0.55` | `0.35` | `0.25` | `0.25 / 0.25` | `0 → 0.030` | `0.35` | `120°` |
+| **`TightSkirt`** | `5.00 → 0.30` | `3.00 → 6.00` | `0.85` | `0.60` | `0.50` | `0.50 / 0.55` | `0 → 0.005` | `0.45` | `95°` |
+| **`SoftCloth`** | `1.50 → 0.10` | `1.00 → 3.00` | `0.45` | `0.20` | `0.15` | `0.15 / 0.15` | `0 → 0.035` | `0.35` | `115°` |
+
+All four use `SubSteps` `2`, `Vertical Stiffness` `1.00`, and `Compute Shear` ON. `Relaxation` is `3`, except `SoftCloth` (`2`).
+
+- **`MMDD_PleatedSkirt`**: Balanced all-rounder that keeps the pleat silhouette in both dances and sitting poses.
+- **`MMDD_FlareSkirt`**: Light and airy; flares widely on turns and in wind. For flared or long skirts.
+- **`TightSkirt`**: Firm and restrained. For tight skirts or controlled uniform sway.
+- **`SoftCloth`**: Soft, silky drape. For nightdresses and thin one-pieces.
+
+### Updating Presets from v0.1.x
+
+v0.2.0 reads only `SchemaVersion = 14` presets. v13 values are not converted because the solver parameters changed.
+
+- **Built-in presets, unmodified**: Files identical to the v0.1.7 defaults are updated to v14 automatically at startup.
+- **Built-in presets, any other v13 content**: Kept as they are and shown with `[v13]`. `Restore Built-in` skips them. To update, move the v13 XML out of `BepInEx\config\SPCRSkirt\Presets\` and then restart the game or click `Restore Built-in`.
+- **Custom presets**: Kept as they are and shown with `[v13]`. Load a similar v14 built-in preset, adjust it, and save it under a new name.
+- **Groups that reference a v13 preset**: Use the character's base physics until you load a v14 preset.
 
 ---
 
 ## 10. Quick Tuning Recipes by Goal
 
 - **Make the skirt softer, fuller, and more responsive to wind**
-  1. In **`Basic`**, lower `All Shrink` to **`0.15–0.30`** (largest visual effect).
+  1. In **`Basic`**, lower `Horizontal Tension` to **`0.45–0.55`** (or load `MMDD_FlareSkirt` / `SoftCloth` as a starting point).
   2. Lower `Hardness Tip` to **`0.05–0.15`** and `Resistance Tip` to `2.0–3.5`.
+  3. For a wider hem, raise the Tip of `Horizontal Slack` in **`Advanced`** to `0.030–0.035`.
 - **Reduce floating over the thighs when sitting**
   1. In the **`Colliders`** window → `Global`, lower `Radius Offset` to **`-0.005` to `-0.015`**.
   2. In **`Basic`**, lower `Point Radius` to **`0.004–0.006`**, set `Global` → `Friction` to `0.02–0.08`, and click **`Settle`**.
@@ -300,7 +333,7 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
   1. In **`Settings`** → `Physics Groups`, turn ON **`Weight Cleanup`** for the target group (defaults to `0.85`).
   2. Raise **`Cleanup Strength`** toward **`0.90–1.00`** if thigh clipping remains while verifying the waist seam stays smooth in a standing pose.
 - **Stop waist-axis twisting (hula-hoop spinning)**
-  1. In **`Advanced`**, raise `Ring Anti-Twist` to **`0.40–0.60`** (keep `Compute Shear` **OFF**).
+  1. In **`Advanced`**, raise `Ring Anti-Twist` to **`0.40–0.60`** (keep `Compute Shear` at its default, **ON**).
 - **Grab and lift a skirt cleanly (for videos / Timeline)**
   1. In **`Settings`** → `Physics Groups`, turn ON **`Allow Grab`** for the target group.
   2. Move the character's hand (or selected partner hand / Studio item) close to the hem, open the **`Grab`** window, and click **`Pick`** on `Slot 0`.

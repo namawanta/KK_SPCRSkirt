@@ -2,7 +2,9 @@
 
 **Language:** [English](PARAMETERS_REFERENCE.md) | 日本語
 
-対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.1.7（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
+対象プラグイン: `KK_SPCRSkirt` / `KKS_SPCRSkirt` v0.2.0（GUID: `spcr.skirt` / 設定ウィンドウ開閉: `LeftAlt + S`）
+
+> 本ページのスクリーンショットは v0.1.0 時点のものです。項目名や値が異なる場合は、v0.2.0 に合わせた表の記載を優先してください。
 
 ---
 
@@ -31,13 +33,13 @@
 | 項目名 | 種類 / 選択肢 | スコープ | 内容と想定される動き |
 |---|---|---|---|
 | **Enable SPCR Skirt**（ヘッダ左上トグル） | Toggle（既定 `OFF`） | キャラ共通 | ON でバニラ `DynamicBone` を停止し、SPCR スカート物理へ切り替えます。OFF でバニラへ復帰します。 |
-| **Export / Import**（ヘッダ右上） | Button（ネイティブダイアログ） | キャラ全体 | キャラ 1 人分の全グループ＋全スロット割り当て＋全共通設定を Windows ファイル保存／開くダイアログで XML 出力・読込します（前回フォルダを自動記憶）。旧 `SchemaVersion <= 12` の XML は読み込まれません。 |
+| **Export / Import**（ヘッダ右上） | Button（ネイティブダイアログ） | キャラ全体 | キャラ 1 人分の全グループ＋全スロット割り当て＋全共通設定を Windows ファイル保存／開くダイアログで XML 出力・読込します（前回フォルダを自動記憶）。読み込めるのは `SchemaVersion = 14` の XML のみで、v13 以前（および v15 以降）を指定した場合は現在の設定を変更しません。 |
 | **Settle / Warp / Reset / Rebuild**（右ペイン上部） | 4 Buttons | キャラ共通 | `Settle`: 現在ポーズで太もも上へ強制整列。<br>`Warp`: 瞬間移動時の慣性リセット。<br>`Reset`: 第1層・第2層を初期状態へリセット。<br>`Rebuild`: 衣装検出・ボーン構築・コライダー・第2層を完全再構築。 |
 | **Edit / Assign (N)**（左ペイン 2 タブ） | Tab | 表示切替 | `Edit`: 選択中グループに所属するスロットの管理・プリセット適用。<br>`Assign (N)`: 未所属（OFF）スロット（`Other Accessory / Cloth Groups`・`Single-Chain Accessories`）の一覧とグループ割当。両タブとも衣装／アクセサリ名を含む検索フィルタ（`Filter:`）に対応。 |
 | **Group セレクタ**（`Edit` 上部） | Dropdown | 編集対象グループ | 編集対象の物理グループを選択します（スクロール対応で多数グループも選択可能）。所属スロットが 0 件の空グループでも選択して事前設定できます。 |
-| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset 操作 | 選択グループ物理のみ | 選択中グループの `Basic` / `Advanced` 物理値のみを上書きします（`Settings` の共通設定や `Enabled` は変更しません）。`CustomPhysics` は実際に値を変更した瞬間にのみ遅延生成されます。 |
+| **Preset (`<` / `{name}` / `>` / `Load`)** | Preset 操作 | 選択グループ物理のみ | 選択中グループの `Basic` / `Advanced` 物理値のみを上書きします（`Settings` の共通設定や `Enabled` は変更しません）。`CustomPhysics` は実際に値を変更した瞬間にのみ遅延生成されます。読み込めないプリセットは `[v13]` のようなタグ付きで表示され、`Load` を押しても設定は変わりません。 |
 | **スロット行のグループ割り当て** | Dropdown | スロット別（要 Rebuild） | スロットを `OFF (Unassigned)` または任意の物理グループへ割り当てます。1 本鎖アクセ（`Single-Chain Accessories`）は既定 OFF で、明示登録時のみ動作し横拘束・`RingAntiTwist`・ループが自動 OFF になります。 |
-| **Max Depth** (`Auto` / `2`..`6`) | 6 択（既定 `Auto`） | スロット別（要 Rebuild） | スカートチェーンを何段目のボーンまで物理計算するかの上限。ミニスカや上着の裾だけ浅く動かしたいときに `2`〜`3` へ絞ると安定します。 |
+| **Max Depth** (`Auto` / `<` `2`..`16` `>`) | ステッパー（既定 `Auto`） | スロット別（要 Rebuild） | スカートチェーンを何段目のボーンまで物理計算するかの上限。ミニスカや上着の裾だけ浅く動かしたいときに `2`〜`3` へ絞ると安定します。 |
 | **Colliders / Grab / Debug** ランチャー | Button（トグル） | ウィンドウ開閉 | それぞれ独立サブウィンドウを開閉します（左ペイン下部に `Colliders` / `Grab`、フッタ右端に `Debug`）。 |
 
 ---
@@ -55,8 +57,9 @@
 | **Hardness (Root→Tip)** | `0.0 .. 30.0` | `3.00 → 0.15` | — | 元のボーン姿勢へ戻ろうとする復元バネ。**上げる**と元ポーズに張り付いて動かなくなり、**下げる**と重力・風・つまみに素直に垂れ・なびきます（Root 高め・Tip 低めが自然）。 |
 | **Resistance (Root→Tip)** | `0.0 .. 20.0` | `1.00 → 5.00`（既定プリセット: `1.50 → 4.50`） | — | 空気抵抗・減衰ブレーキ。**下げる**と軽くヒラヒラ揺れ続け、**上げる**としっとり重く動きがすぐ収束します。 |
 | **Gravity Y** | `-25.0 .. 25.0` | `-9.80` | Vector3 行 | 上下方向の重力加速度 (m/s²)。**負の値を強くする**ほど重く真下へ垂れ、**`-4 〜 -6`** で軽いシフォン調、**正の値**で上へめくれ上がります。 |
-| **All Shrink (Flare Lim)** | `0.0 .. 1.5` | `0.35` | ○ (グループ) | 横方向・曲げ方向で**裾が広がりすぎたときに元幅へ引き戻す力**（縦長には既定で非適用）。**「ふわっと感・めくれやすさ」の最重要値**。下げると大きく広がり・めくれ、上げるとタイトに締まります。 |
-| **All Stretch (Volume)** | `0.0 .. 1.5` | `0.70` | ○ (グループ) | 横方向・曲げ方向で**裾が内側に潰れすぎたときに元幅へ押し返す張り**。下げるとプリーツ同士が折り重なって細くなり、上げると筒のボリューム・丸みを保ちます。 |
+| **Horizontal Tension** | `0.0 .. 1.0` | `0.65` | ○ (グループ) | 裾が元幅より**広がったとき**に引き戻す横方向の硬さ。**広がりやすさの最重要値**。下げると大きく広がり、上げるとタイトに締まります。 |
+| **Horizontal Compression** | `0.0 .. 1.0` | `0.45` | ○ (グループ) | 裾が元幅より**潰れたとき**に押し返す横方向の硬さ。下げるとプリーツ同士が折り重なって細くなり、上げると筒のボリュームを保ちます。 |
+| **Shear Stiffness** | `0.0 .. 1.0` | `0.30` | — | 布の斜め方向の硬さ。上げると斜めに歪みにくく、下げると柔らかく垂れます（`Compute Shear` ON 時に有効）。 |
 | **Point Radius** | `0.000 .. 0.050` | `0.008` | — | 各ボーン点の衝突半径 (m)。**上げる**と体との隙間が広がって貫通しにくくなりますが、上げすぎるとスカートが体から浮いて見えます。 |
 | **Surface Collision (Pushout)** | Toggle | `ON` | — | 隣接チェーン間の**面（ポリゴン）単位で太もも等の貫通を押し出す**機能。ON でボーン間隙からの脚突き抜けを大幅に抑えます。 |
 | **Loop Mode** | `Auto` / `Loop` / `Open` | `Auto` | — | 円周を閉じるか。`Auto` は全周スカートを自動で閉じ、前開きコート等を自動で開きます。意図と異なる場合のみ手動指定します。 |
@@ -69,7 +72,7 @@
 
 | パラメータ名 | 範囲 | 初期値 | Timeline `[O]` | 内容と値を変えたときの想定される動き |
 |---|---|---|---|---|
-| **Wind X / Y / Z** | `-20.0 .. 20.0` | `0, 0, 0` | ○ (`Wind Force` Vector3, グループ) | ワールド座標系の風ベクトル。`All Shrink` が低いほど風に大きくたなびき、高いほど微動になります。 |
+| **Wind X / Y / Z** | `-20.0 .. 20.0` | `0, 0, 0` | ○ (`Wind Force` Vector3, グループ) | ワールド座標系の風ベクトル。`Horizontal Tension` が低いほど風で大きく広がり、高いほど控えめな揺れになります。 |
 
 ---
 
@@ -87,7 +90,6 @@
 | **Animation BlendRatio** | `0.0 .. 1.0` | `0.0` | ○ (グループ) | 元アニメーション姿勢とのブレンド率。`0` = 完全物理、`1` = 元アニメそのまま。激しい動きの瞬間だけ Timeline で `0.3 〜 0.6` へ上げると破綻を防げます。 |
 | **Root Slide Limit** | `-1.0 .. 10.0` | `2.0` | — | キャラが高速平行移動したときにスカートが後方へ引きずられすぎないよう追従補正する移動速度閾値 (`-1` で無効)。 |
 | **Root Rotate Limit** | `-1.0 .. 720.0` | `360.0` | — | キャラが急旋回したときに追従補正する角速度閾値 (°/s, `-1` で無効)。 |
-| **Constraint Shrink Limit** | `-1.0 .. 5.0` | `-1.0` | — | 横・曲げ・シアー拘束の縮み戻し力の上限 (`-1` で無制限)。 |
 | **Reset Delay (sec)** | `0.0 .. 2.0` | `0.0` | — | 有効化／リセット後に物理開始を遅らせる秒数。 |
 | **Gravity X / Z** | `-20.0 .. 20.0` | `0.0` | ○ (`Gravity` Vector3, グループ) | 横方向の重力成分。傾いた世界表現や特殊演出用。 |
 | **Wind -> Anim Blend** | Toggle | `OFF` | — | 風の強さに応じて `BlendRatio` を変調します。通常 `OFF`。 |
@@ -101,11 +103,9 @@
 | **Gravity Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | 重力倍率。Tip 側を大きくすると裾だけ重く下へ引かれます。 |
 | **Wind Force Scale** | `0.0 .. 5.0` | `1.0 → 1.0` | 風力倍率（内部で深さ率も乗算）。Tip 側を上げると裾先だけが強く翻ります。 |
 | **Friction Curve** | `0.0 .. 1.0` | `0.7 → 0.7` | `Collider Friction` に対する部位別倍率。 |
-| **Slider Joint Length** | `0.0 .. 0.20` | `0.0 → 0.0` | 横・曲げ拘束に許す「ゆるみ・遊び (m)」。`All Shrink` 高めのまま裾の広がり幅だけ増やしたいときに Tip を `0.03 〜 0.08` にします。 |
-| **All Shrink Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | `All Shrink` に対する Root→Tip 倍率。 |
-| **All Stretch Scale** | `0.0 .. 1.5` | `0.8 → 0.7` | `All Stretch` に対する Root→Tip 倍率。 |
+| **Horizontal Slack** | `0.0 .. 0.20` | `0.0 → 0.015` | 横構造が `Horizontal Tension` で引き戻し始めるまでに許す遊び幅 (m)。**横構造のみ**に効き、シアーや曲げには影響しません。`Horizontal Tension` を下げずに裾だけ広げたいときに Tip を上げます。 |
 
-### Constraints Compute & Individual
+### Constraints
 
 ![Advanced タブ - Constraints & Edge Collisions](images/ui_main_advanced_constraints.png)
 
@@ -113,16 +113,17 @@
 |---|---|---|---|
 | **Compute Structural Vertical** | Toggle | `ON` | 縦方向の骨長拘束。**OFF にするとスカートが縦に伸びちぎれるため常に ON 推奨**。 |
 | **Compute Structural Horizontal** | Toggle | `ON` | 隣接チェーン間の横距離拘束。ON でスカート全体の筒形状を維持します。 |
-| **Compute Shear (Rigid Truss; OFF rec.)** | Toggle | **`OFF`** | 斜め対角線拘束。閉じたスカートで ON にすると三角トラス化してガチガチに固まり重力も効きにくくなるため **OFF 推奨**。 |
-| **Ring Anti-Twist (Stop Spin)** | `0.0 .. 1.0` | `0.35` | `Shear OFF` 時に発生する「腰軸まわりの横回転（フラフープねじれ）」だけを抑える専用補正。重力や広がりを邪魔せずにねじれを防ぎます（目安 `0.25 〜 0.55`）。 |
+| **Compute Shear** | Toggle | `ON` | 斜め対角線拘束。硬さは `Basic` タブの `Shear Stiffness` で調整します。v0.2.0 では硬さを調整できる XPBD 拘束になり、既定値と内蔵プリセット 4 種のすべてで ON です。 |
+| **Ring Anti-Twist (Stop Spin)** | `0.0 .. 1.0` | `0.35` | 「腰軸まわりの横回転（フラフープねじれ）」だけを抑える専用補正。重力や広がりを邪魔せずにねじれを抑えます（全周ループ時のみ有効・目安 `0.25 〜 0.55`）。 |
 | **Compute Bending Vertical / Horizontal** | Toggle | `ON` / `ON` | 1 つ飛ばしボーン間の曲げ拘束。ON で折れ目や円筒の凹み潰れを防ぎます。 |
-| **All->Struct / Shear / Bend** ＆ 個別スライダー | Toggle / `0.0 .. 1.5` | 縦 Struct のみ OFF (`1.0`)、他 ON | ON 時は `All Shrink` / `All Stretch` を参照。OFF にすると該当拘束だけ個別に硬さを指定できます。 |
+| **Bending Vertical / Bending Horizontal** | `0.0 .. 1.0` | `0.40` / `0.35` | 縦・横の曲げ拘束の硬さ。上げると張りのある滑らかな曲面を保ち、下げると折れやすくなります。 |
+| **Vertical Stiffness** | `0.0 .. 1.0` | `1.00` | 縦方向の骨長拘束の硬さ。`1.00` で伸びなし、下げると縦に伸びるようになります。 |
 
 ### Edge Collisions & Angle Lock
 
 | パラメータ名 | 範囲 | 初期値 | 内容と値を変えたときの想定される動き |
 |---|---|---|---|
-| **Collide Struct V / H / Shear** | Toggle | `ON` | 頂点だけでなく各拘束エッジ（線分）でも体コライダー衝突を判定します。 |
+| **Collide Struct Vertical / Horizontal / Shear** | Toggle 3 種 | `ON` / `ON` / `OFF` | 頂点だけでなく各拘束エッジ（線分）でも体コライダー衝突を判定します。3 種は独立して切り替えられ、対応する `Compute` が ON なら硬さが `0` でも衝突判定だけを使えます。 |
 | **Collision Return Start / Speed** | `0.0 .. 1.0` / `0.0 .. 5.0` | `0.5` / `0.5` | `BlendRatio` が高い状態から物理へ戻るときのコライダー半径復帰タイミングと速度。 |
 | **Use Limit Angles / Limit Angle / Limit From Root / Limit Power** | Toggle / `0..180` / Toggle / `0..1` | `ON` / `115` / `ON` / `1.0→1.0` | `Limit From Root` ON で常に親のレスト姿勢基準で角度制限、OFF で 1 段上のシミュ結果基準。`Limit Power` は引き戻し強度。 |
 
@@ -156,7 +157,7 @@
 |---|---|---|---|---|
 | **Collider Parts (this group)** | 23 部位 3 列トグルボタン | `LowerBodyPreset` | ○ | このグループが使用する共有コライダー部位を選びます（`Head` / `Neck` / `Chest` / `BustL/R` / `ShoulderL/R` / `UpperArmL/R` / `ForearmL/R` / `HandL/R` / `UpperWaist` / `Waist` / `Pelvis` / `ButtL/R` / `ThighL/R` / `CalfL/R` / `Floor`）。Master Mute 中の部位は `(M)` 表記・赤系で連動表示されます。 |
 | **Lower Body / Upper Head / Arms + Hands / Full Body / Clear** | Button | — | ○ | 部位マスクの一括プリセット。`Lower Body` は前屈時の干渉回避のため `UpperWaist` を含まず、`Floor` を含みます。 |
-| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | ○ | ON かつ `Surface Deform (L2)` 有効時、`ForearmL/R`・`HandL/R` は第1層では無効化され第2層の片面押し込み専用になります。`UpperArm` は対象外です。 |
+| **Hand / Forearm Outer Push (L2)** | Toggle Button | `ON` | ○ | ON かつ `Surface Deform (L2)` 有効時、`ForearmL/R`・`HandL/R` は第1層では無効化され第2層の片面押し込み専用になります。`UpperArm` は対象外です。グループ内に稼働可能な第2層メッシュが無い場合は、自動で第1層へ戻ります（[基本動作解説 5.2](HOW_IT_WORKS.ja.md) を参照）。 |
 
 ### Colliders [Character Global]（`Global` ＋ 14 部位アコーディオン）
 
@@ -192,6 +193,8 @@
 | **Depth Ratio** | `0.00 .. 1.00` | `0.85` | ○ | チェーンの掴み高さ（`0.00` = 可動根元、`1.00` = 裾先端）。低いとスカートの中腹を、高いと裾の端をつまみます。 |
 | **Pinch Sharpness** | `0.0 .. 1.0` | `0.70` | — | 第2層（`Surface Deform` ON 時）の指先つまみ尖りの強さ。上げると指先がキュッと鋭く尖り、下げると第1層ボーンのみの丸い持ち上がりになります。 |
 | **Offset X / Y / Z** | `-0.30 .. 0.30` | `0, 0, 0` | ○ (`Grab 1..4 Offset` Vector3) | 手の回転を基準とした掴み位置オフセット (m)。指と布の微細な位置ズレ調整用。 |
+| **Grab Max Reach Scale** | `1.00 .. 1.30` | `1.05` | — | つまみで伸ばせる上限を、固定ルートからのチェーン静止長に対する倍率で指定します。届かない位置の目標は到達可能な位置へ補正されます。 |
+| **Grab Spread Hops** | `0 .. 3` | `2` | — | 掴んだチェーンに追従する左右の隣接チェーン数。`0` は掴んだチェーンのみ、上げるほど広い範囲が一緒に持ち上がります。 |
 | **Grab Release Hardness Scale** | `0.01 .. 1.00` | `0.15` | — | つまみ中に元形状復元力（`Hardness`）へ掛ける倍率。小さいほど硬いスカートでも大きくめくり上がります。 |
 | **Grab Exclude Push Radius** | `0.00 .. 0.30` | `0.06` | — | つまみ点周辺で第2層パス 1（手コライダー押し込み）を除外する半径 (m)。掴んだ指が布を押し返してチラつくのを防ぎます。 |
 | **Grab Max Vertex Offset** | `0.005 .. 0.200` | `0.06` | — | 第2層つまみアンカー頂点の最大移動量 (m)。`Surface Deform Max Offset` より大きく設定でき、指先への追従性を確保します。 |
@@ -214,9 +217,9 @@
 
 | 項目名 | 種類 | 内容と想定される動き |
 |---|---|---|
-| **Preset Name ＋ Save Preset** | TextField + Button | 現在選択中グループの有効物理設定を新規 XML プリセットとして保存します。 |
+| **Preset Name ＋ Save Preset** | TextField + Button | 現在選択中グループの有効物理設定を新規 XML プリセットとして保存します。同名の v13 プリセットなど読み込めないファイルへの上書きは拒否されるため、別名で保存してください。 |
 | **プリセット削除（Dropdown ＋ `Delete` → `YES`/`NO`）** | Dropdown + Button | カスタムプリセットをインライン確認付きで削除します。内蔵 4 種（`MMDD_PleatedSkirt`, `MMDD_FlareSkirt`, `TightSkirt`, `SoftCloth`）は保護され削除不可です。 |
-| **Restore Built-in** | Button | 内蔵 4 プリセットファイルをディスクへ再生成します。 |
+| **Restore Built-in** | Button | 欠けている内蔵プリセットを作成し、既存の v14 内蔵プリセットを初期値へ戻します。v13 形式のまま残っている内蔵プリセットは**スキップ**され、ステータス欄に表示されます（[v0.1.x からのプリセット更新](#v01x-からのプリセット更新) を参照）。 |
 
 ### Physics Groups（グループ管理）
 
@@ -227,7 +230,7 @@
 | **Allow Grab** | Toggle | `OFF` | ○ | このグループを Grab 対象にするか。`OFF` のグループは掴まれません。 |
 | **Surface Deform (L2)** | Toggle | `OFF` | ○ | このグループの第2層変形を有効にします。キャラ共通 `Enable Surface Deform` との **AND** で確定します。 |
 | **Movable Limit Radius** | `OFF` / `ON` (`0.01..0.50 m`) | `OFF` | —（即時） | 各物理点を元アニメ姿勢からこの半径以内に拘束します（ゼロ GO 方式）。 |
-| **Weight Cleanup（ウェイトクリーンアップ）** | `OFF` / `ON`（`0.05..1.00`、ON 初期値 `0.85`） | `OFF` | —（ドラッグ終了 / 0.15s デバウンス） | MOD 衣装の可動スカート頂点へ混在した素体ボーンウェイト（`cf_s_waist02` 等）をクローンメッシュ上で非破壊に減衰・再正規化し、布表面を SPCR 拘束ラインへ一致させます。Depth 0 は絶対保護され、Depth 1/2/3+ へ累乗カーブ（`s^2.5 / s^1.5 / s`）が掛かります。適用後の毎フレーム負荷は 0 ms です。 |
+| **Weight Cleanup（ウェイトクリーンアップ）** | `OFF` / `ON`（`0.05..1.00`、ON 初期値 `0.85`） | `OFF` | —（ドラッグ終了 / 0.15s デバウンス） | MOD 衣装の可動スカート頂点へ混在した素体ボーンウェイト（`cf_s_waist02` 等）をクローンメッシュ上で非破壊に減衰・再正規化し、布表面を SPCR 拘束ラインへ一致させます。Depth 0 は絶対保護され、Depth 1/2/3+ へ累乗カーブ（`s^2.5 / s^1.5 / s`）が掛かります。適用後の毎フレーム負荷は 0 ms です。非可読・破損メッシュはそのメッシュだけスキップされます。 |
 | **Execution Order** | `Default` / `AfterDefault` | `Default` | ○ | 物理の実行順。干渉する他プラグインがある場合に `AfterDefault` へ送れます。 |
 | **Delete** | Button | — | ○ | グループを削除します（既定グループ `skirt` は削除不可）。所属スロットと Grab スロットの `TargetGroupId` は OFF / 空へ倒されます。 |
 | **Add Group** | Text + Button | — | ○ | 新しいグループを追加します。名前は英数字と `_` に正規化され、重複時はサフィックスが付きます。 |
@@ -269,28 +272,58 @@
 | **Debug Lines / Selected Only**（Main 下部バー） | 選択キャラの拘束線とコライダーワイヤーを描画します（Mute 中部位は自動非表示）。<br>**白**: 頭 / **ピンク**: 首 / **紫**: 胸郭 / **濃ピンク**: 胸 / **明緑**: 肩 / **緑**: 上腕 / **青緑**: 前腕 / **アクア**: 手 / **シアン**: 腰・骨盤 / **橙**: 尻 / **黄**: 太もも / **マゼンタ**: 反転コライダー / **灰**: ふくらはぎ・その他。<br>`Selected Only` ON 時は選択中グループの拘束線・有効部位のみを描画します。 |
 | **Performance (All Active SPCR)**（`Debug & Info` ウィンドウ） | 全 SPCR コントローラの処理時間（Last / Avg ms）、Tick 数、総ボーン数・コライダー数、`captureFramerate` を表示します。 |
 | **Force Main-Thread (No JobSystem)** | 物理演算本体（`JobExecuteSimulation`）もメインスレッド実行へ切り替えるデバッグスイッチ（通常 OFF のままで問題ありません）。 |
+| **Skip Initial Broadphase (P-2a)** / **Compact Active Colliders (P-2b)** | 第1層の軽量化。どちらも既定 `ON` です。性能比較や不具合の切り分け時のみ OFF にします。 |
 | **Surface Deform (Layer 2)** | 第2層の処理時間（Last / Avg ms）、アクティブ頂点数、登録デフォーマ数、`Rest / Active / Settled / Suspended` の状態内訳を表示します。 |
+| **Skip Unused Surface Build (P-3a)** / **Share Surface Collider Cache (P-3b)** | 第2層の軽量化。どちらも既定 `ON` です。性能比較や不具合の切り分け時のみ OFF にします。 |
 | **Dump Skirt & Collider Info to Log** | 検出グループ、チェーン周回ソート結果、テレメトリ、コライダープール（23 部位）、Weight Cleanup 統計、第2層 `maxOffset`、Grab スロット状態、実行パイプライン状態を `BepInEx\config\SPCRSkirt\diagnostics.txt` とログへ書き出します。 |
 | **Active Groups on Target** | 対象キャラで稼働中の全インスタンスの点数・トリム数・拘束数・コライダー数・Depth・ジョブテレメトリをカード表示します。 |
+
+次の設定は BepInEx の F1 メニュー（ConfigurationManager）の `Debug` カテゴリにもあります。
+
+| 設定名 | 既定 | 内容 |
+|---|---|---|
+| **Record L1 Diagnostics** | `OFF` | ダンプ用に第1層**と第2層**の処理時間・カウンタを記録します。F1 メニュー専用で、`Debug & Info` ウィンドウにはありません。 |
+| **P-2a / P-2b / P-3a / P-3b** | `ON` | `Debug & Info` ウィンドウと同じ 4 つの軽量化トグルです。 |
+
+各軽量化の内容とダンプの読み方は [基本動作解説 2.5](HOW_IT_WORKS.ja.md#25-軽量化と診断ダンプの見方) を参照してください。
 
 ---
 
 ## 9. 内蔵プリセット 4 種の比較
 
-| プリセット名 | `Hardness (R→T)` | `Resistance (R→T)` | `All Shrink` | `All Stretch` | `Ring Anti-Twist` | `Limit Angle` | 想定される動き・向き |
-|---|---|---|---|---|---|---|---|
-| **`MMDD_PleatedSkirt`** | `3.00 → 0.15` | `1.50 → 4.50` | `0.35` | `0.70` | `0.35` | `115°` | バランス型。プリーツの輪郭を保ちつつダンス・座位どちらにも自然に対応。 |
-| **`MMDD_FlareSkirt`** | `2.00 → 0.15` | `0.80 → 2.50` | `0.20` | `0.65` | `0.35` | `120°` | 軽快・広がり重視。ターンや風で裾が大きく華やかに翻るフレア・ロングスカート向け。 |
-| **`TightSkirt`** | `6.00 → 0.35` | `3.00 → 6.00` | `0.85` | `0.90` | `0.45` | `95°` | 張り・抑制重視。タイトスカートや制服の控えめな揺れ向け。 |
-| **`SoftCloth`** | `1.50 → 0.15` | `1.00 → 3.00` | `0.15` | `0.50` | `0.35` | `115°` | しっとり柔らかい布。ナイトドレスや薄手のワンピース向け。 |
+v0.2.0 で XPBD ソルバーに合わせて数値を調整し直しています。
+
+| プリセット名 | `Hardness (R→T)` | `Resistance (R→T)` | `Horizontal Tension` | `Horizontal Compression` | `Shear Stiffness` | `Bending V / H` | `Horizontal Slack (R→T)` | `Ring Anti-Twist` | `Limit Angle` |
+|---|---|---|---|---|---|---|---|---|---|
+| **`MMDD_PleatedSkirt`** | `3.00 → 0.15` | `1.50 → 4.50` | `0.65` | `0.45` | `0.30` | `0.40 / 0.35` | `0 → 0.015` | `0.35` | `115°` |
+| **`MMDD_FlareSkirt`** | `2.00 → 0.10` | `0.80 → 2.50` | `0.55` | `0.35` | `0.25` | `0.25 / 0.25` | `0 → 0.030` | `0.35` | `120°` |
+| **`TightSkirt`** | `5.00 → 0.30` | `3.00 → 6.00` | `0.85` | `0.60` | `0.50` | `0.50 / 0.55` | `0 → 0.005` | `0.45` | `95°` |
+| **`SoftCloth`** | `1.50 → 0.10` | `1.00 → 3.00` | `0.45` | `0.20` | `0.15` | `0.15 / 0.15` | `0 → 0.035` | `0.35` | `115°` |
+
+4 種とも `SubSteps` は `2`、`Vertical Stiffness` は `1.00`、`Compute Shear` は ON です。`Relaxation` は `3`（`SoftCloth` のみ `2`）です。
+
+- **`MMDD_PleatedSkirt`**: バランス型。プリーツの輪郭を保ちつつダンス・座位どちらにも自然に対応。
+- **`MMDD_FlareSkirt`**: 軽快・広がり重視。ターンや風で裾が大きく翻るフレア・ロングスカート向け。
+- **`TightSkirt`**: 張り・抑制重視。タイトスカートや制服の控えめな揺れ向け。
+- **`SoftCloth`**: しっとり柔らかい布。ナイトドレスや薄手のワンピース向け。
+
+### v0.1.x からのプリセット更新
+
+v0.2.0 が読み込むのは `SchemaVersion = 14` のプリセットだけです。ソルバーのパラメータ構成が変わったため、v13 の値は変換されません。
+
+- **未編集の内蔵プリセット**: v0.1.7 の初期内容と一致するファイルは、起動時に自動で v14 へ更新されます。
+- **それ以外の v13 内蔵プリセット**: そのまま残り、`[v13]` と表示されます。`Restore Built-in` ではスキップされます。更新するには、v13 の XML を `BepInEx\config\SPCRSkirt\Presets\` の外へ移動してから、ゲームを再起動するか `Restore Built-in` を押してください。
+- **自作プリセット**: そのまま残り、`[v13]` と表示されます。近い v14 内蔵プリセットを読み込んで調整し直し、別名で保存してください。
+- **v13 プリセットを参照しているグループ**: v14 プリセットを読み込むまでは、キャラ共通の基本物理値で動作します。
 
 ---
 
 ## 10. 目的別クイック調整レシピ
 
 - **スカートをふわっと柔らかく・風になびきやすくしたい**
-  1. `Basic` タブ → `All Shrink` を **`0.15 〜 0.30`** に下げる（最も変化が大きい）
+  1. `Basic` タブ → `Horizontal Tension` を **`0.45 〜 0.55`** に下げる（`MMDD_FlareSkirt` / `SoftCloth` を読み込んで出発点にしても可）
   2. `Hardness Tip` を **`0.05 〜 0.15`**、`Resistance Tip` を `2.0 〜 3.5` に下げる
+  3. 裾をさらに広げたい場合は `Advanced` タブ → `Horizontal Slack` の Tip を `0.030 〜 0.035` に上げる
 - **座ったときスカートが太ももから浮きすぎる**
   1. `Colliders` ウィンドウ → `Global` → `Radius Offset` を **`-0.005 〜 -0.015`** に下げる
   2. `Basic` タブ → `Point Radius` を **`0.004 〜 0.006`**、`Colliders` ウィンドウ → `Global` → `Friction` を `0.02 〜 0.08` にして **`Settle`** を押す
@@ -301,7 +334,7 @@
   1. `Settings` タブ → `Physics Groups` で対象グループの **`Weight Cleanup`（ウェイトクリーンアップ）** を ON にする（初期値 `0.85`）
   2. まだ貫通が残る場合は立ちポーズのウエスト境界を確認しながら **`Cleanup Strength`（クリーンアップ強度）** を **`0.90 〜 1.00`** へ上げる
 - **スカートが腰まわりにねじれる（フラフープ現象）**
-  1. `Advanced` タブ → `Ring Anti-Twist` を **`0.40 〜 0.60`** に上げる（`Compute Shear` は **OFF** のままにする）
+  1. `Advanced` タブ → `Ring Anti-Twist` を **`0.40 〜 0.60`** に上げる（`Compute Shear` は既定の **ON** のままにする）
 - **スカートをつまんで綺麗に持ち上げたい（動画・Timeline 向け）**
   1. `Settings` タブ → `Physics Groups` で対象グループの **`Allow Grab`** を ON にする
   2. キャラの手（または Studio で指定した他キャラの手・アイテム）を裾付近へ近づけ、`Grab` ウィンドウ → Slot 0 で **`Pick`** を押す

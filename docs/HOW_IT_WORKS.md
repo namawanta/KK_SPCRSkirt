@@ -65,7 +65,7 @@ Detected slots are classified into two systems based on bone ownership:
 - **Initial Pose Restoration**: Immediately after disabling vanilla `DynamicBone`, `DynamicBone.InitTransforms()` restores the clean bind/equipped local pose before measuring rest lengths—preventing distorted rest lengths when rebuilding mid-motion (unmanaged `m_notRolls` bones are also protected via a per-character initial pose cache and restored on `Teardown()`; `sharedMesh.bindposes` is used only as a guarded fallback when no DB has `m_Particles`).
 - **Auto Trim Unweighted Tail Bones**: Inspects readable skin weights (threshold `>= 0.05`) to find the deepest weighted bone depth and trims excess unweighted tip bones beyond the `+1` rotation end-point (such as invisible lower bones on mini-skirts). For `SharedBodySkirt` and full `Ring` loops, all chains align to the group's deepest weighted depth to avoid uneven horizontal constraints or surface faces.
 
-### 1.7 Physics Group Management (Schema v13)
+### 1.7 Physics Group Management (Schema v14)
 
 All slots are managed through **user-defined physics groups**. The left pane has two tabs—**`Edit`** and **`Assign (N)`**—with search filtering, item name display, and a 3D XYZ gizmo on the selected slot.
 
@@ -101,9 +101,16 @@ Every frame runs in a fixed deterministic order with **zero-frame lag** and **ze
 
 > Groups with `Execution Order` set to `AfterDefault` run after the default pipeline pass above.
 
-### 2.1 Layer 1: SPCR Bone Physics (`SPCR/*`)
+### 2.1 Layer 1: XPBD-Based SPCR Bone Physics (`SPCR/*`)
 - **Role**: Handles primary cloth motion, gravity, wind, circumferential ring tension, coarse body/leg/floor collisions, flip-prevention angle limits, and `Auto Settle` on sudden pose jumps.
-- **Constraint Network**: Combines vertical structural (prevents stretching), horizontal structural (hem width), bending, `Ring Anti-Twist` (prevents hula-hoop spinning while `Shear` is OFF), and `Surface Collision` (polygon faces between adjacent chains to push legs out).
+- **XPBD Constraint Network**: v0.2.0 replaces the previous solver with **XPBD (Extended Position Based Dynamics)**, which makes stiffness much less dependent on the timestep and iteration count.
+  - **Independent stiffness per constraint type**: `Vertical Stiffness`, `Horizontal Tension` / `Horizontal Compression` (stretching and collapsing are tuned separately), `Shear Stiffness`, and `Bending Vertical` / `Bending Horizontal`. Constraints are stored in one contiguous block per type.
+  - **Accumulated multipliers**: Each constraint accumulates its correction multiplier within a substep and applies only the difference on each iteration, so extra iterations do not keep adding stiffness.
+  - **`Horizontal Slack`** (`HorizontalSlackCurve`): Lets the hem widen by a set distance before tension starts. It applies to horizontal structural constraints only, not shear or bending.
+  - **Edge collisions**: Vertical, horizontal, and shear edges each have their own collision toggle, independent of that type's stiffness.
+  - `Ring Anti-Twist` and `Surface Collision` work alongside these constraints.
+- **Presets**: All 4 built-in presets were retuned for these parameters (see [Built-in Preset Comparison](PARAMETERS_REFERENCE.md#9-built-in-preset-comparison)).
+- **Jitter Suppression**: Displacements caused by contact, angle limits, and movable limits are removed from the reconstructed velocity in three independent steps, which suppresses jitter in sitting, crouching, and handstand poses.
 - **`Movable Limit Radius`**: When set per group (`0.01–0.50 m`), constrains each physics point within that radius of its animated pose (`PointRW.Position_CurrentTransform`). Disabled (`OFF`) by default; uses a zero-GameObject implementation with no dummy targets.
 - **Multithreading & Safety**: On KKS, `JobExecuteSimulation` runs in parallel via Unity's JobSystem worker threads; on KK, it executes safely via the non-Job compatible array path. All 4 bone `Transform` read/write passes run on the main thread in strict parent-to-child array order on both games to prevent bone explosion across multi-group setups.
 
@@ -116,7 +123,7 @@ Every frame runs in a fixed deterministic order with **zero-frame lag** and **ze
   - The `Colliders` window provides 23-part 3-column toggles (with 5 part presets and a T-Pose wireframe preview), **14-part individual tuning** (`Radius Scale`, `Length Scale`, `Radius Offset`, `Offset X/Y/Z` with automatic left-side X mirroring), and character-global Master Mute buttons (`Mute` / `Mute L` & `Mute R`).
 - **`OuterPusher` (Hand & Forearm One-Sided Push-In)**: Applies only to **`ForearmL` / `ForearmR` / `HandL` / `HandR`** (`UpperArm` is excluded).
   - When **`Hand / Forearm Outer Push (L2)`** is ON and Layer 2 `Surface Deform` is active for the group, hand and forearm colliders are disabled in Layer 1 SPCR and routed exclusively to Layer 2 one-sided indentation—preventing arms from inflating the entire skirt dome.
-  - When Layer 2 is disabled, they behave as normal Layer 1 SPCR colliders.
+  - When Layer 2 is disabled, or the group has no operational Layer 2 mesh, they behave as normal Layer 1 SPCR colliders (see [§5.2](#52-mixed-operational-and-skipped-layer-2-meshes-within-one-group-known-limit-002)).
 - **Floor Collider**: Maintained as a single 100 m radius sphere (`Floor` part; excluded from Layer 2).
 - **External `DynamicBoneCollider` Interaction**: Layer 1 SPCR uses the unified `BodyMesh` shared pool exclusively. Other characters' limbs and Studio items' `DynamicBoneCollider` components are handled by Layer 2 `Surface Deform` (vanilla `DynamicBoneCollider` components are never destroyed, preserving compatibility with other plugins).
 
@@ -131,18 +138,57 @@ Active when both **`Enable Surface Deform (Layer 2)`** (character global gate in
 3. **Inverse Skinning & Normal Preservation**:
    - Transforms world-space displacements back into bind space via 4-bone LBS inverse skinning (with Tikhonov regularization fallback for ill-conditioned/non-uniform scales) and writes to a lazily cloned mesh.
    - Separates position welding (`PosWeld`) and normal welding (`NormalWeld`) so zero-thickness double-sided cloth never cancels its normals, rotating authored anime normals by face-normal deltas via Rodrigues' rotation.
-4. **Lining Pairing, External Colliders & Coexistence**:
+4. **Lining Pairing, SMR Pre-Validation, Cross-Character Supply & Optimizations (`P-3a` / `P-3b`)**:
    - Automatically pairs disconnected inner lining layers (`0.1–2.5 mm` apart with opposing normals) to follow outer cloth displacements while preserving their original gap.
-   - Responds to other characters' limbs and Studio items' `DynamicBoneCollider` components.
-   - Monitors external mesh clones (`"[soft body"` / `"[C2 external"`) and safely suspends Layer 2 if `StudioSoftBody` claims the same mesh.
-   - Uses `Settle Skip` / `Rest Mode` to skip GPU uploads at rest, and parallelizes high-poly outfits (`>= 1024` active welded groups) across persistent worker threads.
+   - Pre-validates mesh readability, vertex/normal/bindpose finiteness, bone references, triangle indices, and 4-slot skin weights before initialization, safely skipping only the affected `SkinnedMeshRenderer` (SMR). Typical reasons are an unreadable mesh, `negative-weight`, `non-finite-weight`, `invalid-positive-bone-index`, `null-positive-bone`, and `zero-or-tiny-weight-sum`. Other meshes and Layer 1 keep running, and the skipped mesh names and reasons are written to the log and diagnostics. Mixed-weight boundaries use conservative all-influence world AABBs to avoid culling misses.
+   - Other characters' arms, hands, thighs, and calves are supplied via an independent supplier registry—delivering shared-pool limbs even when the other character has Layer 2 OFF or Skirt FK active, and automatically falling back to vanilla `DynamicBoneCollider` when the other character's SPCR is OFF (Studio item `DynamicBoneCollider` components are also supported).
+   - Uses `Settle Skip` / `Rest Mode` for zero GPU uploads at rest. Surface collider builds are also skipped or shared where possible (`P-3a` / `P-3b`, see [§2.5](#25-performance-optimizations--diagnostics)). High-poly outfits (`>= 1024` active welded groups) parallelize across persistent worker threads.
 
 ### 2.4 Weight Cleanup (`Weight Cleanup`, Optional Per-Group Opt-In)
 Some modded outfits retain unintended automatic-weight leakage from body bones (e.g., `cf_s_waist02`) down into movable thigh/hem skirt vertices. Even when Layer 1 SPCR bones move cleanly outside the knees, linear blend skinning pulls the mesh surface back toward the body and causes clipping.
 
 - **Non-Destructive GPU Skinning Cleanup**: When enabled for a group under `Settings` → `Physics Groups`, `SkirtMeshWeightCleaner` creates a runtime `Mesh` clone (`HideFlags.DontSave`) via a per-SMR `SkirtMeshCloneLease`, attenuates only mixed body-bone weights (`ChaControl.objBodyBone` descendants that are not driven by any active SPCR group), renormalizes the 4-slot `boneWeights` to `1.0`, and leaves standard GPU skinning in place (**0 ms per-frame overhead** after application).
+- **Default Strength**: `Weight Cleanup` is OFF by default. Turning it ON sets the strength to `0.85` (adjustable from `0.05` to `1.00`).
 - **Waist Seam Protection & Depth Curve**: Depth 0 fixed root bones, sibling SPCR groups' bones, and non-body bones are strictly preserved. Attenuation follows `SmoothStep(0.05, 0.35, wMov_g)` scaled by a depth-dependent power curve (`Depth 0: 0`, `Depth 1: s^2.5`, `Depth 2: s^1.5`, `Depth >= 3: s`), keeping waist proportions intact at mid-strength while unlocking full removal at `1.00`.
 - **Seam Safety & Coexistence**: Vertices at identical bind positions (`1e-5 m` quantization) share the same attenuation factor while preserving each vertex's bone composition (safe for UV seams and zero-thickness linings). Meshes owned by `StudioSoftBody` or without movable skirt weights are skipped automatically, and original meshes are restored on OFF / outfit change / teardown.
+- **Pre-Validation**: Before creating a clone, each SMR is checked for readability, matching `bones` / `bindposes`, finite vertices and normals, and valid weights and bone indices. The cleaned weights are checked again before they are applied. An SMR that fails is left on its original mesh and skipped; the rest of the group continues.
+
+### 2.5 Performance Optimizations & Diagnostics
+
+All four optimizations are ON by default and do not change the simulation settings. Each can be switched separately in the `Debug & Info` window or in the `Debug` category of the BepInEx F1 menu (ConfigurationManager).
+
+| Toggle | Layer | What it does |
+|---|---|---|
+| **`Skip Initial Broadphase (P-2a)`** | 1 | Skips a redundant initial collider bounds check that is recalculated later in the same step. |
+| **`Compact Active Colliders (P-2b)`** | 1 | Packs active colliders into compact lists first, so inactive ones are not visited in the collision loops. |
+| **`Skip Unused Surface Build (P-3a)`** | 2 | Skips building and copying surface colliders for groups with no operational Layer 2 mesh. Layer 1 colliders and limbs supplied to other characters are unaffected. |
+| **`Share Surface Collider Cache (P-3b)`** | 2 | Groups on the same character with identical effective collider settings share one build per frame. Each character has 4 shared slots; any further combination uses a private buffer, so results stay the same. |
+
+**Recording diagnostics**
+
+1. Turn ON **`Record L1 Diagnostics`** in the BepInEx F1 menu (`Debug` category, default OFF). Despite its name, this one toggle records both Layer 1 and Layer 2.
+2. Click **`Rebuild`** if you want `SkippedSmrs` to count meshes skipped during setup.
+3. Play the scene for the 30-second warm-up, then for as long as you want to measure.
+4. Click **`Dump Skirt & Collider Info to Log`** in the `Debug & Info` window.
+
+Changing any of the four optimization toggles while recording discards the samples and restarts the warm-up.
+
+**Reading the Layer 2 section of the dump**
+
+| Item | Meaning |
+|---|---|
+| `opt=` / `opt_l2=` | Optimization state as two digits: `P-2a` `P-2b` and `P-3a` `P-3b` (`11` = both ON). |
+| `window=` | `WARMUP`: still warming up, do not use the values yet. `FULL`: every frame since the warm-up is included. `OVERFLOW`: more than 8,192 frames were recorded and older samples were overwritten, so the percentiles cover only the latest 8,192 (about 136 seconds at 60 fps). |
+| `P50` / `P95` / `P99` | Time per frame in ms that 50% / 95% / 99% of frames stay within. `P50` shows the typical load; `P95` and `P99` show spikes. |
+| `CharaColliderSync` | Collider sync time for all characters, including distribution to Layer 1 (`L1DistributeMs`), surface builds (`SurfaceBuildMs`), and copies (`SurfaceCopyMs`). |
+| `Manager` | Layer 2 deformation manager time, including Studio collider scans, other characters' limbs, and the deformers (`DeformerStepMs`). |
+| `L2Total` | `CharaColliderSync` + `Manager` for the same frame. The breakdown lines are already included, so do not add them again. |
+| `WorkUploads` / `OriginalUploads` | Mesh uploads of deformed shapes / uploads restoring the original shape. |
+| `SettleSkips` / `RestSkips` | Uploads skipped because the shape had settled / nothing was in contact. |
+| `ActiveGroupsSum` / `CandidateGroupsSum` / `CulledClustersSum` | Running totals of processed weld groups, contact candidates, and clusters excluded by the bounds check. |
+| `SkippedSmrs` | Meshes skipped during setup while recording was ON. Names and reasons are listed on the `[skipped]` lines even without recording. |
+| `SurfaceBuildCount` / `SurfaceCopyCount` | Number of surface collider builds / copies. |
+| `SharedCacheHits` / `SharedCacheOverflows` | Times `P-3b` reused a shared build / fell back to a private buffer because all 4 slots were in use. |
 
 ---
 
@@ -160,14 +206,17 @@ Each character has **4 grab slots (`Slot 0`–`3`)** (default: `Slot 0` = Self L
   - Studio items, folders, and FK bones keep tracking even when hidden (invisible handle workflow), and FK bones store their relative path (`TargetSubPath`) from the item root.
   - Studio `dicKey` references are automatically remapped on scene Load / Import / Copy and cleared immediately on object deletion. Orphan external keys in standalone card/outfit/XML imports are automatically sanitized to `-1`.
 - **Hand Target Position**: Automatically computes the midpoint between the thumb tip (`cf_j_thumb03_L/R` / `cm_j_thumb03_L/R`) and index tip (`cf_j_index03_L/R` / `cm_j_index03_L/R`), falling back to the hand bone. `Local Offset` is transformed by rotation only (scale-independent).
-- **Layer 1 Bone Pin Constraint**:
+- **Layer 1 Bone Pin Constraint (XPBD Horizontal Spread & Feasible Target)**:
   - Scales down `Hardness` along the grabbed chain by `Grab Release Hardness Scale` and relaxes `Limit Angle` up to `175°` so even stiff presets can lift cleanly.
-  - Mathematically normalizes `Weight` across substeps and relaxations, and clamps reach to `1.02×` total chain length from the fixed root to prevent bone dislocation.
+  - Spreads the grab influence to neighboring chains along a horizontal adjacency graph (CSR), up to `Grab Spread Hops` chains on each side (default `2`), and up and down each chain, so the surrounding cloth lifts together.
+  - Normalizes `Weight` across substeps and relaxations, and corrects the pin target to a position the chain can actually reach: at most `Grab Max Reach Scale` (default `1.05×`) of its rest length from the fixed root, and no closer than the bone lengths allow. This prevents bone dislocation and velocity buildup.
+  - When a grab is released suddenly, any remaining overstretch is shortened gradually, and that correction is kept out of the velocity so the cloth does not snap.
+  - The corrected target is passed to Layer 2 in the same frame, so the bone lift and the vertex pinch aim at the same point.
 - **Layer 2 Vertex Pinch & Push Exclusion**:
   - Deterministically locates the welded vertex group in bind space and re-pins anchor displacement after each smoothing pass to form a sharp pinched fingertip peak.
   - Automatically excludes Pass 1 hand-collider push-in within `Grab Exclude Push Radius` around the grab point so fingers do not fight the cloth they are holding.
 - **Deterministic Anchors (`Pick`) & Outfit-Change Safety**:
-  - Clicking **`Pick`** locks and saves `(TargetGroupId, ChainIndex, DepthRatio, Anchors)` from the current target position so Timeline scrubbing and `VideoExport` re-renders reproduce the exact same grab point.
+  - Clicking **`Pick`** locks and saves `(TargetGroupId, ChainIndex, PickOriginSlotKey, DepthRatio, Anchors)` in waist-local coordinates so Timeline scrubbing, `VideoExport` re-renders, differing chain counts, and mirrored outfits reproduce the same grab direction.
   - Outfit or accessory changes set a runtime `RearmRequired` guard without altering saved coordinate data to prevent accidental grabs; click `Pick` (or cycle `Weight = 0` / `Enabled = OFF`) to re-arm (Studio scene-load re-application is protected by a 30-frame settle window).
 
 ---
@@ -193,5 +242,27 @@ Works with VNGE's built-in **Generic Component Tracker (GCT)** without modifying
 
 ### 4.3 Save Priority, XML Schema & Studio FK Integration
 - **Save Priority**: **Studio scene auto-save > Character card / outfit auto-save** (scene data takes priority on load, and duplicating a character preserves its configuration).
-- **XML Schema & Export/Import**: Current configuration schema is **`SchemaVersion = 13`** (legacy XML with `SchemaVersion <= 12` is not loaded). Use **`Export`** / **`Import`** in the header to save/load a character's full XML via native Windows file dialogs (remembers last folder).
-- **Studio Skirt FK Integration**: Enabling Skirt FK (`BoneGroup.Skirt`) in Studio automatically pauses SPCR physics, Layer 2 deformation, and Grab locks so manual FK posing works unobstructed; turning Skirt FK OFF resumes physics automatically.
+- **Schema v14**: Only settings with exactly **`SchemaVersion = 14`** are read. Data from v13 or earlier (`UnsupportedLegacy v13` in the log) and from unknown future versions is not converted or applied. Use **`Export`** / **`Import`** in the header to save and load XML; importing an unsupported file leaves the current settings unchanged.
+- **Protection of unsupported data**:
+  - **Cards, outfits, and scenes**: The original data is written back unchanged when you save. It is replaced only after you explicitly turn SPCR Skirt on, change a setting, import XML, or load a preset for that character. Saving a scene does not replace old data stored in the characters' own cards or outfits.
+  - **Presets**: Unsupported preset files are never overwritten by `Save Preset` or `Restore Built-in`. The only exception is a built-in preset whose content still matches the v0.1.7 default, which is updated to v14 at startup. See [Updating Presets from v0.1.x](PARAMETERS_REFERENCE.md#updating-presets-from-v01x).
+  - **Scene import conflicts**: When imported settings cannot be matched safely to a character (for example, because of an ID collision), they are not applied. They are stored separately inside the scene as an archive and kept on later saves. The log reports the number of protected and archived entries.
+- **Studio Skirt FK Integration**: Enabling Skirt FK (`BoneGroup.Skirt`) in Studio automatically pauses SPCR physics, Layer 2 deformation, and Grab locks so manual FK posing works unobstructed; turning Skirt FK OFF resumes physics idempotently with residual timestep reset to prevent sudden snaps.
+
+---
+
+## 5. Known Limitations & Safe-Fallback Behavior
+
+### 5.1 Single-Mesh Dresses with `StudioSoftBody` Garment Follow (`KNOWN-LIMIT-001`)
+- On standard outfits where top and skirt are separate `SkinnedMeshRenderer` parts, `StudioSoftBody`'s garment follow (`C2GarmentFollow`) targets only the chest area and excludes `_sk_` skirt bones, so there is no conflict.
+- On **single-mesh dresses where chest and skirt hem share one `SkinnedMeshRenderer`**, both `SPCRSkirt` (Layer 2 Surface Deform / Weight Cleanup) and `StudioSoftBody` attempt to replace the same `sharedMesh`. To stay safe, `SPCRSkirt` uses **first-owner exclusion**:
+  - If an external plugin (`"[soft body"` / `"[C2 external"`) already owns the mesh, `SPCRSkirt` skips Layer 2 and Weight Cleanup for that SMR while keeping Layer 1 bone physics running.
+  - If an external plugin claims the mesh afterward, `SPCRSkirt` stops deforming that SMR and does not touch the original mesh or the external mesh. Its own clone goes into a deferred cleanup queue and is freed only after the `SkinnedMeshRenderer` is destroyed, because the external plugin may still restore to it.
+  - Clones in use and clones waiting for cleanup share a limit of `64` in total. At the limit, no new clones are created (`retired-queue-full`), and the affected groups fall back as described in §5.2. The `Mesh publications: slots=n/64` line in the diagnostics dump shows the current usage.
+- **Recommended usage**: On single-mesh dresses, `StudioSoftBody` garment follow and `SPCRSkirt` Layer 2 / Weight Cleanup cannot both deform the same mesh simultaneously—enable whichever one you prefer for that outfit.
+
+### 5.2 Mixed Operational and Skipped Layer 2 Meshes Within One Group (`KNOWN-LIMIT-002`)
+- When **`Hand / Forearm Outer Push (L2)`** is ON and the group has an operational Layer 2 mesh, Layer 1 hand/forearm colliders are automatically disabled for the group so hands do not double-push the skirt in both Layer 1 and Layer 2.
+- If **0 operational Layer 2 meshes** remain in a group (e.g., all meshes are unreadable, have corrupted weights, hit external ownership conflicts, or fail slot reservation), the group **automatically falls back to Layer 1 hand/forearm colliders** so hand collision never disappears. Problems found before the collider sync, such as a missing bone or no free slot, take effect on the same frame. Changes that occur after Layer 1 has run, such as an external takeover or an invalid bone matrix, take effect on the **next frame**.
+- If a group contains a **mix** of at least one operational Layer 2 mesh and one skipped/unreadable decorative mesh, `SPCRSkirt` **prioritizes Layer 2** (keeping Layer 1 hand exclusion active to prevent double-pushing the main skirt) and logs the skipped mesh names and reasons in both the BepInEx log and diagnostics dump. A candidate group whose only SMRs are owned by a higher-priority group has 0 operational Layer 2 meshes of its own and falls back to Layer 1 hands per instance.
+- **Recommended usage**: If you want hands to push an unreadable decorative mesh separately, assign that slot to its own physics group or turn **`Hand / Forearm Outer Push (L2)`** OFF for that group.
