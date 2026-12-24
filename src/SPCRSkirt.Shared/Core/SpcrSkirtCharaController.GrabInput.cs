@@ -5,6 +5,7 @@ using SPCRSkirt.Config;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary><see cref="SpcrSkirtCharaController"/> のうち、Grab スロットのチェーン番号入力・Pick の確定・ロック解除を担当する部分。</summary>
     partial class SpcrSkirtCharaController
     {
         /// <summary>単一 Grab スロットのロック・解決グループ・全インスタンスのピンを解除する（TargetGroupId 切替時の旧解決キャッシュ残留を防ぐ）。</summary>
@@ -26,6 +27,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>指定した Grab スロットの設定を返す。一覧や要素が欠けていれば正規化して補い、範囲外の番号なら null を返す。</summary>
         private SkirtGrabSlotConfig GetGrabSlot(int index)
         {
             if (Config.GrabSlots == null) Config.EnsureGrabSlotsNormalized();
@@ -120,31 +122,43 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>Grab スロット 0 のチェーン番号（-1 は Auto）。設定時は <see cref="TryApplyGrabChainInput"/> で検査する。</summary>
         public int Grab0Chain
         {
             get { var slot = GetGrabSlot(0); return slot != null ? slot.ChainIndex : -1; }
             set { TryApplyGrabChainInput(0, value, markModified: true, out _); }
         }
 
+        /// <summary>Grab スロット 1 のチェーン番号（-1 は Auto）。設定時は <see cref="TryApplyGrabChainInput"/> で検査する。</summary>
         public int Grab1Chain
         {
             get { var slot = GetGrabSlot(1); return slot != null ? slot.ChainIndex : -1; }
             set { TryApplyGrabChainInput(1, value, markModified: true, out _); }
         }
 
+        /// <summary>Grab スロット 2 のチェーン番号（-1 は Auto）。設定時は <see cref="TryApplyGrabChainInput"/> で検査する。</summary>
         public int Grab2Chain
         {
             get { var slot = GetGrabSlot(2); return slot != null ? slot.ChainIndex : -1; }
             set { TryApplyGrabChainInput(2, value, markModified: true, out _); }
         }
 
+        /// <summary>Grab スロット 3 のチェーン番号（-1 は Auto）。設定時は <see cref="TryApplyGrabChainInput"/> で検査する。</summary>
         public int Grab3Chain
         {
             get { var slot = GetGrabSlot(3); return slot != null ? slot.ChainIndex : -1; }
             set { TryApplyGrabChainInput(3, value, markModified: true, out _); }
         }
 
-        // 手入力と貼付の整数を先に読み、貼付のみ従来の浮動小数表記も許す。
+        /// <summary>
+        /// 文字列のチェーン番号を解釈して適用する。
+        /// 手入力と貼付の整数を先に読み、貼付のみ従来の浮動小数表記も許す。
+        /// </summary>
+        /// <param name="slotIndex">Grab スロットの番号。</param>
+        /// <param name="text">解釈する文字列。</param>
+        /// <param name="paste">貼付による入力か。</param>
+        /// <param name="parsed">解釈できたチェーン番号。解釈できなければ null。</param>
+        /// <returns>入力が受理され、代表インスタンスの解決にも問題がなければ true。</returns>
         internal bool TryApplyGrabChainText(int slotIndex, string text, bool paste, out int? parsed)
         {
             parsed = null;
@@ -163,7 +177,10 @@ namespace SPCRSkirt.Core
             return TryApplyGrabChainInput(slotIndex, raw, true, out _);
         }
 
-        // 代表と全アンカーが保存可能と確認できた時点でのみ、旧 Pick をまとめて置き換える。
+        /// <summary>
+        /// Pick の結果をスロット設定へ確定する。
+        /// 代表と全アンカーが保存可能と確認できた時点でのみ、旧 Pick をまとめて置き換える。
+        /// </summary>
         private bool TryCommitGrabPick(int slotIndex, SkirtGrabSlotConfig slot, int count)
         {
             int best = SkirtGrabMath.SelectRepresentativeInstance(slot.TargetGroupId,

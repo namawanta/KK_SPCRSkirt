@@ -9,10 +9,16 @@ using Studio;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>
+    /// Studio シーンの保存・読込・オブジェクトの複製と削除に合わせて、キャラごとの設定を ExtData へ読み書きする。
+    /// 適用できなかった元データは <see cref="SkirtPersistenceGuard.Scene"/> で保護し、無断で上書きしない。
+    /// </summary>
     public class SpcrSkirtSceneController : SceneCustomFunctionController
     {
+        /// <summary>シーン単位の保護状態。</summary>
         private static readonly SkirtPersistenceGuard.Scene State = new SkirtPersistenceGuard.Scene();
 
+        /// <summary>手動操作を受けて、対象キャラの保護中データを次回保存時に上書きする許可を与える。Studio 以外、またはシーンに該当キャラがいない場合は何もしない。</summary>
         internal static void Authorize(SpcrSkirtCharaController controller, ManualAction action)
         {
             if (!Studio.Studio.IsInstance()) return;
@@ -27,6 +33,10 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// 有効または変更済みのキャラ設定をシーンの ExtData へ保存する。
+        /// 保護中のキャラは、上書きの許可がない限り元データを維持する。元の入力も保存内容もなければ ExtData を消去する。
+        /// </summary>
         protected override void OnSceneSave()
         {
             var live = new Dictionary<int, object>();
@@ -54,6 +64,10 @@ namespace SPCRSkirt.Core
             });
         }
 
+        /// <summary>
+        /// シーンの ExtData を読み込み、外部 Grab ターゲットの dicKey を読込後の番号へ変換して各キャラへ適用する。
+        /// 適用できなかった設定は元データのまま保護する。インポート時は既存の保護状態を消去しない。
+        /// </summary>
         protected override void OnSceneLoad(SceneOperationKind operation, ReadOnlyDictionary<int, ObjectCtrlInfo> loadedItems)
         {
             bool import = operation == SceneOperationKind.Import;
@@ -100,6 +114,10 @@ namespace SPCRSkirt.Core
                     $"protected config(s), archived {State.ArchivedInputs - archivedBefore} input(s).");
         }
 
+        /// <summary>
+        /// 複製元キャラの設定を複製先へ引き継ぐ。
+        /// 複製元に保護中データがあればそれだけを引き継ぎ、なければ設定を複製して外部 Grab ターゲットの dicKey を変換する。
+        /// </summary>
         protected override void OnObjectsCopied(ReadOnlyDictionary<int, ObjectCtrlInfo> copiedItems)
         {
             if (copiedItems == null || !Studio.Studio.IsInstance()) return;

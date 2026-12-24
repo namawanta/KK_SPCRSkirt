@@ -22,13 +22,20 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>
+    /// キャラ 1 人分のスカート物理を統括するコントローラー。
+    /// スロットの検出、SPCR インスタンスの構築と解放、設定の ExtData への保存と読込、Studio FK 中の休止と復帰、Grab、Timeline 連携を管理する。
+    /// </summary>
     public partial class SpcrSkirtCharaController : CharaCustomFunctionController
     {
+        /// <summary>生存している全キャラのコントローラー。<c>Awake</c> で登録し、<c>OnDestroy</c> で外す。</summary>
         public static readonly List<SpcrSkirtCharaController> AllControllers = new List<SpcrSkirtCharaController>();
+        /// <summary>衣装の世代。着替えをまたいだ古い変更の反映を防ぐために使う。</summary>
         internal readonly SkirtPersistenceGuard.Outfit Outfit = new SkirtPersistenceGuard.Outfit();
 
         private SPCRSkirtConfig _config = new SPCRSkirtConfig();
 
+        /// <summary>このキャラの設定。取得時に未生成の設定や Grab スロットを補うため、null にはならない。</summary>
         public SPCRSkirtConfig Config
         {
             get
@@ -44,12 +51,18 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>設定で SPCR が有効か。設定の生成や正規化は行わない。</summary>
         internal bool IsConfigEnabled => _config != null && _config.Enabled;
 
+        /// <summary>稼働中の SPCR インスタンス一覧。</summary>
         public IList<SkirtSpcrInstance> ActiveInstances => _instances;
+        /// <summary>検出済みのスカートスロット一覧（UI 表示用）。</summary>
         public IList<SkirtSlotInfo> DetectedSkirtSlots => _detectedSkirtSlots;
+        /// <summary>スロット一覧の再スキャンが必要か。</summary>
         public bool IsDetectedSlotsDirty => _slotRefreshState.SlotsDirty;
+        /// <summary>Studio のスカート FK が有効か（最後に通知・照会された値）。</summary>
         public bool IsStudioSkirtFkActive { get; private set; }
+        /// <summary>設定が変更済み、または保存データから読み込み済みか。真なら SPCR が無効でも設定を保存する。</summary>
         public bool HasModifiedData => _hasModifiedData;
 
         private readonly List<SkirtSpcrInstance> _instances = new List<SkirtSpcrInstance>();
@@ -70,6 +83,7 @@ namespace SPCRSkirt.Core
         private Vector3[] _watchedBodyShapeLocalPos = CompatArray<Vector3>.Empty;
         private int _bodyShapeCheckCounter;
 
+        /// <summary>体型変化の監視対象にする素体ボーン名。</summary>
         private static readonly HashSet<string> WatchedBodyShapeBoneNames = new HashSet<string>(StringComparer.Ordinal)
         {
             "cf_s_thigh01_L", "cf_s_thigh01_R",
@@ -97,6 +111,7 @@ namespace SPCRSkirt.Core
         // P1-1/P1-2/P2-2: UI オンデマンド同期・Grab 素体解決・Studio FK の遅延状態を値型で一元管理する。
         private SpcrSlotRefreshState _slotRefreshState = SpcrSlotRefreshState.CreateInitial();
         private SkirtCharaFkLifecycleState _fkLifecycle;
+        /// <summary>Studio FK の休止・保留状態と通知回数（診断用）。</summary>
         internal SkirtCharaFkLifecycleState FkLifecycleState => _fkLifecycle;
         private bool _hasModifiedData;
         private int _sceneConfigAppliedFrame = -100;
@@ -126,17 +141,29 @@ namespace SPCRSkirt.Core
         /// </summary>
         private struct ExternalGrabSlotCache
         {
+            /// <summary>解決時のターゲット種別。</summary>
             public SkirtGrabTargetType CachedType;
+            /// <summary>解決時の対象オブジェクトの dicKey。</summary>
             public int CachedObjectKey;
+            /// <summary>解決時の FK サブパス。</summary>
             public string CachedSubPath;
+            /// <summary>解決時の対象グループ ID。</summary>
             public string CachedTargetGroupId;
+            /// <summary>解決した Studio オブジェクト。</summary>
             public ObjectCtrlInfo CachedOci;
+            /// <summary>解決した他キャラ。Studio アイテム/FK の場合は null。</summary>
             public ChaControl CachedOtherCha;
+            /// <summary>解決時の他キャラの素体ルート。素体の差し替え検知に使う。</summary>
             public GameObject CachedBodyBoneRoot;
+            /// <summary>他キャラの親指先のボーン。</summary>
             public Transform CachedThumb;
+            /// <summary>他キャラの人差し指先のボーン。</summary>
             public Transform CachedIndex;
+            /// <summary>他キャラの手の代表 Transform（手 → 人差し指 → 親指の優先順）、または Studio アイテム/FK の Transform。</summary>
             public Transform CachedHandOrItem;
+            /// <summary>解決に失敗したとき、次の解決を許可するフレーム番号。</summary>
             public int NextRetryFrame;
+            /// <summary>解決済みの Transform を保持しているか。</summary>
             public bool IsResolved;
         }
 
@@ -144,7 +171,7 @@ namespace SPCRSkirt.Core
 
         /// <summary>
         /// Auto 解決された対象グループ ID（ランタイム volatile・設定へ書き戻さない）。
-        /// 空文字は未解決。slot.TargetGroupId が非空のときは常にその値。
+        /// null または空文字は未解決。slot.TargetGroupId が非空のときはそちらを優先する。
         /// </summary>
         private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
         private readonly SkirtGrabUnresolvedReason[] _grabUnresolvedReasons = new SkirtGrabUnresolvedReason[MaxGrabSlots];
@@ -169,6 +196,10 @@ namespace SPCRSkirt.Core
         /// <summary>現在稼働中の SPCR インスタンス数（他キャラ共有プール供給判定用）。</summary>
         internal int ActiveInstanceCount => _instances.Count;
 
+        /// <summary>
+        /// Grab スロットが未解決の理由を返す。
+        /// 記録済みの理由がなく非アクティブなら、手動チェーン番号を現在のインスタンスと照合して判定する（UI・診断表示用）。
+        /// </summary>
         public SkirtGrabUnresolvedReason GetGrabSlotUnresolvedReason(int slotIndex)
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return SkirtGrabUnresolvedReason.None;
@@ -194,6 +225,7 @@ namespace SPCRSkirt.Core
             return SkirtGrabUnresolvedReason.None;
         }
 
+        /// <summary>直近の Pick が、保存可能な範囲外として拒否されたままか。</summary>
         public bool WasLastGrabPickOutOfRange(int slotIndex)
         {
             return slotIndex >= 0 && slotIndex < MaxGrabSlots && _lastPickWasOutOfRange[slotIndex];
@@ -302,13 +334,25 @@ namespace SPCRSkirt.Core
         // P1-1: 素体ボーンルート参照キャッシュ。objBodyBone 未生成・素体差し替えを O(1)・ゼロ GC で検知する。
         private GameObject _cachedGrabBodyBoneRoot;
 
-        // Only actual UI actions enter here. Automatic/Timeline calls use the public methods below.
+        /// <summary>
+        /// UI の手動操作による変更を保存し、稼働中の物理へ反映する。
+        /// 実際の UI 操作だけがここを通り、自動処理や Timeline は下の public メソッドを使う。
+        /// </summary>
+        /// <param name="action">操作の種類。保護中データの上書きを許可するかの判定に使う。</param>
+        /// <param name="deferPhysics">true なら保存だけを行い、物理への反映は呼び出し側に任せる。</param>
         internal void CommitManualEdit(ManualAction action = ManualAction.Edit, bool deferPhysics = false)
         {
             SaveManualEdit(action);
             if (!deferPhysics) ApplyParametersInPlace(false);
         }
 
+        /// <summary>
+        /// UI の手動操作で置き換えた設定を保存し、再構築する。
+        /// XML インポート時は、旧構成の Grab 対応を引き継がない。
+        /// </summary>
+        /// <param name="config">適用する設定。複製して使う。</param>
+        /// <param name="action">操作の種類。保護中データの上書きを許可するかの判定に使う。</param>
+        /// <param name="rescanSlotsWhenDisabled">SPCR が無効のときもスロット一覧を再スキャンの対象にするか。false なら既存の一覧を維持し、インスタンスの解放だけを行う。</param>
         internal void RebuildManualEdit(SPCRSkirtConfig config, ManualAction action = ManualAction.Edit,
             bool rescanSlotsWhenDisabled = true)
         {
@@ -332,6 +376,10 @@ namespace SPCRSkirt.Core
             RebuildNow();
         }
 
+        /// <summary>
+        /// 手動操作による変更を、保護中データの上書き許可とともに衣装の ExtData へ保存する。
+        /// Studio ではシーン側の保護データに、それ以外では衣装側の ExtData に許可を与える。
+        /// </summary>
         private void SaveManualEdit(ManualAction action)
         {
             _sceneConfigSettleFrames = 0;
@@ -345,6 +393,7 @@ namespace SPCRSkirt.Core
             SaveConfigToClothesExtData(null, edit);
         }
 
+        /// <summary>シーンに保存されていた設定を適用して再構築する。復元直後の一定フレームは、着替えによる Grab の抑制を行わない。</summary>
         public void ApplySceneConfig(SPCRSkirtConfig sceneConfig)
         {
             if (sceneConfig == null) return;
@@ -362,6 +411,10 @@ namespace SPCRSkirt.Core
             RebuildNow();
         }
 
+        /// <summary>設定を複製して適用し、再構築する。</summary>
+        /// <param name="newConfig">適用する設定。</param>
+        /// <param name="markDirty">変更済みとして衣装の ExtData へ保存するか。</param>
+        /// <param name="rescanSlotsWhenDisabled">SPCR が無効のときもスロット一覧を再スキャンの対象にするか。false なら既存の一覧を維持し、インスタンスの解放だけを行う。</param>
         public void ApplyConfigAndRebuild(SPCRSkirtConfig newConfig, bool markDirty = true, bool rescanSlotsWhenDisabled = true)
         {
             if (newConfig == null) return;
@@ -389,6 +442,11 @@ namespace SPCRSkirt.Core
             RebuildNow();
         }
 
+        /// <summary>
+        /// 現在の設定を、可能な限り再構築せずに稼働中のインスタンスへ反映する。
+        /// 無効なら全解放し、インスタンスがなければ再構築する。FK 中は反映を保留する。
+        /// </summary>
+        /// <param name="markDirty">変更済みとして衣装の ExtData へ保存するか。</param>
         public void ApplyParametersInPlace(bool markDirty = true)
         {
             if (markDirty)
@@ -465,6 +523,7 @@ namespace SPCRSkirt.Core
             SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
+        /// <summary>全インスタンスへ Weight Cleanup を適用する。強度 0 のインスタンスを先に処理し、残りを L2 の優先度順に処理する。</summary>
         private void ApplyAllWeightCleanup()
         {
             GameObject bodyBone = ChaControl != null ? ChaControl.objBodyBone : null;
@@ -487,6 +546,12 @@ namespace SPCRSkirt.Core
                 }
         }
 
+        /// <summary>
+        /// 全インスタンスを安全な順序で解放し、Grab のロックとボーン監視も消去する。
+        /// FK 中に DynamicBone を復元した場合は、今回復元した管理対象だけを再び停止する。
+        /// </summary>
+        /// <param name="restoreDynamicBones">停止していた DynamicBone を元の状態へ戻すか。</param>
+        /// <param name="disposeColliderPool">共有コライダープールも破棄するか。</param>
         public void ReleaseAllSafe(bool restoreDynamicBones = false, bool disposeColliderPool = false)
         {
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
@@ -532,6 +597,11 @@ namespace SPCRSkirt.Core
             SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
+        /// <summary>
+        /// 着替えやリロードの直前に、衣装の世代を進めて旧衣装のインスタンスと Grab 対応を破棄する。
+        /// シーン復元直後を除き、使用中の Grab は再アームされるまで抑制する。
+        /// </summary>
+        /// <param name="restoreDynamicBones">停止していた DynamicBone を元の状態へ戻すか。</param>
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
             Outfit.Change();
@@ -579,11 +649,13 @@ namespace SPCRSkirt.Core
                 _grabRearmRequired);
         }
 
+        /// <summary>シーン設定の適用直後で、復元に伴う着替えが続いている期間か。</summary>
         private bool IsSceneConfigSettling()
         {
             return (Time.frameCount - _sceneConfigAppliedFrame) <= 4 || _sceneConfigSettleFrames > 0;
         }
 
+        /// <summary>全 Grab スロットの設定を 1 行にまとめたログ用の文字列を返す。</summary>
         public string GetGrabConfigSummary()
         {
             Config.EnsureGrabSlotsNormalized();
@@ -614,11 +686,13 @@ namespace SPCRSkirt.Core
             return sb.ToString();
         }
 
+        /// <summary>Grab スロットが再アーム待ちか。着替え後の Grab の暴発を防ぐため、一度無効または重み 0 にするまで適用を抑制する。</summary>
         public bool IsGrabRearmRequired(int slotIndex)
         {
             return slotIndex >= 0 && slotIndex < MaxGrabSlots && _grabRearmRequired[slotIndex];
         }
 
+        /// <summary>全 Grab スロットの再アーム待ちと、次回再構築時の抑制予約を解除する。</summary>
         private void ClearGrabRearmFlags()
         {
             _suppressGrabsOnNextRebuild = false;
@@ -628,6 +702,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>使用中または有効に設定された Grab スロットを再アーム待ちにし、ロックを解除する。</summary>
         private void SuppressActiveGrabsUntilRearm()
         {
             var slots = _config != null ? _config.GrabSlots : null;
@@ -648,6 +723,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>スカートスロットを検出し直して一覧を更新する。SPCR が停止中の DynamicBone は、元から無効だったものと区別して扱う。</summary>
         public void RefreshDetectedSlots()
         {
             if (ChaControl == null)
@@ -657,7 +733,7 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            // Pass the DynamicBones that SPCR itself has parked so they are not misread as "originally disabled".
+            // SPCR 自身が停止中の DynamicBone を渡し、「元から無効」と誤判定されないようにする。
             HashSet<DynamicBone> managedDbs = null;
             if (_instances.Count > 0 || _dbLeaseRegistry.ActiveLeaseCount > 0)
             {
@@ -683,6 +759,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>検出結果をスロット一覧へ反映し、更新済みにする。</summary>
         private void ApplyDetectedCatalog(SkirtSlotCatalog catalog)
         {
             _detectedSkirtSlots.Clear();
@@ -690,6 +767,7 @@ namespace SPCRSkirt.Core
             _slotRefreshState.MarkSlotsClean();
         }
 
+        /// <summary>キャラと体が表示中で、階層を走査できる状態か。</summary>
         private bool IsCharaHierarchyReadyForScan()
         {
             return ChaControl != null
@@ -698,6 +776,7 @@ namespace SPCRSkirt.Core
                 && (ChaControl.fileStatus == null || ChaControl.fileStatus.visibleBodyAlways);
         }
 
+        /// <summary>必要なら Studio へスカート FK の状態を照会して同期し、現在の状態を返す。</summary>
         private bool EnsureStudioFkStateCurrent(bool forceQueryInStudio = false)
         {
             if (StudioAPI.InsideStudio && (forceQueryInStudio || _slotRefreshState.StudioFkDirty) && ChaControl != null)
@@ -764,7 +843,10 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>MoreAccessories builds accessory slots asynchronously; true while a populated slot is still a placeholder.</summary>
+        /// <summary>
+        /// 準備が完了していないアクセサリが残っているか。
+        /// MoreAccessories はアクセサリを非同期に構築するため、使用中のスロットがまだ仮のオブジェクトなら true を返す。
+        /// </summary>
         private bool HasUnreadyAccessorySlots()
         {
             if (!AccessoriesApi.MoreAccessoriesInstalled) return false;
@@ -780,8 +862,8 @@ namespace SPCRSkirt.Core
                 if (parts[i] == null || parts[i].type == 120) continue;
                 var go = ChaControl.objAccessory[i];
                 if (go == null) return true;
-                // A MoreAccessories placeholder has <= 4 Transforms and no loaded Renderer/DynamicBone yet.
-                // Simple real accessories (e.g. a 4-Transform ring/monocle) already have a Renderer, so do not stall on them.
+                // MoreAccessories の仮オブジェクトは Transform が 4 個以下で、Renderer も DynamicBone もまだ持たない。
+                // 単純な実アクセサリ（Transform 4 個の指輪や片眼鏡など）は Renderer を持つため、待機の対象にしない。
                 if (go.GetComponentsInChildren<Transform>(true).Length <= 4 &&
                     go.GetComponentInChildren<Renderer>(true) == null &&
                     go.GetComponentInChildren<DynamicBone>(true) == null)
@@ -792,6 +874,8 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>指定フレーム数の経過後に再構築を予約する。予約済みの場合は、長い方の待ち時間を使う。</summary>
+        /// <param name="delayFrames">再構築までの待ちフレーム数。</param>
         public void ScheduleRebuild(int delayFrames = 2)
         {
             _rebuildPending = true;
@@ -801,6 +885,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>一覧へ登録し、L2 のコライダー供給者としての登録と、手ボーンの解決・Grab ロックの初期化を行う。</summary>
         protected override void Awake()
         {
             base.Awake();
@@ -830,38 +915,45 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>再構築の例外処理（LOG1）へ、このコントローラーの操作を渡す値型アダプタ。</summary>
         private struct CharaRebuildErrorHost : ISkirtRebuildErrorHost
         {
             private readonly SpcrSkirtCharaController _owner;
 
+            /// <summary>対象のコントローラーを指定して作成する。</summary>
             public CharaRebuildErrorHost(SpcrSkirtCharaController owner)
             {
                 _owner = owner;
             }
 
+            /// <summary>再構築の本体を実行する。</summary>
             public void RebuildNowCore()
             {
                 _owner.RebuildNowCore();
             }
 
+            /// <summary>エラーログを出力する。</summary>
             public void LogError(string message)
             {
                 SpcrSkirtPlugin.Log?.LogError(message);
             }
 
+            /// <summary>全インスタンスを安全に解放する。</summary>
             public void ReleaseAllSafe(bool restoreDynamicBones)
             {
                 _owner.ReleaseAllSafe(restoreDynamicBones);
             }
         }
 
+        /// <summary>直ちに再構築する。例外が発生した場合はログを出力し、全インスタンスを解放する。</summary>
         public void RebuildNow()
         {
-            // LOG1: [Rebuild] Rebuild failed: (distinct from [WeightCleanup] Apply failed:)
+            // LOG1: 失敗時は [Rebuild] Rebuild failed: を出力する（[WeightCleanup] Apply failed: とは区別する）。
             var host = new CharaRebuildErrorHost(this);
             SkirtFkLifecycleState.ExecuteRebuildWithCatch(ref host);
         }
 
+        /// <summary>設定から Include（トップス・ボトムス・アクセサリ）の状態を取り出す。設定が null なら全て対象とみなす。</summary>
         private static SkirtIncludeFlags CaptureIncludeFlags(SPCRSkirtConfig cfg)
         {
             return cfg != null
@@ -926,6 +1018,10 @@ namespace SPCRSkirt.Core
             _hasBuiltIncludeFlags = _instances.Count > 0;
         }
 
+        /// <summary>
+        /// 再構築の本体。無効時は全解放して終え、非表示・FK 中・アクセサリの準備待ちの間は構築を保留する。
+        /// 構築時は、検出 → インスタンスの Build → Grab の引き継ぎ → Weight Cleanup → L2 構築 → コライダー同期 → 初回 Settle の順に行う。
+        /// </summary>
         private void RebuildNowCore()
         {
             // P2-2: デバウンス窓で残留した遅延フレーム値を次回 ScheduleRebuild に持ち越さないよう、対でリセットする。
@@ -998,7 +1094,7 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            // MoreAccessories builds accessory slots asynchronously. Retry for up to 2 seconds before tearing anything down.
+            // MoreAccessories はアクセサリを非同期に構築するため、既存の実体を解放する前に最大 2 秒まで再試行する。
             if (HasUnreadyAccessorySlots())
             {
                 if (!_accessoryReadyWaitActive)
@@ -1017,7 +1113,7 @@ namespace SPCRSkirt.Core
             }
             _accessoryReadyWaitActive = false;
 
-            // Read the grab suppression only after the readiness retry, so an early return never loses it.
+            // 途中で return しても Grab の抑制要求を失わないよう、準備待ちの再試行を抜けてから読み取る。
             bool outfitRearm = _suppressGrabsOnNextRebuild;
             _suppressGrabsOnNextRebuild = false;
             bool suppressLiveRemap = _suppressLiveGrabRemapOnNextRebuild;
@@ -1134,28 +1230,37 @@ namespace SPCRSkirt.Core
             InitializeBoneWatchers();
         }
 
+        /// <summary>FK 休止・復帰の状態機械（FK2/R07）へ、このコントローラーの操作を渡す値型アダプタ。</summary>
         private struct CharaFkHost : ISkirtCharaFkHost
         {
             private readonly SpcrSkirtCharaController _owner;
 
+            /// <summary>対象のコントローラーを指定して作成する。</summary>
             public CharaFkHost(SpcrSkirtCharaController owner)
             {
                 _owner = owner;
             }
 
+            /// <summary>設定で SPCR が有効か。</summary>
             public bool IsConfigEnabled => _owner.IsConfigEnabled;
+            /// <summary>キャラの階層を走査できる状態か。</summary>
             public bool IsCharaHierarchyReadyForScan => _owner.IsCharaHierarchyReadyForScan();
+            /// <summary>再構築が表示時まで延期されているか。</summary>
             public bool IsRebuildDeferredUntilVisible => _owner._rebuildDeferredUntilVisible;
+            /// <summary>現在のインスタンス数。</summary>
             public int InstanceCount => _owner._instances.Count;
 
+            /// <summary>新規 Build がアクセサリの準備待ちで保留されているか。</summary>
             public bool IsFullBuildDeferredByAccessoryWait =>
                 _owner._rebuildPending && _owner._accessoryReadyWaitActive;
 
+            /// <summary>エラーログを出力する。</summary>
             public void LogError(string message)
             {
                 SpcrSkirtPlugin.Log?.LogError(message);
             }
 
+            /// <summary>FK 休止中のインスタンスが 1 つでもあるか。</summary>
             public bool HasAnyFkPausedInstance()
             {
                 for (int i = 0; i < _owner._instances.Count; i++)
@@ -1166,6 +1271,7 @@ namespace SPCRSkirt.Core
                 return false;
             }
 
+            /// <summary>未適用の Weight Cleanup 変更を持つインスタンスが 1 つでもあるか。</summary>
             public bool HasAnyPendingWeightCleanup()
             {
                 for (int i = 0; i < _owner._instances.Count; i++)
@@ -1176,6 +1282,7 @@ namespace SPCRSkirt.Core
                 return false;
             }
 
+            /// <summary>Grab のロックを解除し、全インスタンスの Grab スロットを消去する。</summary>
             public void ResetGrabLocksAndClearAllSlots()
             {
                 _owner.ResetGrabLocks();
@@ -1185,6 +1292,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            /// <summary>全インスタンスを FK 休止へ移す。</summary>
             public void EnterFkPauseAllInstances()
             {
                 for (int i = 0; i < _owner._instances.Count; i++)
@@ -1193,6 +1301,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            /// <summary>全インスタンスの FK 休止状態を冪等に更新する。</summary>
             public void RefreshFkPauseIdempotent()
             {
                 for (int i = 0; i < _owner._instances.Count; i++)
@@ -1201,6 +1310,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            /// <summary>全インスタンスが所有する DynamicBone を再停止する。</summary>
             public void ReapplyOwnedDynamicBonesDisableAll()
             {
                 for (int i = 0; i < _owner._instances.Count; i++)
@@ -1209,12 +1319,14 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            /// <summary>全インスタンスを解放し、再構築を表示時まで延期する。</summary>
             public void DeferResumeUntilVisible()
             {
                 _owner.ReleaseAllSafe(true);
                 _owner._rebuildDeferredUntilVisible = true;
             }
 
+            /// <summary>FK 解除由来の新規 Build を 1 回要求する。</summary>
             public void ExecuteSingleFullBuild()
             {
                 _owner._rebuildDeferredUntilVisible = false;
@@ -1223,27 +1335,32 @@ namespace SPCRSkirt.Core
                 _owner.RebuildNow();
             }
 
+            /// <summary>段階 1: 複製ボーンを再接続する。</summary>
             public void Step1ReconnectDetachedBones(int instanceIndex)
             {
                 _owner._instances[instanceIndex]?.ReconnectDetachedBonesForFkResume();
             }
 
+            /// <summary>段階 2: ジョブを初期化せずに設定を反映する。</summary>
             public void Step2ApplyConfigWithoutInit(int instanceIndex, bool forceRefreshConfig)
             {
                 _owner._instances[instanceIndex]?.ApplyConfigWithoutInitBeforeFkResume(_owner.Config, forceRefreshConfig);
             }
 
+            /// <summary>段階 3: 所有する DynamicBone を再停止する。</summary>
             public void Step3ReapplyOwnedDynamicBonesDisable(int instanceIndex)
             {
                 _owner._instances[instanceIndex]?.ReapplyOwnedDynamicBonesDisable();
             }
 
+            /// <summary>段階 4: Controller を起動する。成功時は true。</summary>
             public bool Step4TryActivateControllerOnce(int instanceIndex)
             {
                 var inst = _owner._instances[instanceIndex];
                 return inst != null && inst.TryActivateControllerForFkResume(_owner.Config);
             }
 
+            /// <summary>FK 復帰後のインスタンスが正常に稼働しているか。</summary>
             public bool IsInstanceActiveAfterFkResume(int instanceIndex)
             {
                 var inst = _owner._instances[instanceIndex];
@@ -1254,6 +1371,7 @@ namespace SPCRSkirt.Core
                     && inst.Controller.IsJobInitialized;
             }
 
+            /// <summary>復帰に失敗したインスタンスを解放し、一覧から取り除く。</summary>
             public void RollbackFailedInstanceOnFkResume(int instanceIndex)
             {
                 var inst = _owner._instances[instanceIndex];
@@ -1265,6 +1383,7 @@ namespace SPCRSkirt.Core
                 _owner._instances.RemoveAt(instanceIndex);
             }
 
+            /// <summary>復帰失敗後の再構築を 1 フレーム後に予約する。</summary>
             public void ScheduleFallbackRebuildAfterResumeFailure()
             {
                 _owner.ResetGrabLocks();
@@ -1273,6 +1392,7 @@ namespace SPCRSkirt.Core
                 _owner.ScheduleRebuild(1);
             }
 
+            /// <summary>段階 5: 全 L2 変形を破棄し、キャラ全体の Weight Cleanup を優先度順に適用する。</summary>
             public void Step5ApplyCharacterWeightCleanupByPriority()
             {
                 try
@@ -1290,6 +1410,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            /// <summary>段階 6: L2 を優先度順に再開または再構築し、コライダーを同期する。</summary>
             public void Step6ResumeOrRebuildLayer2ByPriority(bool forceRebuildDeformers)
             {
                 for (int priority = 3; priority >= 1; priority--)
@@ -1311,6 +1432,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Studio のスカート FK の切り替え通知を受け、全インスタンスを休止または復帰させる（FK1/FK2/R07）。</summary>
         public void OnStudioSkirtFkChanged(bool active)
         {
             IsStudioSkirtFkActive = active;
@@ -1321,6 +1443,7 @@ namespace SPCRSkirt.Core
             SkirtFkLifecycleState.HandleStudioSkirtFkNotification(ref _fkLifecycle, ref host, active);
         }
 
+        /// <summary>全インスタンスをワープさせ、L2 の変形残差を消去する。FK 中は何もしない。</summary>
         public void WarpAll()
         {
             if (EnsureStudioFkStateCurrent()) return;
@@ -1330,6 +1453,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>全インスタンスを現在の姿勢で落ち着かせる（Settle）。FK 中は何もしない。</summary>
         public void SettleAll()
         {
             if (EnsureStudioFkStateCurrent()) return;
@@ -1339,6 +1463,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>全インスタンスの物理をリセットする。FK 中は何もしない。</summary>
         public void ResetAllPhysics()
         {
             if (EnsureStudioFkStateCurrent()) return;
@@ -1348,12 +1473,14 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 0 が有効か。</summary>
         public bool Grab0Enabled
         {
             get { var slot = GetGrabSlot(0); return slot != null && slot.Enabled; }
             set { var slot = GetGrabSlot(0); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
+        /// <summary>Grab スロット 0 の強さ（0..1 に制限）。</summary>
         public float Grab0Weight
         {
             get { var slot = GetGrabSlot(0); return slot != null ? slot.Weight : 0f; }
@@ -1368,6 +1495,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 0 で掴む位置の深度比（0..1 に制限）。スロットがなければ 0.85 を返す。</summary>
         public float Grab0Depth
         {
             get { var slot = GetGrabSlot(0); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1382,6 +1510,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 0 のターゲットからのオフセット（各軸 ±0.30 に制限）。</summary>
         public Vector3 Grab0Offset
         {
             get
@@ -1410,12 +1539,14 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 1 が有効か。</summary>
         public bool Grab1Enabled
         {
             get { var slot = GetGrabSlot(1); return slot != null && slot.Enabled; }
             set { var slot = GetGrabSlot(1); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
+        /// <summary>Grab スロット 1 の強さ（0..1 に制限）。</summary>
         public float Grab1Weight
         {
             get { var slot = GetGrabSlot(1); return slot != null ? slot.Weight : 0f; }
@@ -1430,6 +1561,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 1 で掴む位置の深度比（0..1 に制限）。スロットがなければ 0.85 を返す。</summary>
         public float Grab1Depth
         {
             get { var slot = GetGrabSlot(1); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1444,6 +1576,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 1 のターゲットからのオフセット（各軸 ±0.30 に制限）。</summary>
         public Vector3 Grab1Offset
         {
             get
@@ -1472,12 +1605,14 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 2 が有効か。</summary>
         public bool Grab2Enabled
         {
             get { var slot = GetGrabSlot(2); return slot != null && slot.Enabled; }
             set { var slot = GetGrabSlot(2); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
+        /// <summary>Grab スロット 2 の強さ（0..1 に制限）。</summary>
         public float Grab2Weight
         {
             get { var slot = GetGrabSlot(2); return slot != null ? slot.Weight : 0f; }
@@ -1492,6 +1627,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 2 で掴む位置の深度比（0..1 に制限）。スロットがなければ 0.85 を返す。</summary>
         public float Grab2Depth
         {
             get { var slot = GetGrabSlot(2); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1506,6 +1642,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 2 のターゲットからのオフセット（各軸 ±0.30 に制限）。</summary>
         public Vector3 Grab2Offset
         {
             get
@@ -1534,12 +1671,14 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 3 が有効か。</summary>
         public bool Grab3Enabled
         {
             get { var slot = GetGrabSlot(3); return slot != null && slot.Enabled; }
             set { var slot = GetGrabSlot(3); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
+        /// <summary>Grab スロット 3 の強さ（0..1 に制限）。</summary>
         public float Grab3Weight
         {
             get { var slot = GetGrabSlot(3); return slot != null ? slot.Weight : 0f; }
@@ -1554,6 +1693,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 3 で掴む位置の深度比（0..1 に制限）。スロットがなければ 0.85 を返す。</summary>
         public float Grab3Depth
         {
             get { var slot = GetGrabSlot(3); return slot != null ? slot.DepthRatio : 0.85f; }
@@ -1568,6 +1708,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab スロット 3 のターゲットからのオフセット（各軸 ±0.30 に制限）。</summary>
         public Vector3 Grab3Offset
         {
             get
@@ -1596,6 +1737,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の風力。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public Vector3 TimelineWindForce
         {
             get { var wind = Config.WindForce; return wind != null ? wind.ToVector3() : Vector3.zero; }
@@ -1620,6 +1762,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の重力。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public Vector3 TimelineGravity
         {
             get { var gravity = Config.Gravity; return gravity != null ? gravity.ToVector3() : Vector3.zero; }
@@ -1644,6 +1787,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用のアニメーションへのブレンド率（0..1 に制限）。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public float TimelineBlendRatio
         {
             get { return Config.BlendRatio; }
@@ -1661,6 +1805,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の Surface Deform（L2）の有効状態。変更時は稼働中のインスタンスへ設定を反映し直す。</summary>
         public bool TimelineSurfaceDeformEnabled
         {
             get { return Config.EnableSurfaceDeform; }
@@ -1678,6 +1823,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の Surface Deform の最大変位（0.005..0.08 に制限）。全インスタンスへ反映する。</summary>
         public float TimelineSurfaceDeformMaxOffset
         {
             get { return Config.SurfaceDeformMaxOffset; }
@@ -1691,6 +1837,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の Surface Deform の余白（0..0.015 に制限）。全インスタンスへ反映する。</summary>
         public float TimelineSurfaceDeformMargin
         {
             get { return Config.SurfaceDeformMargin; }
@@ -1704,6 +1851,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の横方向の伸び剛性（0..1 に制限）。非有限値は 0.65 とみなす。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public float TimelineHorizontalTension
         {
             get { return Config.HorizontalTension; }
@@ -1721,6 +1869,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の横方向の縮み剛性（0..1 に制限）。非有限値は 0.45 とみなす。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public float TimelineHorizontalCompression
         {
             get { return Config.HorizontalCompression; }
@@ -1738,6 +1887,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の擬似波の振幅。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public float TimelineFakeWavePower
         {
             get { return Config.FakeWavePower; }
@@ -1754,6 +1904,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Timeline / GCT 用の擬似波の速さ。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
         public float TimelineFakeWaveSpeed
         {
             get { return Config.FakeWaveSpeed; }
@@ -1770,11 +1921,7 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>
-        /// Timeline 補間を「指定グループに属するインスタンス」へだけ反映する（ISSUE-004 / 6.3）。
-        /// 遅延 CustomPhysics を生成せず、ランタイム値のみを更新する（F3 反映）。
-        /// groupId が空文字のときは既定グループ（"skirt"）として扱う。
-        /// </summary>
+        /// <summary>グループ ID が null または空文字なら、既定グループ（"skirt"）の ID に置き換える。</summary>
         private void ResolveTimelineGroupId(ref string groupId)
         {
             if (string.IsNullOrEmpty(groupId)) groupId = PhysicsGroupIds.Default;
@@ -1814,6 +1961,10 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>
+        /// グループ指定の Timeline ベクトル値（風力・重力）を読み出す。
+        /// 参照順は <see cref="TryGetTimelineGroupFloat"/> と同じ。
+        /// </summary>
         public bool TryGetTimelineGroupVector(string groupId, string paramId, out Vector3 value)
         {
             value = Vector3.zero;
@@ -1838,6 +1989,11 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>
+        /// Timeline 補間を「指定グループに属するインスタンス」へだけ反映する（ISSUE-004 / 6.3）。
+        /// 遅延 CustomPhysics を生成せず、ランタイム値のみを更新する（F3 反映）。
+        /// groupId が空文字のときは既定グループ（"skirt"）として扱う。
+        /// </summary>
         public void ApplyTimelineGroupFloat(string groupId, string paramId, float value)
         {
             ResolveTimelineGroupId(ref groupId);
@@ -1873,6 +2029,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary><see cref="ApplyTimelineGroupFloat"/> のベクトル版。風力・重力のランタイム値だけを更新する。</summary>
         public void ApplyTimelineGroupVector(string groupId, string paramId, Vector3 value)
         {
             ResolveTimelineGroupId(ref groupId);
@@ -1917,6 +2074,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Grab 解決用の作業配列を、指定したインスタンス数とアンカー数が入る大きさまで拡張する。</summary>
         private void EnsureGrabScratchCapacity(int n, int anchors)
         {
             if (_grabInstanceViewsScratch.Length < n)
@@ -1930,6 +2088,10 @@ namespace SPCRSkirt.Core
                 _grabAnchorViewsScratch = new SkirtGrabAnchorView[Math.Max(anchors, _grabAnchorViewsScratch.Length * 2)];
         }
 
+        /// <summary>全インスタンスの Grab 判定用情報を作業配列へ書き込む。</summary>
+        /// <param name="computeNearest">Grab を許可したインスタンスで、目標に最も近いポイントも求めるか。</param>
+        /// <param name="worldTarget">最近点の探索に使うワールド座標。</param>
+        /// <returns>書き込んだ件数（インスタンス数）。</returns>
         private int PopulateGrabInstanceViewsScratch(bool computeNearest, Vector3 worldTarget)
         {
             int n = _instances.Count;
@@ -1973,6 +2135,7 @@ namespace SPCRSkirt.Core
             return n;
         }
 
+        /// <summary>null を除いたアンカーを作業配列へ書き込み、その件数を返す。</summary>
         private int PopulateGrabAnchorViewsScratch(List<GrabInstanceAnchor> anchors)
         {
             if (anchors == null || anchors.Count == 0) return 0;
@@ -1993,6 +2156,13 @@ namespace SPCRSkirt.Core
             return valid;
         }
 
+        /// <summary>
+        /// Grab スロットを代表するインスタンスを、設定を変更せずに選ぶ（UI 表示・入力検査・診断用）。
+        /// </summary>
+        /// <param name="slotIndex">Grab スロットの番号。</param>
+        /// <param name="representative">選ばれたインスタンス。選べなければ null。</param>
+        /// <param name="reason">選べなかった理由。</param>
+        /// <param name="overrideChainIndex">設定値の代わりに使うチェーン番号。省略時は設定値を使う。</param>
         private bool TrySelectSlotRepresentativeInstance(
             int slotIndex,
             out SkirtSpcrInstance representative,
@@ -2143,10 +2313,14 @@ namespace SPCRSkirt.Core
                    Studio.Studio.Instance.dicObjectCtrl.ContainsKey(slot.TargetObjectKey);
         }
 
+        /// <summary>片手分の手・指ボーン。</summary>
         private struct HandBoneSet
         {
+            /// <summary>親指先のボーン。</summary>
             public Transform ThumbTip;
+            /// <summary>人差し指先のボーン。</summary>
             public Transform IndexTip;
+            /// <summary>手のボーン。</summary>
             public Transform Hand;
         }
 
@@ -2175,7 +2349,7 @@ namespace SPCRSkirt.Core
                 if (tr == null) continue;
                 switch (tr.name)
                 {
-                // Left: cf 最優先、cm は cf 未設定時のフォールバック。a_n は走査後にまとめて判定。
+                // 左: cf 最優先、cm は cf 未設定時のフォールバック。a_n は走査後にまとめて判定。
                 case "cf_j_thumb03_L": left.ThumbTip = tr; break;
                 case "cm_j_thumb03_L": if (left.ThumbTip == null) left.ThumbTip = tr; break;
                 case "cf_j_index03_L": left.IndexTip = tr; break;
@@ -2183,7 +2357,7 @@ namespace SPCRSkirt.Core
                 case "cf_j_hand_L": left.Hand = tr; break;
                 case "cm_j_hand_L": if (left.Hand == null) left.Hand = tr; break;
                 case "a_n_hand_L": aNLeftHand = tr; break;
-                // Right
+                // 右
                 case "cf_j_thumb03_R": right.ThumbTip = tr; break;
                 case "cm_j_thumb03_R": if (right.ThumbTip == null) right.ThumbTip = tr; break;
                 case "cf_j_index03_R": right.IndexTip = tr; break;
@@ -2202,6 +2376,7 @@ namespace SPCRSkirt.Core
                    left.IndexTip != null || right.IndexTip != null;
         }
 
+        /// <summary>未解決、または素体が差し替えられた場合だけ、自キャラの手ボーンを解決し直す。</summary>
         private void EnsureGrabBonesResolvedIfNeeded()
         {
             if (ChaControl == null) return;
@@ -2211,6 +2386,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>自キャラの左右の手・指ボーンを解決して保持する。素体が未生成なら未解決のままにする。</summary>
         private void ResolveGrabBones()
         {
             _grabLeftThumb = null;
@@ -2246,6 +2422,7 @@ namespace SPCRSkirt.Core
             _slotRefreshState.GrabBonesDirty = false;
         }
 
+        /// <summary>掴み位置と、その向きの基準を求める。親指と人差し指があれば両者の中点と人差し指、なければ手のボーンを使う。</summary>
         private static bool ComputeHandTarget(Transform thumb, Transform index, Transform hand, out Vector3 target, out Transform basis)
         {
             if (thumb != null && index != null)
@@ -2265,6 +2442,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>ターゲット種別に応じて、オフセットを加える前の掴み位置と向きの基準を求める。</summary>
         private bool TryGetGrabTarget(int slotIndex, SkirtGrabSlotConfig cfg, SkirtGrabTargetType targetType, out Vector3 target, out Transform basis)
         {
             target = Vector3.zero;
@@ -2461,6 +2639,7 @@ namespace SPCRSkirt.Core
             return ComputeHandTarget(thumb, index, rep, out target, out basis);
         }
 
+        /// <summary>全 Grab スロットの再アーム待ち・目標位置・対象ポイントを更新し、結果を各インスタンスへ適用する。</summary>
         private void UpdateGrabTargets()
         {
             var slots = Config.GrabSlots;
@@ -2525,6 +2704,7 @@ namespace SPCRSkirt.Core
             ApplyGrabSlots();
         }
 
+        /// <summary>現在の目標位置に最も近いポイントを選び、Grab スロットの設定へ確定する。成功時は true。</summary>
         public bool PickGrabSlot(int slotIndex)
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
@@ -2538,6 +2718,7 @@ namespace SPCRSkirt.Core
             return TryCommitGrabPick(slotIndex, slot, instCount);
         }
 
+        /// <summary>ローカルオフセットを加えた掴み位置を求める。オフセットは向きの基準に合わせて回転させる。</summary>
         private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target)
         {
             if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out Transform basis)) return false;
@@ -2549,6 +2730,7 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>目標に最も近いポイントの探索が必要か。Auto の場合と、手動指定でも Pick の記録がない場合に true。</summary>
         private static bool NeedsNearestGrab(SkirtGrabSlotConfig slot, int chain)
         {
             return chain == SkirtGrabMath.AutoChainIndex ||
@@ -2573,6 +2755,10 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>
+        /// Grab スロットの対象グループと、各インスタンスで掴むポイントを決める。
+        /// 手動指定ではチェーン番号と深度比から毎回求め、Auto では最初に選んだ最近点を有効な間は維持する。
+        /// </summary>
         private bool TryResolveGrabSlot(int slot, SkirtGrabSlotConfig cfg, Vector3 target)
         {
             if (!SkirtGrabMath.IsAutoChainIndex(cfg.ChainIndex))
@@ -2713,6 +2899,7 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>再構築の前後で Grab を対応付けるため、各インスタンスのスロットキーと元のチェーン根元を採取する。</summary>
         private List<SkirtLiveInstanceDescriptor<Transform>> BuildLiveInstanceDescriptors()
         {
             var list = new List<SkirtLiveInstanceDescriptor<Transform>>(_instances.Count);
@@ -2735,6 +2922,7 @@ namespace SPCRSkirt.Core
             return list;
         }
 
+        /// <summary>スロット設定を、再構築をまたぐ対応付けに使う状態へ複製する。</summary>
         private static SkirtLiveGrabSlotState ToLiveGrabSlotState(SkirtGrabSlotConfig slot)
         {
             var state = new SkirtLiveGrabSlotState
@@ -2763,6 +2951,7 @@ namespace SPCRSkirt.Core
             return state;
         }
 
+        /// <summary>再構築前の各 Grab スロットについて、元のチェーンとの対応を採取する。有効なものがなければ null を返す。</summary>
         private SkirtLiveGrabSlotSnapshot<Transform>[] CaptureLiveGrabSnapshotsFromCurrentInstances()
         {
             if (_instances.Count == 0 || _config == null || _config.GrabSlots == null) return null;
@@ -2787,6 +2976,10 @@ namespace SPCRSkirt.Core
             return any ? snaps : null;
         }
 
+        /// <summary>
+        /// 再構築前に採取した対応をもとに、Grab スロットのチェーン番号とアンカーを新しいインスタンスへ引き継ぐ。
+        /// 対応を特定できないスロットは、再 Pick が必要な状態にする。
+        /// </summary>
         private void ApplyLiveGrabRemapAfterBuild(SkirtLiveGrabSlotSnapshot<Transform>[] snapshots)
         {
             if (snapshots == null || _instances.Count == 0 || Config.GrabSlots == null) return;
@@ -2831,6 +3024,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>解決済みの Grab スロットを各インスタンスへ適用し、対象外のスロットは消去する。</summary>
         private void ApplyGrabSlots()
         {
             var slots = Config.GrabSlots;
@@ -2864,7 +3058,7 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>スロットの実効対象グループ ID（明示指定 > ランタイム解決 > 空）。</summary>
+        /// <summary>スロットの実効対象グループ ID（明示指定 &gt; ランタイム解決 &gt; null）。</summary>
         private string GetResolvedGroupId(int slotIndex, SkirtGrabSlotConfig slot)
         {
             if (slot != null && !string.IsNullOrEmpty(slot.TargetGroupId)) return slot.TargetGroupId;
@@ -2876,6 +3070,7 @@ namespace SPCRSkirt.Core
             return null;
         }
 
+        /// <summary>有効な全コントローラーの 1 フレーム分の更新を実行し、更新した件数を返す。</summary>
         internal static int TickAllLateUpdate()
         {
             int count = 0;
@@ -2890,6 +3085,7 @@ namespace SPCRSkirt.Core
             return count;
         }
 
+        /// <summary>L1 物理の計算後に、解決済みの Grab 位置を全インスタンスの L2 変形へ渡す。</summary>
         internal static void SyncAllResolvedGrabs()
         {
             for (int i = AllControllers.Count - 1; i >= 0; --i)
@@ -2901,6 +3097,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>1 フレーム分の更新。予約された再構築と表示時まで延期した再構築を処理した後、Grab・コライダーの更新、または停止中の再アーム解除を行う。</summary>
         internal void TickLateUpdate()
         {
             if (_rebuildPending)
@@ -2968,6 +3165,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>予約枠の不足で保留していたメッシュ複製を、空きができた時点で優先度順に再試行する。Weight Cleanup の保留があれば全インスタンスを作り直す。</summary>
         private void RetryPendingMeshReservationsIfSlotAvailable()
         {
             bool anyWeightRetry = false;
@@ -3051,6 +3249,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>親ボーンと体型ボーンの監視を消去する。</summary>
         private void ClearBoneWatchers()
         {
             _watchedSkirtParents.Clear();
@@ -3062,6 +3261,7 @@ namespace SPCRSkirt.Core
             _bodyShapeCheckCounter = 0;
         }
 
+        /// <summary>スカートの親ボーンと体型ボーンを監視対象にし、現在のスケールと位置を基準値として記録する。</summary>
         private void InitializeBoneWatchers()
         {
             ClearBoneWatchers();
@@ -3111,6 +3311,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>親ボーンの変化を毎フレーム検知して拘束長の更新を要求し、体型ボーンの変化を 8 フレームごとに検知してコライダーを再フィットする。</summary>
         private void TrackParentBoneEdits()
         {
             bool skirtParentsChanged = false;
@@ -3167,6 +3368,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>このキャラの検出結果・物理・Grab・コライダー・L2 の状態をまとめ、ログと <c>SPCRSkirt/diagnostics.txt</c> へ出力する。</summary>
         public void DumpDiagnosticsToLog()
         {
             if (ChaControl == null) return;
@@ -3414,6 +3616,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>キャラのリロード時に旧状態とコライダープールを破棄し、必要なら衣装の ExtData から設定を読み直して再構築を予約する。</summary>
         protected override void OnReload(GameMode currentGameMode, bool maintainState)
         {
             OnOutfitWillChange(false);
@@ -3436,6 +3639,7 @@ namespace SPCRSkirt.Core
             ScheduleRebuild(2);
         }
 
+        /// <summary>コーデの読込時に旧状態を破棄し、必要なら衣装の ExtData から設定を読み直して再構築を予約する。</summary>
         protected override void OnCoordinateBeingLoaded(ChaFileCoordinate coordinate, bool maintainState)
         {
             OnOutfitWillChange(false);
@@ -3446,16 +3650,19 @@ namespace SPCRSkirt.Core
             ScheduleRebuild(2);
         }
 
+        /// <summary>カードの保存前に、現在の設定を衣装の ExtData へ保存する。</summary>
         protected override void OnCardBeingSaved(GameMode currentGameMode)
         {
             SaveConfigToClothesExtData();
         }
 
+        /// <summary>コーデの保存前に、現在の設定を保存対象のコーデの ExtData へ保存する。</summary>
         protected override void OnCoordinateBeingSaved(ChaFileCoordinate coordinate)
         {
             if (coordinate != null) SaveConfigToClothesExtData(coordinate);
         }
 
+        /// <summary>一覧と L2 の供給者登録から外し、全インスタンスとコライダープールを破棄する。</summary>
         protected override void OnDestroy()
         {
             Outfit.Change();
@@ -3472,6 +3679,10 @@ namespace SPCRSkirt.Core
             base.OnDestroy();
         }
 
+        /// <summary>
+        /// 衣装の ExtData から設定を読み込み、孤立した外部 Grab 参照を無効化する。
+        /// 読み取れない場合は理由を警告して既定設定を使う。元の ExtData はここでは変更しない。
+        /// </summary>
         private void LoadConfigFromClothesExtData()
         {
             if (ChaControl == null || ChaControl.nowCoordinate == null) return;
@@ -3501,18 +3712,26 @@ namespace SPCRSkirt.Core
             _hasModifiedData = false;
         }
 
+        /// <summary>保存データ側で現在のコーデに対応する衣装を返す。なければ null。</summary>
         private ChaFileClothes CurrentSlotClothes()
         {
             if (ChaFileControl == null || ChaFileControl.status == null) return null;
             return SkirtPersistenceGuard.Slot(ChaFileControl.coordinate, ChaFileControl.status.coordinateType)?.clothes;
         }
 
+        /// <summary>保存・読込で問題があった場合だけ警告を出力する。</summary>
         private static void ReportSave(string label, string problem)
         {
             if (problem != null)
                 SpcrSkirtPlugin.Log?.LogWarning($"[SPCRSkirt {label}] {problem}");
         }
 
+        /// <summary>
+        /// 設定を衣装の ExtData へ保存する。変更がなく SPCR も無効なら書き込まない。
+        /// 非対応・破損した既存データは、手動操作による有効な上書き許可がない限り維持する。
+        /// </summary>
+        /// <param name="targetCoord">保存先のコーデ。null なら現在の衣装と、保存データ側の現在のコーデの両方へ保存する。</param>
+        /// <param name="edit">手動操作時に発行した上書き許可。不要なら null。</param>
         private void SaveConfigToClothesExtData(ChaFileCoordinate targetCoord = null, ClothesPersistence edit = null)
         {
             bool single = targetCoord != null;
