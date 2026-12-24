@@ -4,25 +4,43 @@ using SPCRSkirt.Compat;
 
 namespace SPCRSkirt.Deform
 {
+    /// <summary>
+    /// メッシュ変形用の軽量な並列実行プール。
+    /// 常駐ワーカーと呼び出し元スレッドで範囲を分割処理し、完了まで呼び出し元を待たせる。
+    /// </summary>
     public static class SkirtDeformParallel
     {
+        /// <summary>全ワーカーが共有する実行中ジョブの状態。1 つのインスタンスを使い回す。</summary>
         private sealed class Job
         {
+            /// <summary>範囲 <c>[start, end)</c> を処理するデリゲート。</summary>
             public Action<int, int> Body;
+            /// <summary>処理する要素の総数。</summary>
             public int Count;
+            /// <summary>1 チャンクの要素数。</summary>
             public int ChunkSize;
+            /// <summary>次に取り出すチャンクの開始位置。先頭チャンクは呼び出し元スレッドが処理する。</summary>
             public int Next;
+            /// <summary>完了を報告していないワーカー数。</summary>
             public int Pending;
+            /// <summary>ジョブを発行するたびに増える番号。</summary>
             public int Generation;
+            /// <summary>実行中か。</summary>
             public volatile bool Active;
+            /// <summary>ワーカーで発生した例外。</summary>
             public Exception Error;
+            /// <summary>全ワーカーの完了を呼び出し元へ通知するイベント。</summary>
             public readonly CompatResetEvent Done = new CompatResetEvent(false);
         }
 
+        /// <summary>常駐ワーカースレッドと起床用イベント。</summary>
         private sealed class Worker
         {
+            /// <summary>ワーカースレッド。</summary>
             public Thread Thread;
+            /// <summary>起床用イベント。</summary>
             public AutoResetEvent Wake;
+            /// <summary>完了を報告済みのジョブ番号。停止時の二重報告を防ぐ。</summary>
             public int ReportedGeneration;
         }
 
@@ -33,9 +51,12 @@ namespace SPCRSkirt.Deform
         private static int _workerCount;
         private static volatile bool _isShutdown;
 
+        /// <summary>並列実行を有効にするか。false の場合は呼び出し元スレッドだけで処理する。</summary>
         public static bool Enabled = true;
+        /// <summary>自動分割時の最小チャンクサイズ。要素数がこの 2 倍未満なら並列化しない。</summary>
         public static int MinChunkSize = 32;
 
+        /// <summary>ワーカースレッド数（呼び出し元スレッドは含まない）。未初期化の場合はここで初期化する。</summary>
         public static int WorkerCount
         {
             get
@@ -45,11 +66,19 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>チャンクサイズを自動決定して <c>[0, count)</c> を並列処理する。</summary>
         public static void RunRange(int count, Action<int, int> body)
         {
             RunRange(count, -1, body);
         }
 
+        /// <summary>
+        /// <c>[0, count)</c> をチャンクに分割して並列処理し、全体の完了を待つ。
+        /// 並列化の条件を満たさない場合は、呼び出し元スレッドで一括処理する。並列実行中に発生した例外は、完了を待ってから <see cref="InvalidOperationException"/> として送出する。
+        /// </summary>
+        /// <param name="count">処理する要素数。</param>
+        /// <param name="chunkSize">1 チャンクの要素数。0 以下なら自動決定する。</param>
+        /// <param name="body">範囲 <c>[start, end)</c> を処理するデリゲート。</param>
         public static void RunRange(int count, int chunkSize, Action<int, int> body)
         {
             if (body == null) return;
@@ -124,6 +153,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// ワーカーを停止し、起床用イベントを解放する。以後の実行は呼び出し元スレッドだけで行う。
+        /// 各スレッドの終了は最大 500 ms 待ち、終了しなかったワーカーのイベントは解放しない。
+        /// </summary>
         public static void Shutdown()
         {
             Worker[] workersToStop;
@@ -165,6 +198,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>初回利用時にワーカーを起動する。ワーカー数は論理プロセッサ数 - 4 を 0..3 に制限した値とする。</summary>
         private static void EnsureInitialized()
         {
             if (_workers != null || _isShutdown) return;
@@ -198,6 +232,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// ワーカーの本体。起床のたびに共有ジョブからチャンクを取り出して処理し、最後のワーカーが完了を通知する。
+        /// 例外が発生した場合は残りのチャンクの取得を打ち切る。停止時は、実行中のジョブに未報告であれば完了だけを報告して終了する。
+        /// </summary>
         private static void WorkerLoop(object state)
         {
             var worker = (Worker)state;

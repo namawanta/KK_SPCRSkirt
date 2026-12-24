@@ -3,12 +3,17 @@ using System.Collections.Generic;
 
 namespace SPCRSkirt.Deform
 {
+    /// <summary>Unity に依存しない 3 次元ベクトル（<c>float</c> 3 成分）。</summary>
     public struct Vec3f
     {
+        /// <summary>X 成分。</summary>
         public float X;
+        /// <summary>Y 成分。</summary>
         public float Y;
+        /// <summary>Z 成分。</summary>
         public float Z;
 
+        /// <summary>3 成分を指定して生成する。</summary>
         public Vec3f(float x, float y, float z)
         {
             X = x;
@@ -16,17 +21,22 @@ namespace SPCRSkirt.Deform
             Z = z;
         }
 
+        /// <summary>零ベクトル。</summary>
         public static Vec3f Zero { get { return new Vec3f(0f, 0f, 0f); } }
 
+        /// <summary>長さの 2 乗。</summary>
         public float SqrMagnitude { get { return X * X + Y * Y + Z * Z; } }
 
+        /// <summary>長さ。</summary>
         public float Magnitude { get { return (float)Math.Sqrt(SqrMagnitude); } }
 
+        /// <summary>内積。</summary>
         public static float Dot(Vec3f a, Vec3f b)
         {
             return a.X * b.X + a.Y * b.Y + a.Z * b.Z;
         }
 
+        /// <summary>外積 <c>a × b</c>。</summary>
         public static Vec3f Cross(Vec3f a, Vec3f b)
         {
             return new Vec3f(
@@ -35,39 +45,50 @@ namespace SPCRSkirt.Deform
                 a.X * b.Y - a.Y * b.X);
         }
 
+        /// <summary>成分ごとの和。</summary>
         public static Vec3f operator +(Vec3f a, Vec3f b)
         {
             return new Vec3f(a.X + b.X, a.Y + b.Y, a.Z + b.Z);
         }
 
+        /// <summary>成分ごとの差。</summary>
         public static Vec3f operator -(Vec3f a, Vec3f b)
         {
             return new Vec3f(a.X - b.X, a.Y - b.Y, a.Z - b.Z);
         }
 
+        /// <summary>符号を反転したベクトル。</summary>
         public static Vec3f operator -(Vec3f a)
         {
             return new Vec3f(-a.X, -a.Y, -a.Z);
         }
 
+        /// <summary>スカラー倍。</summary>
         public static Vec3f operator *(Vec3f a, float s)
         {
             return new Vec3f(a.X * s, a.Y * s, a.Z * s);
         }
 
+        /// <summary>スカラー倍（左から掛ける形）。</summary>
         public static Vec3f operator *(float s, Vec3f a)
         {
             return new Vec3f(a.X * s, a.Y * s, a.Z * s);
         }
 
+        /// <summary>スカラー除算。0 除算の検査は行わない。</summary>
         public static Vec3f operator /(Vec3f a, float s)
         {
             return new Vec3f(a.X / s, a.Y / s, a.Z / s);
         }
     }
 
+    /// <summary>
+    /// 第 2 層（L2）メッシュ変形の純 C# 計算ロジック。
+    /// sdRoundCone による押し出し、隣接グラフと平滑化、逆スキニング、法線・接線の補正、BlendShape フレームの補間、裏地ペアの検出などをまとめる。
+    /// </summary>
     public static class SkirtSurfaceSolver
     {
+        /// <summary>悪条件の逆スキニングで使う Tikhonov 正則化係数 λ。</summary>
         public const float TikhonovLambda = 0.05f;
 
         private const float MinAxisNorm = 0.05f;
@@ -75,6 +96,7 @@ namespace SPCRSkirt.Deform
         private const float AxisEpsilon = 1e-16f;
         private const float DegenerateEpsilon = 1e-12f;
 
+        /// <summary>全成分が有限値（NaN / Infinity でない）か。</summary>
         public static bool IsFinite(Vec3f v)
         {
             return !float.IsNaN(v.X) && !float.IsInfinity(v.X)
@@ -92,6 +114,7 @@ namespace SPCRSkirt.Deform
             return Vec3f.Cross(a, b);
         }
 
+        /// <summary>正規化する。長さがほぼ 0 の場合は零ベクトルを返す。</summary>
         public static Vec3f Normalize(Vec3f v)
         {
             float len = v.Magnitude;
@@ -99,6 +122,7 @@ namespace SPCRSkirt.Deform
             return v / len;
         }
 
+        /// <summary><paramref name="v"/> に直交する単位ベクトルを 1 つ返す。</summary>
         public static Vec3f OrthogonalUnit(Vec3f v)
         {
             Vec3f helper = Math.Abs(v.X) < 0.9f ? new Vec3f(1f, 0f, 0f) : new Vec3f(0f, 1f, 0f);
@@ -106,6 +130,7 @@ namespace SPCRSkirt.Deform
             return Normalize(u);
         }
 
+        /// <summary>点 <paramref name="p"/> から丸み付き円錐（sdRoundCone）表面までの符号付き距離を返す。内側は負。</summary>
         public static float SdRoundCone(Vec3f p, Vec3f a, Vec3f b, float r1, float r2)
         {
             float distance;
@@ -115,6 +140,18 @@ namespace SPCRSkirt.Deform
             return distance;
         }
 
+        /// <summary>
+        /// 点 <paramref name="p"/> と丸み付き円錐（sdRoundCone）の符号付き距離・外向き法線・軸上の基準点を求める。
+        /// 両端がほぼ一致する場合や、一方の球が他方を包含する場合は、単一の球として扱う。
+        /// </summary>
+        /// <param name="p">判定する点。</param>
+        /// <param name="a">始点側の球の中心。</param>
+        /// <param name="b">終点側の球の中心。</param>
+        /// <param name="r1">始点側の半径。</param>
+        /// <param name="r2">終点側の半径。</param>
+        /// <param name="distance">符号付き距離（内側は負）。</param>
+        /// <param name="normal">外向きの単位法線。</param>
+        /// <param name="closest">軸上の基準点。端の球の領域では球の中心、側面の領域では軸への射影点となり、表面上の点ではない。</param>
         public static void SdRoundCone(
             Vec3f p,
             Vec3f a,
@@ -194,6 +231,7 @@ namespace SPCRSkirt.Deform
             normal = nLen > DegenerateEpsilon ? n / nLen : vHat;
         }
 
+        /// <summary>球の中心から外向きの法線と、球面までの符号付き距離を求める。点が中心とほぼ一致する場合の法線は +Y とする。</summary>
         private static void OutwardFromPoint(Vec3f p, Vec3f center, float radius, out float distance, out Vec3f normal)
         {
             Vec3f d = p - center;
@@ -202,6 +240,10 @@ namespace SPCRSkirt.Deform
             normal = len > ConeEpsilon ? d / len : new Vec3f(0f, 1f, 0f);
         }
 
+        /// <summary>
+        /// コライダー表面から <paramref name="margin"/> だけ離れるように、コライダーの外向き法線方向へ押し出す変位を求める。
+        /// 押し出し量は <paramref name="maxOffset"/> で制限した後に <paramref name="softWeight"/> を掛ける。接触していない場合は零ベクトル。
+        /// </summary>
         public static Vec3f ComputeSurfacePush(
             Vec3f p,
             Vec3f head,
@@ -228,6 +270,10 @@ namespace SPCRSkirt.Deform
             return normal * push;
         }
 
+        /// <summary>
+        /// 布の外側にあるコライダーだけを対象に、布の外向き法線と逆の方向（内側）へへこませる変位を求める。
+        /// 押し出し量の制限と重みの扱いは <see cref="ComputeSurfacePush"/> と同じ。
+        /// </summary>
         public static Vec3f ComputeOneSidedPush(
             Vec3f p,
             Vec3f outwardNormal,
@@ -248,9 +294,9 @@ namespace SPCRSkirt.Deform
 
             if (distance >= margin) return Vec3f.Zero;
 
-            // Only dent from the outer side. When the hand/forearm has crossed the
-            // cloth plane (normal points outward), do not drag the cloth around to
-            // the far side: that inflates loose dresses when an arm rests inside.
+            // 外側からのへこみだけを許可する。手や前腕が布の面を通り抜けている場合
+            // （法線が外を向く場合）は、布を反対側まで引きずらない。引きずると、
+            // 腕が内側にあるときにゆったりしたドレスが膨らんでしまう。
             if (Dot(normal, outwardNormal) >= 0f) return Vec3f.Zero;
 
             float push = margin - distance;
@@ -260,6 +306,10 @@ namespace SPCRSkirt.Deform
             return -outwardNormal * push;
         }
 
+        /// <summary>
+        /// 同位置の頂点群から、法線が最も外を向く代表頂点を選ぶ。
+        /// <paramref name="bindCentroid"/> から頂点へ向かうベクトルと法線の内積が最大の頂点を返す。入力が無効または空なら -1。
+        /// </summary>
         public static int SelectOutwardRepresentative(
             Vec3f[] positions, Vec3f[] normals, int[] indices, Vec3f bindCentroid)
         {
@@ -281,11 +331,23 @@ namespace SPCRSkirt.Deform
             return best;
         }
 
+        /// <summary>非接触時の変位として、平滑化後の値と減衰後の値のうち長い方を返す。</summary>
         public static Vec3f ResolveUncontactedDelta(Vec3f smoothed, Vec3f decayed)
         {
             return decayed.SqrMagnitude > smoothed.SqrMagnitude ? decayed : smoothed;
         }
 
+        /// <summary>
+        /// 三角形メッシュから、頂点グループ間の隣接リストと余接（cotangent）重みを CSR 形式で構築する。
+        /// 負の余接は 0 に切り上げ、重みはグループごとに合計 1 へ正規化する。合計がほぼ 0 の行は均等重みにする。
+        /// </summary>
+        /// <param name="positions">頂点位置。</param>
+        /// <param name="triangles">三角形の頂点番号。</param>
+        /// <param name="groupOfVertex">頂点番号からグループ番号への対応表。</param>
+        /// <param name="groupCount">グループ数。</param>
+        /// <param name="adjStart">各グループの隣接リスト開始位置（長さは <c>groupCount + 1</c>）。</param>
+        /// <param name="adj">隣接グループ番号。</param>
+        /// <param name="adjWeight">隣接ごとの正規化済み重み。</param>
         public static void BuildCotangentAdjacency(
             Vec3f[] positions,
             int[] triangles,
@@ -385,6 +447,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>2 頂点が属するグループ間の辺へ重みを加算する。同一グループや範囲外のグループは無視する。</summary>
         private static void AddEdge(
             Dictionary<long, float> accumulated,
             int[] groupOfVertex,
@@ -420,6 +483,7 @@ namespace SPCRSkirt.Deform
             return index >= 0 && index < positions.Length;
         }
 
+        /// <summary>頂点 <paramref name="apex"/> の角の余接を求める。負値と縮退三角形は 0 とする。</summary>
         private static float CotAngle(Vec3f a, Vec3f b, Vec3f apex)
         {
             Vec3f u = a - apex;
@@ -430,6 +494,10 @@ namespace SPCRSkirt.Deform
             return cot > 0f ? cot : 0f;
         }
 
+        /// <summary>
+        /// 隣接グループの加重平均で変位を 1 回平滑化する（Jacobi 方式）。
+        /// 可動グループだけを更新し、固定グループの変位は平均の入力としてのみ使う。<paramref name="strength"/> は 0..1 に制限する。
+        /// </summary>
         public static void SmoothDisplacements(
             Vec3f[] displacement,
             bool[] isMovableGroup,
@@ -479,12 +547,18 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>ワールド変位を、スキニング行列の 3 軸で表したローカル変位へ逆変換する。</summary>
         public static Vec3f InverseSkin(Vec3f axisX, Vec3f axisY, Vec3f axisZ, Vec3f worldDelta)
         {
             bool usedFallback;
             return InverseSkin(axisX, axisY, axisZ, worldDelta, out usedFallback);
         }
 
+        /// <summary>
+        /// ワールド変位を、スキニング行列の 3 軸で表したローカル変位へ逆変換する。
+        /// 通常は Cramer の公式で解き、軸が極端に短い・ほぼ縮退している・結果が過大または非有限の場合は Tikhonov 正則化へ切り替える。
+        /// </summary>
+        /// <param name="usedFallback">Tikhonov 正則化を使用した場合は true。</param>
         public static Vec3f InverseSkin(
             Vec3f axisX,
             Vec3f axisY,
@@ -519,6 +593,7 @@ namespace SPCRSkirt.Deform
             return IsFinite(local) ? local : Vec3f.Zero;
         }
 
+        /// <summary>Cramer の公式で 3 元連立方程式を解く。行列式がほぼ 0 の場合は零ベクトルを返す。</summary>
         private static Vec3f SolveCramer(Vec3f axisX, Vec3f axisY, Vec3f axisZ, Vec3f worldDelta, double det)
         {
             if (Math.Abs(det) < 1e-30) return Vec3f.Zero;
@@ -529,6 +604,7 @@ namespace SPCRSkirt.Deform
             return new Vec3f((float)(dx / det), (float)(dy / det), (float)(dz / det));
         }
 
+        /// <summary>正規方程式 <c>(AᵀA + λ²I)x = Aᵀb</c> を解き、縮退した軸でも発散しない近似解を求める。</summary>
         private static Vec3f SolveTikhonov(Vec3f axisX, Vec3f axisY, Vec3f axisZ, Vec3f worldDelta, float lambda)
         {
             double l2 = (double)lambda * lambda;
@@ -569,6 +645,10 @@ namespace SPCRSkirt.Deform
                  + (double)a.Z * ((double)b.X * c.Y - (double)b.Y * c.X);
         }
 
+        /// <summary>
+        /// <paramref name="from"/> を <paramref name="to"/> へ向ける最小回転を <paramref name="v"/> に適用する（Rodrigues の回転公式）。
+        /// ほぼ同方向の場合や、どちらかの長さがほぼ 0 の場合はそのまま返す。ほぼ逆方向の場合は直交軸まわりに 180 度回転する。
+        /// </summary>
         public static Vec3f RotateFromTo(Vec3f v, Vec3f from, Vec3f to)
         {
             float fromLen = from.Magnitude;
@@ -596,6 +676,7 @@ namespace SPCRSkirt.Deform
                  + k * (Dot(k, v) * (1f - cosTheta));
         }
 
+        /// <summary>接線を法線に直交させて正規化する。法線または射影後の接線の長さがほぼ 0 の場合は、元の接線を返す。</summary>
         public static Vec3f OrthonormalizeTangent(Vec3f normal, Vec3f tangent)
         {
             float normalLen = normal.Magnitude;
@@ -608,6 +689,7 @@ namespace SPCRSkirt.Deform
             return projected / projectedLen;
         }
 
+        /// <summary>接線を法線に直交させて正規化し、従法線の向きを表す <paramref name="w"/> はそのまま引き継ぐ。</summary>
         public static void OrthonormalizeTangent(
             Vec3f normal,
             Vec3f tangent,
@@ -619,6 +701,7 @@ namespace SPCRSkirt.Deform
             wOut = w;
         }
 
+        /// <summary><paramref name="source"/> を <paramref name="scale"/> 倍して <paramref name="accumulator"/> へ加算する。要素数は両配列の長さに制限する。</summary>
         public static void AccumulateScaled(Vec3f[] source, float scale, Vec3f[] accumulator, int count)
         {
             if (source == null || accumulator == null || scale == 0f) return;
@@ -631,6 +714,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>本プラグインが生成した Weight Cleanup または表面変形の複製メッシュ名か。外部デフォーマの目印を含む名前は除く。</summary>
         public static bool IsOwnPluginMeshName(string meshName)
         {
             if (string.IsNullOrEmpty(meshName) || IsExternalDeformerMeshName(meshName)) return false;
@@ -638,6 +722,7 @@ namespace SPCRSkirt.Deform
                    meshName.IndexOf("[SPCRSurfaceDeform]", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>外部デフォーマが生成したメッシュ名か（既知の目印文字列を含むかで判定する）。</summary>
         public static bool IsExternalDeformerMeshName(string meshName)
         {
             if (string.IsNullOrEmpty(meshName)) return false;
@@ -645,6 +730,10 @@ namespace SPCRSkirt.Deform
                    meshName.IndexOf("[C2 external", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
+        /// <summary>
+        /// 変形処理で使う経過時間（秒）を求める。
+        /// 固定フレームレート録画中（<paramref name="captureFramerate"/> が正）はその逆数、それ以外は 0.001..0.05 秒に制限した <paramref name="dt"/> を返す。
+        /// </summary>
         public static float ResolveEffectiveDt(int captureFramerate, float dt)
         {
             if (captureFramerate > 0)
@@ -658,6 +747,17 @@ namespace SPCRSkirt.Deform
             return dt;
         }
 
+        /// <summary>
+        /// BlendShape の重みを挟む 2 フレームと補間率を求める。
+        /// 重み 0 の無変形状態を仮想フレーム（番号 -1）として扱い、範囲外の重みは端の 2 フレームから外挿する。
+        /// </summary>
+        /// <param name="frameWeights">各フレームの重み。</param>
+        /// <param name="frameCount">有効なフレーム数。</param>
+        /// <param name="weight">評価する重み。</param>
+        /// <param name="lower">重みが小さい側のフレーム番号（-1 は無変形状態）。</param>
+        /// <param name="upper">重みが大きい側のフレーム番号（-1 は無変形状態）。</param>
+        /// <param name="mix"><paramref name="lower"/> から <paramref name="upper"/> への補間率。外挿時は 0..1 の範囲外になる。</param>
+        /// <returns>適用すべき変形がある場合は true。無変形状態と一致する場合や、入力が無効な場合は false。</returns>
         public static bool ResolveBlendFrame(
             float[] frameWeights,
             int frameCount,
@@ -746,6 +846,10 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>
+        /// 前回アップロードした変位との差が全グループ・全成分で <paramref name="threshold"/> 未満なら true（アップロードを省略できる）。
+        /// 比較対象がない場合は false。
+        /// </summary>
         public static bool ShouldSkipUpload(Vec3f[] localDelta, Vec3f[] uploadedDelta, int count, float threshold)
         {
             if (localDelta == null || uploadedDelta == null || count <= 0) return false;
@@ -768,6 +872,16 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>
+        /// 向かい合う法線を持つ近接グループの組（表地と裏地）を検出する。
+        /// 外向きのグループごとに、距離・法線の向き・内向きの条件を満たし、隣接辺で直接つながっていない最も近いグループを 1 つ選ぶ。各グループは 1 組にだけ属する。
+        /// </summary>
+        /// <param name="insideReference">内側と外側を判定する基準点。</param>
+        /// <param name="normalDotThreshold">法線同士の内積の上限。これを超える組は対象外とする。</param>
+        /// <param name="groupEligible">対象とするグループ。null なら全グループを対象とする。</param>
+        /// <param name="pairOuter">検出した組の外側グループ番号（出力）。</param>
+        /// <param name="pairInner">検出した組の内側グループ番号（出力）。</param>
+        /// <param name="pairCount">検出した組の数。</param>
         public static void BuildOppositeNormalPairs(
             Vec3f[] positions,
             Vec3f[] normals,
@@ -864,6 +978,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>2 つのグループが隣接リスト上で直接つながっているか。</summary>
         private static bool AreTopologicallyConnected(int[] adjStart, int[] adj, int a, int b)
         {
             if (adjStart == null || adj == null) return false;
@@ -879,6 +994,7 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>空間ハッシュの該当セルへグループ番号を追加する。</summary>
         private static void AddPairCell(Dictionary<long, List<int>> cells, Vec3f p, float cellSize, int index)
         {
             int x, y, z;
@@ -893,6 +1009,7 @@ namespace SPCRSkirt.Deform
             list.Add(index);
         }
 
+        /// <summary>位置を格子セルの整数座標へ変換する。</summary>
         private static void QuantizeCell(Vec3f p, float cellSize, out int x, out int y, out int z)
         {
             float inv = 1f / cellSize;
@@ -901,6 +1018,7 @@ namespace SPCRSkirt.Deform
             z = ClampCell((int)Math.Floor(p.Z * inv));
         }
 
+        /// <summary>セル座標を 21 ビットで表せる範囲へ制限する。</summary>
         private static int ClampCell(int v)
         {
             if (v < -1048576) return -1048576;
@@ -908,6 +1026,7 @@ namespace SPCRSkirt.Deform
             return v;
         }
 
+        /// <summary>3 軸のセル座標を各 21 ビットで 1 つの <c>long</c> キーへまとめる。</summary>
         private static long PackCell(int x, int y, int z)
         {
             long ux = (long)(x + 1048576);
