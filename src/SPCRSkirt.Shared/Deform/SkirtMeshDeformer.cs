@@ -7,25 +7,44 @@ using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace SPCRSkirt.Deform
 {
+    /// <summary>
+    /// 1 つの SMR に対する第 2 層（L2）の表面変形。
+    /// 同じ位置の頂点を溶接したグループ単位でコライダーから押し出し、平滑化・裏地の追従・再投影を経て、
+    /// ローカル変位へ逆変換した結果を複製メッシュへ転送する。表示と所有権の状態は <see cref="SkirtDeformDisplayState"/> が管理する。
+    /// </summary>
     public partial class SkirtMeshDeformer : IDisposable, ISkirtDeformDisplayHost, IClusterSource
     {
+        /// <summary>デフォーマの状態。</summary>
         public enum DeformState
         {
+            /// <summary>変形なし。元の形状を表示している。</summary>
             Rest,
+            /// <summary>変形をアップロードして表示している。</summary>
             Active,
+            /// <summary>変形が前回のアップロード内容からほぼ変わらず、転送を省略している。</summary>
             Settled,
+            /// <summary>所有権の喪失などで公開を解放した状態。再初期化するまで復帰しない。</summary>
             Suspended,
+            /// <summary>未初期化または破棄済み。</summary>
             Invalid
         }
 
+        /// <summary>Grab スロット 1 つ分の変形入力。</summary>
         public struct GrabDeformInput
         {
+            /// <summary>明示指定されたアンカーグループ番号。指定がなければ -1。</summary>
             public int AnchorGroup;
+            /// <summary>入力の世代。古い入力による上書きを防ぐために使う。</summary>
             public int Generation;
+            /// <summary>有効な入力か。</summary>
             public bool Valid;
+            /// <summary>つかんでいるボーンのワールド座標。</summary>
             public Vector3 BonePosition;
+            /// <summary>引き寄せ先のワールド座標。</summary>
             public Vector3 TargetPosition;
+            /// <summary>Grab の強さ（0..1）。</summary>
             public float Weight;
+            /// <summary>つまみの尖りの強さ（0..1）。</summary>
             public float PinchSharpness;
         }
 
@@ -129,7 +148,7 @@ namespace SPCRSkirt.Deform
         private int[] _activeList;
         private int[] _finalList;
         private int _activeCount;
-        // L2 diagnostics scratch, valid only inside a recorded Step (main thread only).
+        // L2 診断用の作業領域。計測中の Step 内でのみ有効（メインスレッド専用）。
         private bool _diagTiming;
         private long _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks, _diagFinalizeTicks, _diagUploadTicks;
         private float _currentDecay;
@@ -191,15 +210,28 @@ namespace SPCRSkirt.Deform
         private string _cachedSmrName = string.Empty;
         private string _suspendReason = string.Empty;
 
+        /// <summary>初期化済みで、公開が有効か。</summary>
         public bool IsValid { get { return _displayState.IsValid; } }
+        /// <summary>現在の状態。</summary>
         public DeformState State { get { return ToDeformState(_displayState.Phase); } }
+        /// <summary>初期化時に記録した SMR の GameObject 名。</summary>
         public string CachedRendererName { get { return _cachedSmrName; } }
+        /// <summary>休止した理由の識別文字列。休止していなければ空文字。</summary>
         public string SuspendReason { get { return _suspendReason; } }
+        /// <summary>メッシュ公開の枠を確保した、有効なリースを保持しているか。</summary>
         public bool HasActiveReservation { get { return _lease != null && _lease.IsActive; } }
+        /// <summary><see cref="SkirtSurfaceDeformManager"/> に登録中か。</summary>
         internal bool IsRegistered { get { return _isRegistered; } }
+        /// <summary>マネージャへの登録状態を設定する。</summary>
         internal void SetRegistered(bool registered) { _isRegistered = registered; }
+        /// <summary>L2 の設定が有効だと仮定した場合に、変形を実行できる状態か。</summary>
         public bool IsOperational { get { return IsOperationalFor(true); } }
 
+        /// <summary>
+        /// 変形を実行できる状態か。登録・リース・表示状態・SMR と所有キャラの表示・使用ボーンの生存をすべて確認する。
+        /// 負荷の大きいボーンの走査は、ほかの条件を満たした場合だけ行う。
+        /// </summary>
+        /// <param name="effectiveLayer2Enabled">設定上、L2 が実効的に有効か。</param>
         public bool IsOperationalFor(bool effectiveLayer2Enabled)
         {
             if (!effectiveLayer2Enabled || !_isRegistered || !HasActiveReservation ||
@@ -231,6 +263,7 @@ namespace SPCRSkirt.Deform
                 HasAllUsedBonesAlive());
         }
 
+        /// <summary>頂点が参照する全ボーンが生存し、関連する配列の長さが一致しているか。</summary>
         public bool HasAllUsedBonesAlive()
         {
             var bones = _bones;
@@ -247,6 +280,8 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>変形を実行できない理由を診断用の文字列で返す。</summary>
+        /// <param name="effectiveLayer2Enabled">設定上、L2 が実効的に有効か。</param>
         internal string DescribeNonOperationalReason(bool effectiveLayer2Enabled)
         {
             bool smrAlive = _smr != null;
@@ -267,35 +302,56 @@ namespace SPCRSkirt.Deform
                 _suspendReason);
         }
 
+        /// <summary>所有キャラが表示中か。所有キャラを持たない場合は true。</summary>
         private bool IsOwnerVisible()
         {
             return !_hasCharacterOwner || (_chaControl != null && _chaControl.visibleAll);
         }
 
+        /// <summary>SMR が有効で、所有キャラも表示中か。</summary>
         private bool IsRendererAndOwnerVisible()
         {
             return _smr != null && _smr.enabled && _smr.gameObject != null &&
                 _smr.gameObject.activeInHierarchy && IsOwnerVisible();
         }
+        /// <summary>メッシュの頂点数。</summary>
         public int VertexCount { get { return _vertexCount; } }
+        /// <summary>位置で溶接した頂点グループ数。</summary>
         public int GroupCount { get { return _groupCount; } }
+        /// <summary>カリングに使うクラスタ数。</summary>
         public int ClusterCount { get { return _clusterBounds != null ? _clusterBounds.ClusterCount : 0; } }
+        /// <summary>直近のアップロードで変形していた頂点数。</summary>
         public int ActiveVertexCount { get; private set; }
+        /// <summary>対象の SMR。</summary>
         public SkinnedMeshRenderer Renderer { get { return _smr; } }
+        /// <summary>変形用の複製メッシュを保持しているか。</summary>
         public bool IsCloneActive { get { return _clone != null; } }
+        /// <summary>変形用の複製メッシュ。なければ null。</summary>
         public Mesh CloneMesh { get { return _clone; } }
+        /// <summary>前回の確定時点で変形が残っているか。</summary>
         public bool HasResidual { get { return _displayState.HasResidual; } }
+        /// <summary>一時停止中か。</summary>
         public bool IsPaused { get { return _displayState.IsPaused; } }
+        /// <summary>複製メッシュに変形済みの内容が入っているか。</summary>
         public bool MeshHasNonZeroUpload { get { return _displayState.MeshHasNonZeroUpload; } }
+        /// <summary>非表示中のリセット要求により、再表示時の表示復元を保留しているか。</summary>
         public bool PendingDisplayReset { get { return _displayState.PendingDisplayReset; } }
+        /// <summary>作業配列に前回の変形が残り、次の展開時に元の値へ戻す必要があるか。</summary>
         public bool DirtyVertsPendingRestore { get { return _displayState.DirtyVertsPendingRestore; } }
+        /// <summary>変形結果をアップロードした回数。</summary>
         public long WorkUploads { get { return _displayState.WorkUploads; } }
+        /// <summary>元の形状を複製メッシュへ書き戻した回数。</summary>
         public long OriginalUploads { get { return _displayState.OriginalUploads; } }
+        /// <summary>変化が小さくアップロードを省略した回数。</summary>
         public long SettleSkips { get { return _displayState.SettleSkips; } }
+        /// <summary>変形のない状態が続き、表示の復元を省略した回数。</summary>
         public long RestSkips { get { return _displayState.RestSkips; } }
+        /// <summary>直近のアップロードにおけるワールド変位の最大値（ミリメートル）。</summary>
         public float MaxWorldOffsetMm { get; private set; }
+        /// <summary>直近のアップロードで、逆スキニングに正則化を使ったグループ数。</summary>
         public int InverseFallbackCount { get; private set; }
 
+        /// <summary>内部の表示段階を、公開用の状態へ変換する。</summary>
         private static DeformState ToDeformState(DeformDisplayPhase phase)
         {
             switch (phase)
@@ -308,6 +364,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>現在のローカル変位の最大値（ミリメートル）。取得のたびに全グループを走査する。</summary>
         public float MaxLocalOffsetMm
         {
             get
@@ -323,6 +380,15 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// 検証済みのメッシュ情報から、溶接グループ・隣接関係・クラスタ・裏地ペアなどの変形用データを構築する。
+        /// 以前の状態は先に破棄する。失敗した場合は警告をログに残し、未初期化の状態へ戻す。
+        /// </summary>
+        /// <param name="smr">対象の SMR。</param>
+        /// <param name="snapshot">変形元メッシュの検証済みデータ。</param>
+        /// <param name="drivenSkirtBones">物理で動くスカートのボーン。このウェイトを持つ頂点を変形の対象とする。</param>
+        /// <param name="chaControl">所有キャラ。キャラに属さない場合は null。</param>
+        /// <returns>変形できる状態になった場合は true。</returns>
         internal bool Initialize(SkinnedMeshRenderer smr, SkirtSmrSnapshot snapshot,
             HashSet<Transform> drivenSkirtBones, ChaControl chaControl)
         {
@@ -427,6 +493,7 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>グループ単位と頂点単位の作業配列、および並列処理用のデリゲートを事前に確保する。</summary>
         private void AllocateWorkArrays()
         {
             int g = _groupCount;
@@ -482,6 +549,10 @@ namespace SPCRSkirt.Deform
             _weldWorkCross = new Vector3[_normalGroupCount];
         }
 
+        /// <summary>
+        /// 可動頂点と、それを含む三角形の頂点を対象に、同じ位置の頂点を 1 つのグループへ溶接する。
+        /// 代表頂点には、法線が最も外側を向く頂点を選ぶ。可動の度合いはグループ内の最大値とする。
+        /// </summary>
         private void BuildPosWeld(Vector3[] vertices, int[] triangles)
         {
             int vertexCount = vertices.Length;
@@ -580,6 +651,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>全グループの所属頂点数の合計を返す。</summary>
         private static int CountMembers(List<List<int>> members)
         {
             int n = 0;
@@ -587,6 +659,10 @@ namespace SPCRSkirt.Deform
             return n;
         }
 
+        /// <summary>
+        /// 同じ位置にあり、法線の角度差が 30 度以内の頂点を法線用グループへ溶接する。
+        /// あわせて、変形の影響を受ける三角形と、法線更新の基準になる外積の合計を求める。
+        /// </summary>
         private void BuildNormalWeld(Vector3[] vertices, Vector3[] normals, int[] triangles)
         {
             int vertexCount = vertices.Length;
@@ -719,6 +795,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>グループの代表頂点のボーンウェイトを保存する。</summary>
         private void CaptureGroupWeights(int g, BoneWeight bw)
         {
             int b0 = bw.boneIndex0;
@@ -740,6 +817,7 @@ namespace SPCRSkirt.Deform
             _groupWeight3[g] = w3;
         }
 
+        /// <summary>代表頂点のボーンウェイトを保存し、カリング用のクラスタ境界を構築する。D3 で採用した、影響する全ボーンの境界箱を使う方式とする。</summary>
         private void BuildClusters(BoneWeight[] boneWeights)
         {
             _groupBone0 = new int[_groupCount];
@@ -759,6 +837,7 @@ namespace SPCRSkirt.Deform
             _clusterBounds = new SkirtClusterBoundsLogic(ClusterCullMode.AllInfluences, this, _isMovableGroup);
         }
 
+        /// <summary>グループの正規化済みボーンウェイト。</summary>
         CleanupBoneWeight IClusterSource.Weights(int g)
         {
             return new CleanupBoneWeight {
@@ -768,17 +847,20 @@ namespace SPCRSkirt.Deform
                 Weight2 = _groupWeight2[g], Weight3 = _groupWeight3[g] };
         }
 
+        /// <summary>BlendShape 適用後、スキニング前のグループ代表点（メッシュローカル座標）。</summary>
         Vec3f IClusterSource.LocalPoint(int g)
         {
             return ToVec(BlendedVertex(_posRep[g]));
         }
 
+        /// <summary>スキニング後のグループ代表点（ワールド座標）。</summary>
         Vec3f IClusterSource.MixedWorldPoint(int g)
         {
-            // Position only. Preparing here would decay residuals before PrepareActiveGroups.
+            // 位置だけを求める。ここでグループを準備すると、PrepareActiveGroups より前に残留変位が減衰してしまう。
             return ToVec(GetGroupSkinMatrix(g).MultiplyPoint(BlendedVertex(_posRep[g])));
         }
 
+        /// <summary>ボーンのスキニング行列を、3 軸と平行移動の列ベクトルで返す。</summary>
         void IClusterSource.BoneAxes(int bone, out Vec3f x, out Vec3f y, out Vec3f z, out Vec3f t)
         {
             Mat3x4 m = _boneMatrices[bone];
@@ -788,6 +870,7 @@ namespace SPCRSkirt.Deform
             t = new Vec3f(m.M03, m.M13, m.M23);
         }
 
+        /// <summary>指定したワールド座標の AABB が、このフレームのいずれかのコライダーの AABB と重なるか。</summary>
         bool IClusterSource.OverlapsCollider(Vec3f min, Vec3f max)
         {
             for (int i = 0; i < _frameColliderCount; i++)
@@ -800,6 +883,7 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>頂点が参照するボーンの番号一覧を作る。</summary>
         private void BuildUsedBones(bool[] used)
         {
             int n = 0;
@@ -809,11 +893,12 @@ namespace SPCRSkirt.Deform
             for (int b = 0; b < _boneCount; b++) if (used[b]) _usedBones[k++] = b;
         }
 
+        /// <summary>BlendShape の作業領域を確保し、現在の重みによる変位を求める。</summary>
         private void InitializeBlendShapes()
         {
             int vc = _vertexCount;
             _capturedBlendWeights = new float[_blendShapeCount];
-            // Frame keys belong to the source mesh. Only the renderer's weights change during Step.
+            // フレームの重みは変形元メッシュに固有の値。Step 中に変わるのは、SMR 側の重みだけである。
             _blendFrameWeights = new float[_blendShapeCount][];
             for (int s = 0; s < _blendShapeCount; s++)
             {
@@ -832,6 +917,12 @@ namespace SPCRSkirt.Deform
             UpdateBlendShapeOffsets(true);
         }
 
+        /// <summary>
+        /// BlendShape の重みが変わった場合に、頂点と法線の変位を計算し直す。
+        /// 更新後は、クラスタ境界と法線の基準も再構築する。
+        /// </summary>
+        /// <param name="force">重みの変化にかかわらず計算し直すか。</param>
+        /// <returns>計算し直した場合は true。</returns>
         private bool UpdateBlendShapeOffsets(bool force)
         {
             if (!_hasBlendShapes || _smr == null || _originalMesh == null) return false;
@@ -901,6 +992,7 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>BlendShape 適用後の形状から、法線更新の基準になる外積を求め直す。</summary>
         private void RebuildBlendBaselines()
         {
             if (_weldBaseCross == null) return;
@@ -934,24 +1026,39 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>BlendShape 適用後の頂点座標（表面変形は含まない）。</summary>
         private Vector3 BlendedVertex(int v)
         {
             if (!_hasBlendShapes || _blendOffset == null) return _origVertices[v];
             return _origVertices[v] + ToVector(_blendOffset[v]);
         }
 
+        /// <summary>BlendShape 適用後の法線（表面変形は含まない）。正規化していない。</summary>
         private Vector3 BlendedNormal(int v)
         {
             if (!_hasBlendShapes || _blendNormalOffset == null) return _origNormals[v];
             return _origNormals[v] + ToVector(_blendNormalOffset[v]);
         }
 
+        /// <summary>表面変形と BlendShape をどちらも適用した頂点座標。法線更新の外積計算に使う。</summary>
         private Vector3 WorkCrossVertex(int v)
         {
             if (!_hasBlendShapes || _blendOffset == null) return _workVertices[v];
             return _workVertices[v] + ToVector(_blendOffset[v]);
         }
 
+        /// <summary>
+        /// Grab スロットの入力を設定する。保持中の有効な入力より古い世代は無視し、
+        /// 無効・有限値でない・強さが微小のいずれかに該当する入力はスロットを空にする。
+        /// </summary>
+        /// <param name="slot">Grab スロット番号。</param>
+        /// <param name="generation">入力の世代。</param>
+        /// <param name="valid">有効な入力か。</param>
+        /// <param name="bone">つかんでいるボーン。</param>
+        /// <param name="explicitChain">チェーンが明示指定されているか。true ならボーンに対応するグループをアンカーとし、対応がない場合や false の場合は引き寄せ先に最も近いグループを使う。</param>
+        /// <param name="resolvedTarget">引き寄せ先のワールド座標。</param>
+        /// <param name="weight">Grab の強さ。</param>
+        /// <param name="pinchSharpness">つまみの尖りの強さ。</param>
         public void SetGrabInput(int slot, int generation, bool valid, Transform bone, bool explicitChain,
             Vector3 resolvedTarget, float weight, float pinchSharpness)
         {
@@ -987,6 +1094,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>指定したスロットの入力とアンカーを空にする。</summary>
         public void ClearGrabInput(int slot)
         {
             if ((uint)slot >= MaxGrabInputs) return;
@@ -999,11 +1107,13 @@ namespace SPCRSkirt.Deform
             while (_grabInputCount > 0 && !_grabInputs[_grabInputCount - 1].Valid) --_grabInputCount;
         }
 
+        /// <summary>全スロットの入力とアンカーを空にする。</summary>
         public void ClearGrabInputs()
         {
             for (int i = 0; i < MaxGrabInputs; ++i) ClearGrabInput(i);
         }
 
+        /// <summary>ボーンに対応するアンカーグループ番号を返す。対応がない場合や未初期化の場合は -1。</summary>
         public int ResolveAnchorGroupForBone(Transform bone)
         {
             if (!IsValid || bone == null || _bones == null || _boneAnchorGroup == null) return -1;
@@ -1015,6 +1125,10 @@ namespace SPCRSkirt.Deform
             return -1;
         }
 
+        /// <summary>
+        /// ボーンごとに、Grab のアンカーにする可動グループを決める。
+        /// ウェイトが最大のグループを選び、同程度ならバインド位置に近い方を優先する。ウェイトを持つグループがなければ、最も近いグループを使う。
+        /// </summary>
         private void BuildBoneAnchorGroups()
         {
             _boneAnchorGroup = new int[_boneCount];
@@ -1068,6 +1182,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>グループが指定したボーンから受けるウェイトの合計を返す。</summary>
         private float GroupWeightForBone(int g, int bone)
         {
             float weight = 0f;
@@ -1078,6 +1193,13 @@ namespace SPCRSkirt.Deform
             return weight;
         }
 
+        /// <summary>変形を 1 フレーム分進める。診断が有効な場合は、処理段階ごとの時間も記録する。</summary>
+        /// <param name="colliders">このフレームのコライダー。先頭に OuterPusher を並べる。</param>
+        /// <param name="colliderCount">有効なコライダー数。</param>
+        /// <param name="outerPusherCount">先頭に並ぶ OuterPusher の件数。</param>
+        /// <param name="cfg">変形に使う設定。null なら何もしない。</param>
+        /// <param name="dt">前フレームからの経過時間（秒）。</param>
+        /// <param name="forceResetResidual">残留変形をリセットするか。非表示中の要求は、再表示時まで保留する。</param>
         public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
             var diag = SkirtLayer2Diagnostics.Recorder;
@@ -1087,7 +1209,7 @@ namespace SPCRSkirt.Deform
                 return;
             }
 
-            // Main-thread phase timing only; parallel ranges are measured around their join.
+            // メインスレッド側の段階別時間だけを計測する。並列処理の区間は、完了待ちまで含めて測る。
             int session = diag.Session;
             _diagCullTicks = _diagPrepareTicks = _diagSmoothTicks = _diagFinalizeTicks = _diagUploadTicks = 0;
             _diagTiming = true;
@@ -1103,12 +1225,16 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// 1 フレーム分の変形処理の本体。所有権と表示の確認、BlendShape とボーン行列の更新、カリングを行い、
+        /// 対象があれば投影・平滑化・確定へ進む。対象も残留変形もなければ、元の表示へ戻して終える。
+        /// </summary>
         private void StepCore(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
             if (cfg == null) return;
 
             bool visible = IsRendererAndOwnerVisible();
-            // Identity check only in steady state; ownership and hidden reset run before visibility return.
+            // 定常状態ではメッシュの同一性だけを確認する。所有権の確認と非表示中のリセットは、表示判定で終了する前に行う。
             StepGateOutcome gate = _displayState.BeginStep(this, visible, forceResetResidual);
             if (gate != StepGateOutcome.Proceed && gate != StepGateOutcome.ProceedAfterPendingReset)
                 return;
@@ -1173,16 +1299,18 @@ namespace SPCRSkirt.Deform
             mark = now;
             long uploadBefore = _diagUploadTicks;
             FinalizeUpload(cfg, !resetJustRan);
-            // Mesh transfer is reported as Upload only, never also as Finalize.
+            // メッシュの転送時間は Upload だけに計上し、Finalize には重複して含めない。
             _diagFinalizeTicks = Stopwatch.GetTimestamp() - mark - (_diagUploadTicks - uploadBefore);
             SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.CandidateGroupsSum, _candidateCount);
         }
 
+        /// <summary>使用ボーンのスキニング行列を更新する。ボーンの消失や有限値でない行列を検出した場合は false を返す。</summary>
         private bool UpdateBoneMatrices()
         {
             return Mat3x4.UpdateBoneMatrices(_bones, _bindposes, _usedBones, _boneMatrices);
         }
 
+        /// <summary>有効な強さの Grab 入力があるか。</summary>
         private bool HasActiveGrabInput()
         {
             for (int i = 0; i < _grabInputCount; i++)
@@ -1192,6 +1320,10 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>
+        /// 各 Grab 入力のアンカーグループを確定する。
+        /// 明示指定を優先し、なければ固定済みのアンカーを維持する。どちらもなければ、引き寄せ先に最も近いグループを選んで固定する。
+        /// </summary>
         private void SyncGrabAnchors()
         {
             for (int i = 0; i < _grabInputCount; i++)
@@ -1226,6 +1358,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>現在の姿勢で、指定した点に最も近い可動グループを返す。なければ -1。</summary>
         private int FindNearestMovableGroup(Vector3 target)
         {
             int best = -1;
@@ -1243,6 +1376,7 @@ namespace SPCRSkirt.Deform
             return best;
         }
 
+        /// <summary>指定した点が、いずれかの Grab の引き寄せ先から指定半径内にあるか。この範囲では OuterPusher の押し込みを無効にする。</summary>
         private bool IsGrabExcluded(Vec3f pos, float radius)
         {
             if (radius <= 0f) return false;
@@ -1261,6 +1395,10 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>
+        /// Grab のアンカーグループへ、引き寄せ先に向かう尖り（つまみ）の変位を加える。
+        /// 引き寄せ量は、強さと尖りの設定を掛けて決め、設定上の最大変位で制限する。
+        /// </summary>
         private void ApplyGrabPinch(SPCRSkirtConfig cfg)
         {
             float maxOffset = Mathf.Max(0f, cfg.GrabMaxVertexOffset);
@@ -1278,7 +1416,7 @@ namespace SPCRSkirt.Deform
                 int g = _grabAnchorGroup[i];
                 if (g < 0 || g >= _groupCount || !_isMovableGroup[g]) continue;
 
-                // Multiple bones can map to one welded group. Choose once before adding any offset.
+                // 複数のボーンが同じ溶接グループに対応する場合がある。変位を加える前に、採用する入力を 1 つに絞る。
                 bool winner = true;
                 for (int j = 0; j < _grabInputCount; ++j)
                 {
@@ -1290,8 +1428,8 @@ namespace SPCRSkirt.Deform
                 float scale = input.Weight * input.PinchSharpness;
                 if (scale <= 1e-6f) continue;
                 EnsurePrepared(g);
-                // Keep only ordinary contact in the decay buffer. Pinch is regenerated from
-                // the completed bone pose each frame and must disappear immediately on release.
+                // 減衰用の残留変位には、通常の接触による変位だけを残す。つまみの変位は、
+                // 確定したボーン姿勢から毎フレーム作り直し、解除したら直ちに消えなければならない。
                 _isPinchAnchor[g] = true;
                 if (_groupHasContact[g])
                 {
@@ -1316,6 +1454,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>平滑化で崩れたアンカーグループの変位を、つまみの変位へ戻す。</summary>
         private void ReapplyGrabAnchors()
         {
             for (int i = 0; i < _grabInputCount; i++)
@@ -1334,6 +1473,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// コライダーに触れ得るグループ、Grab のアンカー、残留変位のあるグループを処理対象として一覧にする。
+        /// </summary>
+        /// <returns>処理対象のグループ数。</returns>
         private int CullGroups(SPCRSkirtConfig cfg)
         {
             bool anyMarked = _clusterBounds.MarkCandidates(this, _isMovableGroup, _groupActive,
@@ -1373,6 +1516,10 @@ namespace SPCRSkirt.Deform
             return activeCount;
         }
 
+        /// <summary>
+        /// 処理対象のグループを初期化し、残留変位の減衰、コライダーからの押し出し、Grab のつまみを適用する。
+        /// 最後に、平滑化の対象を決める。
+        /// </summary>
         private void PrepareActiveGroups(int activeCount, float effDt, SPCRSkirtConfig cfg)
         {
             _currentDecay = Mathf.Exp(-cfg.SurfaceDeformReturnSpeed * effDt);
@@ -1404,6 +1551,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>接触または残留変位のあるグループと、そこから隣接 2 周分の可動グループを平滑化の対象にする。Grab の影響も隣へ広げる。</summary>
         private void BuildSmoothList(int activeCount)
         {
             int count = 0;
@@ -1441,11 +1589,13 @@ namespace SPCRSkirt.Deform
             _smoothCount = count;
         }
 
+        /// <summary>グループの姿勢情報がこのフレームで未計算なら計算する。</summary>
         private void EnsurePrepared(int g)
         {
             if (!_groupPrepared[g]) PrepareGroupSkin(g);
         }
 
+        /// <summary>グループのスキニング軸・ワールド座標・外向き法線を求め、残留変位を 1 フレーム分減衰させる。1 フレームに 1 回だけ実行する。</summary>
         private void PrepareGroupSkin(int g)
         {
             if (_groupPrepared[g]) return;
@@ -1483,6 +1633,7 @@ namespace SPCRSkirt.Deform
             _decayedWorldDelta[g] = world;
         }
 
+        /// <summary>グループのボーンウェイトで合成したスキニング行列を返す。</summary>
         private Mat3x4 GetGroupSkinMatrix(int g)
         {
             return Mat3x4.GetGroupSkinMatrix(_boneMatrices,
@@ -1491,9 +1642,10 @@ namespace SPCRSkirt.Deform
         }
 
 
-        // Compiled out unless the linked offline host records the initial contact set.
+        /// <summary>最初の投影直後の接触状態を記録するフック。リンク元のオフラインテストが実装しない限り、呼び出しごとコンパイルから除かれる。</summary>
         partial void RecordInitialProjection(int g);
 
+        /// <summary>処理対象グループの指定範囲をコライダーへ投影し、接触の有無を記録する（並列処理用）。</summary>
         private void ProjectRange(int start, int end)
         {
             for (int i = start; i < end; i++)
@@ -1509,6 +1661,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>平滑化対象の指定範囲を、平滑化後にコライダーへ再投影する（並列処理用）。</summary>
         private void ProjectSmoothRange(int start, int end)
         {
             for (int i = start; i < end; i++)
@@ -1520,11 +1673,16 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>並列処理を使うか。対象が 1024 件以上あり、ワーカーが利用できる場合に限る。</summary>
         private static bool UseParallelWork(int count)
         {
             return SkirtDeformParallel.Enabled && count >= 1024 && SkirtDeformParallel.WorkerCount > 0;
         }
 
+        /// <summary>
+        /// グループの変位に、OuterPusher による片面の押し込みと、通常のコライダーによる押し出しをこの順で加える。
+        /// それぞれの適用後に最大変位で制限する。Grab の引き寄せ先に近い場合は、OuterPusher を適用しない。
+        /// </summary>
         private void ApplyColliders(int g, SPCRSkirtConfig cfg)
         {
             EnsurePrepared(g);
@@ -1571,6 +1729,10 @@ namespace SPCRSkirt.Deform
             ClampMagnitude(ref _targetDelta[g], maxOffset * soft);
         }
 
+        /// <summary>
+        /// 変位の平滑化と再投影を設定回数だけ繰り返し、その後に減衰中の残留変位と統合する。
+        /// 接触していないグループは平滑化後と減衰後の長い方を採用し、平滑化の対象外のグループは減衰後の変位を使う。
+        /// </summary>
         private void SmoothAndMerge(SPCRSkirtConfig cfg)
         {
             int passes = Mathf.Clamp(cfg.SurfaceDeformSmoothPasses, 1, 6);
@@ -1607,6 +1769,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>隣接グループの変位を余接（cotangent）重みで平均し、平滑化後の値を作業配列へ書く（並列処理用）。</summary>
         private void SmoothComputeRange(int start, int end)
         {
             float s = _currentSmoothStrength;
@@ -1632,6 +1795,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>平滑化後の値を変位へ書き戻す。</summary>
         private void SmoothWriteRange(int start, int end)
         {
             for (int i = start; i < end; i++)
@@ -1641,6 +1805,12 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// 変位が残るグループを集め、裏地の追従・最終再投影・ローカル変位への逆変換を行う。
+        /// 最後に、元の表示への復元・転送の省略・アップロードのどれを行うかを状態機械に判定させる。
+        /// </summary>
+        /// <param name="cfg">変形に使う設定。</param>
+        /// <param name="countRestSkipWhenAlreadyClean">すでに復元済みだった場合に、<see cref="RestSkips"/> へ計上するか。</param>
         private void FinalizeUpload(SPCRSkirtConfig cfg, bool countRestSkipWhenAlreadyClean)
         {
             _currentConfig = cfg;
@@ -1707,6 +1877,7 @@ namespace SPCRSkirt.Deform
                 countRestSkipWhenAlreadyClean);
         }
 
+        /// <summary>距離 0.1～2.5 mm で法線がほぼ逆向きのグループを、表地と裏地のペアとして検出する。</summary>
         private void BuildSurfacePairs()
         {
             _pairCount = 0;
@@ -1754,6 +1925,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>表地のワールド変位を、ペアの裏地側にも同じ値で適用し、裏地を最終処理の対象に加える。</summary>
         private void ApplyPairFollow()
         {
             if (_pairCount <= 0) return;
@@ -1787,6 +1959,10 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>
+        /// 指定範囲のグループを、通常のコライダーから最後にもう一度押し出し、ローカル変位へ逆変換する（並列処理用）。
+        /// つまみのアンカーを除き、結果を次フレームの残留変位として保存する。
+        /// </summary>
         private void FinalizeRange(int start, int end)
         {
             SPCRSkirtConfig cfg = _currentConfig;
@@ -1829,16 +2005,21 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>リースが有効で、期待どおりのメッシュを表示しているか（毎フレーム用の軽量な確認）。</summary>
         private bool HasDisplayOwnership()
         {
             return _lease != null && _lease.MatchesDisplay();
         }
 
+        /// <summary>必要な場合だけ、元の形状の表示へ戻す。</summary>
+        /// <param name="countRestSkipWhenAlreadyClean">すでに復元済みだった場合に、<see cref="RestSkips"/> へ計上するか。</param>
+        /// <returns>変形のない状態になった場合は true。</returns>
         private bool ResetDisplayToOriginalIfNeeded(bool countRestSkipWhenAlreadyClean)
         {
             return _displayState.ResetDisplayToOriginalIfNeeded(this, countRestSkipWhenAlreadyClean);
         }
 
+        /// <summary>変形元メッシュを複製し、所有権を確認したうえで表示へ公開する。</summary>
         private bool EnsureClone()
         {
             if (_lease == null || !_lease.CheckOwnership()) return false;
@@ -1862,6 +2043,7 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>前回変形した頂点・法線・接線を元の値へ戻してから、グループのローカル変位を所属頂点へ展開する。</summary>
         private void ExpandToVertices(int finalCount)
         {
             for (int i = 0; i < _posDirtyPrevCount; i++)
@@ -1902,6 +2084,12 @@ namespace SPCRSkirt.Deform
             _posDirtyCurCount = count;
         }
 
+        /// <summary>
+        /// 動いた三角形の外積の差分だけを使い、影響を受ける頂点の法線を更新する。
+        /// 元の法線を、変形前後の外積の向きの差だけ回転させる。BlendShape の法線変位は Unity 側で加算されるため、結果から差し引く。
+        /// </summary>
+        /// <param name="finalCount">変形が残るグループ数（現在の処理では未使用）。</param>
+        /// <param name="computeTangents">接線も更新後の法線に合わせて再計算するか。</param>
         private void UpdateSparseNormals(int finalCount, bool computeTangents)
         {
             if (_normalGroupCount == 0) return;
@@ -2001,12 +2189,15 @@ namespace SPCRSkirt.Deform
             _nrmDirtyCurCount = count;
         }
 
+        /// <summary>頂点の属するグループに、このフレームの変位があるか。</summary>
         private bool VertexMoved(int v)
         {
             int g = _groupOfVertex[v];
             return g >= 0 && _localDelta[g].SqrMagnitude > ResidualZeroEpsilonSq;
         }
 
+        /// <summary>作業配列の頂点・法線・接線を複製メッシュへ転送する。KK は配列プロパティ、KKS は Set 系の API を使う。</summary>
+        /// <param name="uploadTangents">接線も転送するか。</param>
         private bool UploadWorkMesh(bool uploadTangents)
         {
             if (_clone == null || !HasDisplayOwnership()) return false;
@@ -2031,6 +2222,7 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>元の頂点・法線・接線を複製メッシュへ書き戻す。KK は配列プロパティ、KKS は Set 系の API を使う。</summary>
         private bool UploadOriginalMesh()
         {
             if (_clone == null || !HasDisplayOwnership()) return false;
@@ -2048,6 +2240,7 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>SMR のローカル Bounds を、最大変位の分だけ広げる。外部で変更されていた場合は、以後書き込まない。</summary>
         private void UpdateBounds(float maxOffset)
         {
             if (_smr == null) return;
@@ -2079,6 +2272,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>自分で広げたローカル Bounds を元へ戻す。外部で変更されていた場合は上書きしない。</summary>
         private void RestoreBounds()
         {
             if (_smr == null) return;
@@ -2105,6 +2299,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>登録済みのリースを受け取り、現在の Bounds と BlendShape の状態を基準として取り込む。</summary>
         internal void Attach(SkirtMeshCloneLease lease)
         {
             _originalLocalBounds = _smr.localBounds;
@@ -2112,11 +2307,13 @@ namespace SPCRSkirt.Deform
             _lease = lease;
         }
 
+        /// <summary>BlendShape の変位を計算し直し、変形を表示中なら次回のアップロードを強制する。</summary>
         private void RefreshBlendCache()
         {
             if (_hasBlendShapes && UpdateBlendShapeOffsets(true)) _displayState.NoteBlendShapeChanged();
         }
 
+        /// <summary>SMR のボーン割り当てを読み直す。所有権の喪失やボーン構成の不一致を検出した場合は、休止して公開を解放する。</summary>
         public void ResyncBones()
         {
             if (!IsValid) return;
@@ -2134,11 +2331,13 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>一時停止の状態を切り替える。一時停止中は元のメッシュを表示する。</summary>
         public void SetPaused(bool paused)
         {
             _displayState.SetPaused(this, paused);
         }
 
+        /// <summary>SMR の表示を変形元のメッシュへ戻し、Bounds も復元する。</summary>
         private bool RestoreOriginalMeshReference()
         {
             if (_lease == null || !_lease.Swap(_originalMesh)) return false;
@@ -2147,6 +2346,11 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>
+        /// 表示を変形元のメッシュへ戻し、リースと複製メッシュを手放す。
+        /// 途中で例外が出た場合は、リースを退役させる。
+        /// </summary>
+        /// <returns>安全に復元できた場合、またはリースを保持していなかった場合は true。</returns>
         internal bool ReleasePublication()
         {
             var lease = _lease;
@@ -2178,42 +2382,51 @@ namespace SPCRSkirt.Deform
             return restored && !lease.Retired;
         }
 
+        /// <summary>変形を休止し、公開を解放する。</summary>
         public void SuspendAndReleaseClone()
         {
             _displayState.MarkSuspended(this);
         }
 
+        /// <summary>理由を記録したうえで変形を休止し、公開を解放する。</summary>
+        /// <param name="reason">休止理由の識別文字列。空なら以前の理由を維持する。</param>
         internal void SuspendAndReleaseClone(string reason)
         {
             if (!string.IsNullOrEmpty(reason)) _suspendReason = reason;
             _displayState.MarkSuspended(this);
         }
 
+        /// <summary>期待どおりのメッシュを表示しているか（毎フレーム用の軽量な確認）。</summary>
         bool ISkirtDeformDisplayHost.HasDisplayOwnership()
         {
             return HasDisplayOwnership();
         }
 
+        /// <summary>複製メッシュの由来まで含めて所有権を厳密に確認する。確認できない場合は、リースが退役する。</summary>
         bool ISkirtDeformDisplayHost.VerifyOwnershipStrict()
         {
             return _lease != null && _lease.CheckOwnership();
         }
 
+        /// <summary>Bounds を自分で書き換えた状態か。</summary>
         bool ISkirtDeformDisplayHost.HasOwnedBounds
         {
             get { return _boundsOwned; }
         }
 
+        /// <summary>変形用の複製メッシュを作成し、表示へ公開する。</summary>
         bool ISkirtDeformDisplayHost.EnsureClonePublished()
         {
             return EnsureClone();
         }
 
+        /// <summary>元の頂点・法線・接線を複製メッシュへ書き戻す。</summary>
         bool ISkirtDeformDisplayHost.UploadOriginalMesh()
         {
             return UploadOriginalMesh();
         }
 
+        /// <summary>変位を作業配列へ展開し、法線と必要なら接線を更新して複製メッシュへ転送する。</summary>
         bool ISkirtDeformDisplayHost.PrepareAndUploadWork(bool computeTangents, bool uploadTangents)
         {
             if (!HasDisplayOwnership()) return false;
@@ -2222,11 +2435,13 @@ namespace SPCRSkirt.Deform
             return UploadWorkMesh(uploadTangents);
         }
 
+        /// <summary>表示を変形元のメッシュへ切り替える。</summary>
         bool ISkirtDeformDisplayHost.SwapToOriginalMesh()
         {
             return RestoreOriginalMeshReference();
         }
 
+        /// <summary>表示を複製メッシュへ切り替える。</summary>
         bool ISkirtDeformDisplayHost.SwapToCloneMesh()
         {
             if (_clone == null || _lease == null || !_lease.Swap(_clone)) return false;
@@ -2234,21 +2449,25 @@ namespace SPCRSkirt.Deform
             return true;
         }
 
+        /// <summary>自分で書き換えた Bounds を元へ戻す。</summary>
         void ISkirtDeformDisplayHost.RestoreBoundsIfOwned()
         {
             RestoreBounds();
         }
 
+        /// <summary>このフレームの最大変位に合わせて Bounds を広げる。</summary>
         void ISkirtDeformDisplayHost.UpdateBoundsIfOwned()
         {
             UpdateBounds(_pendingMaxOffset);
         }
 
+        /// <summary>前フレームからの残留変位をクリアする。</summary>
         void ISkirtDeformDisplayHost.ClearResidualArray()
         {
             if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
         }
 
+        /// <summary>残留・現在・アップロード済み・目標の変位をすべてクリアする。</summary>
         void ISkirtDeformDisplayHost.ClearAllDeltaArrays()
         {
             if (_prevLocalDelta != null) Array.Clear(_prevLocalDelta, 0, _groupCount);
@@ -2257,11 +2476,13 @@ namespace SPCRSkirt.Deform
             if (_targetDelta != null) Array.Clear(_targetDelta, 0, _groupCount);
         }
 
+        /// <summary>全スロットの Grab 入力をクリアする。</summary>
         void ISkirtDeformDisplayHost.ClearGrabInputs()
         {
             ClearGrabInputs();
         }
 
+        /// <summary>アップロードした変位を比較用に保存し、統計を更新する。</summary>
         void ISkirtDeformDisplayHost.CommitUploadedDeltasAndStats()
         {
             MaxWorldOffsetMm = (float)Math.Sqrt(_pendingMaxWorldSq) * 1000f;
@@ -2277,6 +2498,7 @@ namespace SPCRSkirt.Deform
             ActiveVertexCount = activeVertices;
         }
 
+        /// <summary>統計を変形なしの状態へ戻す。</summary>
         void ISkirtDeformDisplayHost.ResetStatsForRest()
         {
             MaxWorldOffsetMm = 0f;
@@ -2284,6 +2506,7 @@ namespace SPCRSkirt.Deform
             ActiveVertexCount = 0;
         }
 
+        /// <summary>休止時に公開を解放し、Grab 入力・変位・統計を初期化する。理由が未設定なら所有権の喪失とみなす。</summary>
         void ISkirtDeformDisplayHost.OnSuspendReleasePublication()
         {
             if (string.IsNullOrEmpty(_suspendReason)) _suspendReason = "ownership-lost";
@@ -2300,6 +2523,7 @@ namespace SPCRSkirt.Deform
             ActiveVertexCount = 0;
         }
 
+        /// <summary>公開を解放し、全データを破棄して未初期化の状態へ戻す。</summary>
         public void Dispose()
         {
             ClearGrabInputs();
@@ -2416,6 +2640,7 @@ namespace SPCRSkirt.Deform
             _displayState.MarkDisposed();
         }
 
+        /// <summary>初期化の失敗理由を警告ログに残し、途中までの状態を破棄して false を返す。</summary>
         private bool Fail(string reason)
         {
             string smrName = _smr != null && _smr.gameObject != null ? _smr.gameObject.name : "?";
@@ -2426,11 +2651,13 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>外部デフォーマが生成したメッシュか（名前で判定する）。</summary>
         public static bool MeshNameConflicts(Mesh mesh)
         {
             return mesh != null && SkirtSurfaceSolver.IsExternalDeformerMeshName(mesh.name);
         }
 
+        /// <summary>点が、余白を加えたコライダーの AABB の外側にあるか。</summary>
         private static bool OutsideAabb(Vec3f p, SurfaceColliderInfo col, float margin)
         {
             return p.X < col.AabbMin.x - margin || p.X > col.AabbMax.x + margin ||
@@ -2438,12 +2665,14 @@ namespace SPCRSkirt.Deform
                    p.Z < col.AabbMin.z - margin || p.Z > col.AabbMax.z + margin;
         }
 
+        /// <summary>2 つの Bounds の中心とサイズが、許容誤差内で一致するか。</summary>
         private static bool BoundsClose(Bounds a, Bounds b, float eps)
         {
             return (a.center - b.center).sqrMagnitude <= eps * eps &&
                    (a.size - b.size).sqrMagnitude <= eps * eps;
         }
 
+        /// <summary>全成分が有限値か。</summary>
         private static bool IsFinite(Vector3 v)
         {
             return !float.IsNaN(v.x) && !float.IsInfinity(v.x)
@@ -2451,12 +2680,14 @@ namespace SPCRSkirt.Deform
                 && !float.IsNaN(v.z) && !float.IsInfinity(v.z);
         }
 
+        /// <summary>2 つの境界値の間を、0 から 1 へ滑らかに補間する。</summary>
         private static float SmoothStep(float edge0, float edge1, float x)
         {
             float t = Mathf.Clamp01((x - edge0) / (edge1 - edge0));
             return t * t * (3f - 2f * t);
         }
 
+        /// <summary>同じ位置とみなせる既存の溶接グループを、隣接セルも含めて探す。なければ -1。</summary>
         private static int FindWeldGroup(
             Dictionary<long, List<int>> cells,
             List<Vector3> repPositions,
@@ -2484,6 +2715,7 @@ namespace SPCRSkirt.Deform
             return -1;
         }
 
+        /// <summary>溶接グループを、位置に対応する格子セルへ登録する。</summary>
         private static void AddCell(Dictionary<long, List<int>> cells, Vector3 p, int group)
         {
             int gx, gy, gz;
@@ -2498,6 +2730,7 @@ namespace SPCRSkirt.Deform
             list.Add(group);
         }
 
+        /// <summary>座標を格子番号へ量子化する。各軸は 21 ビットに収まる範囲へ制限する。</summary>
         private static void Quantize(Vector3 p, out int x, out int y, out int z)
         {
             x = Mathf.Clamp(Mathf.RoundToInt(p.x / PositionQuantum), -1048576, 1048575);
@@ -2505,6 +2738,7 @@ namespace SPCRSkirt.Deform
             z = Mathf.Clamp(Mathf.RoundToInt(p.z / PositionQuantum), -1048576, 1048575);
         }
 
+        /// <summary>3 軸の格子番号を、各 21 ビットで 1 つのキーへまとめる。</summary>
         private static long PackKey(int x, int y, int z)
         {
             long ux = (long)(x + 1048576);
@@ -2513,6 +2747,7 @@ namespace SPCRSkirt.Deform
             return (ux << 42) | (uy << 21) | uz;
         }
 
+        /// <summary>ベクトルの長さを上限以下に制限する。上限が 0 以下なら零ベクトルにする。</summary>
         private static void ClampMagnitude(ref Vec3f v, float max)
         {
             if (max <= 0f)

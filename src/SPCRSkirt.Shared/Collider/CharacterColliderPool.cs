@@ -16,9 +16,13 @@ namespace SPCRSkirt.Collider
     /// </summary>
     internal struct SurfaceColliderSyncResult
     {
+        /// <summary>構築したコライダー。有効なのは先頭から <see cref="Count"/> 件。</summary>
         public SurfaceColliderInfo[] Colliders;
+        /// <summary><see cref="Colliders"/> の各要素が四肢（太もも・ふくらはぎ・OuterPusher）か。</summary>
         public bool[] IsLimb;
+        /// <summary>有効なコライダー数。</summary>
         public int Count;
+        /// <summary>公開結果の有効性を確認するトークン。未公開の場合は既定値。</summary>
         public SurfacePublicationToken Token;
     }
 
@@ -42,9 +46,13 @@ namespace SPCRSkirt.Collider
         /// <summary>プール内の 1 部位分のエントリ。</summary>
         public sealed class Entry
         {
+            /// <summary>担当する部位（1 ビットのみ）。</summary>
             public BodyColliderPartMask Part;
+            /// <summary>診断用の名前。フィットできなかった部位では部位名。</summary>
             public string Name = string.Empty;
+            /// <summary>形状の基準になるボーン。フィットできなかった部位では null。</summary>
             public Transform HostBone;
+            /// <summary>全インスタンスで共有する L1 用のプロキシコライダー。</summary>
             public SPCRJointDynamicsCollider Proxy;
 
             /// <summary>フィット済み形状仕様（再フィット時に差し替える）。</summary>
@@ -54,10 +62,15 @@ namespace SPCRSkirt.Collider
             public bool IsOuterPusher;
 
             // 毎フレーム更新される解決済みジオメトリ。
+            /// <summary>ワールド空間の中心。</summary>
             public Vector3 Center;
+            /// <summary>ワールド空間の回転。ローカル Y がカプセルの軸になる。</summary>
             public Quaternion Rotation = Quaternion.identity;
+            /// <summary>Head 側のワールド半径。</summary>
             public float WorldRadius;
+            /// <summary>Head 側の半径に対する Tail 側の半径の比率。</summary>
             public float RadiusTailScale = 1.0f;
+            /// <summary>両端の球の中心間の距離。</summary>
             public float WorldHeight;
 
             /// <summary>ホスト骨が有効か（第 1 層・第 2 層の共通前提条件）。</summary>
@@ -76,7 +89,9 @@ namespace SPCRSkirt.Collider
         /// <summary>部位順（固定インデックス）のプロキシ配列。</summary>
         public SPCRJointDynamicsCollider[] Proxies => AllProxies;
 
+        /// <summary>エントリ数。</summary>
         public int EntryCount => _entries.Count;
+        /// <summary>固定インデックス順のエントリ一覧。</summary>
         public List<Entry> Entries => _entries;
 
         /// <summary>直近のフィット診断サマリ。</summary>
@@ -95,9 +110,13 @@ namespace SPCRSkirt.Collider
         private PoolGeometryFreshnessKey _sharedLimbBuiltKey = PoolGeometryFreshnessKey.Invalid;
         private BodyColliderPartMask _sharedLimbBuiltDisabledParts;
 
+        /// <summary><see cref="Initialize"/> のたびに増える初期化世代。</summary>
         public int InitGeneration { get; private set; }
+        /// <summary>初期化または再フィットのたびに増える形状世代。</summary>
         public int FitGeneration { get; private set; }
+        /// <summary>最後にジオメトリ更新を完了したフレーム番号。未更新なら -1。</summary>
         public int LastTickFrame { get; private set; } = -1;
+        /// <summary>最後にジオメトリ更新を完了した時点のフレーム番号と世代の組。</summary>
         public PoolGeometryFreshnessKey LastTickKey => _lastTickKey;
 
         /// <summary>
@@ -105,8 +124,11 @@ namespace SPCRSkirt.Collider
         /// 1 人シーンや他キャラ消費者 0 件時は未構築（長さ 0）。
         /// </summary>
         public SurfaceColliderInfo[] SharedLimbColliders => _sharedLimbColliders;
+        /// <summary><see cref="SharedLimbColliders"/> の有効件数。</summary>
         public int SharedLimbColliderCount => _sharedLimbColliderCount;
+        /// <summary><see cref="SharedLimbColliders"/> の先頭に並ぶ OuterPusher の件数。</summary>
         public int SharedLimbOuterPusherCount => _sharedLimbOuterPusherCount;
+        /// <summary>他キャラ向けの四肢コライダーを構築済みか。</summary>
         public bool IsSharedLimbBuilt => _sharedLimbBuiltKey.FrameCount >= 0 && _sharedLimbColliders.Length > 0;
 
         private static readonly bool[] EmptySurfaceColliderIsLimb = new bool[0];
@@ -131,6 +153,7 @@ namespace SPCRSkirt.Collider
         /// <summary>完了済みジオメトリ世代（単調増加、0 = 無効）。</summary>
         public long CompletedGeometryGeneration => _surfaceCache.CompletedGeometryGeneration;
 
+        /// <summary>トークンが指す公開結果を、現在も安全に読み取れるか。</summary>
         internal bool IsPublicationValid(SurfacePublicationToken token)
         {
             return _surfaceCache.IsPublicationValid(token, IsInitialized, InitGeneration);
@@ -200,7 +223,7 @@ namespace SPCRSkirt.Collider
         /// 体型変化（ABMX 等）に合わせて既存プロキシの形状仕様のみを再フィットする。
         /// プロキシ GameObject と固定インデックスは維持するため、
         /// 各 <c>Controller._ColliderTbl</c> の参照と配列長はそのまま再利用できる。
-        /// 実際の形状は次の <see cref="TickGeometry"/> が反映する。
+        /// 実際の形状は次の <see cref="TickGeometry(ChaControl, SPCRSkirtConfig)"/> が反映する。
         /// </summary>
         public void RefitInPlace(ChaControl chaControl, SPCRSkirtConfig config)
         {
@@ -229,6 +252,7 @@ namespace SPCRSkirt.Collider
             InvalidateSharedLimbSlice();
         }
 
+        /// <summary>指定した部位の形状仕様を探す。なければ null。</summary>
         private static BodyMeshColliderFitter.FittedColliderSpec FindSpec(
             List<BodyMeshColliderFitter.FittedColliderSpec> specs,
             BodyColliderPartMask part)
@@ -243,14 +267,15 @@ namespace SPCRSkirt.Collider
         }
 
         /// <summary>
-        /// 毎フレーム 1 回だけ(pool 単位)C# 側のジオメトリ計算とプロキシ Transform 更新を行う。
-        /// 続く各インスタンスの <c>SyncColliders</c> がこの結果hart を参照する。
+        /// 毎フレーム 1 回だけ（プール単位で）C# 側のジオメトリ計算とプロキシの Transform 更新を行う。
+        /// 続く各インスタンスの <c>SyncColliders</c> がこの結果を参照する。
         /// </summary>
         public void TickGeometry(ChaControl chaControl, SPCRSkirtConfig config)
         {
             TickGeometry(chaControl, config, Time.frameCount);
         }
 
+        /// <summary>フレーム番号を指定してジオメトリを更新する。全エントリを処理し終えた場合だけ、完了済みとして公開可能にする。</summary>
         internal void TickGeometry(ChaControl chaControl, SPCRSkirtConfig config, int frameCount)
         {
             if (!IsInitialized || config == null) return;
@@ -308,6 +333,7 @@ namespace SPCRSkirt.Collider
             _surfaceCache.CompleteGeometry();
         }
 
+        /// <summary>他キャラ向け四肢コライダーの構築結果を失効させる。配列は再利用のため保持する。</summary>
         public void InvalidateSharedLimbSlice()
         {
             _sharedLimbColliderCount = 0;
@@ -319,6 +345,11 @@ namespace SPCRSkirt.Collider
         /// 他キャラ消費者が存在するフレームのみ、必要に応じて姿勢を 1 回更新したうえで
         /// <see cref="SharedLimbColliders"/> を遅延構築する（outer 先頭・collisionScale = 1.0f 固定）。
         /// </summary>
+        /// <param name="chaControl">プールを所有するキャラ。</param>
+        /// <param name="config">所有キャラの設定。</param>
+        /// <param name="tickGeometryIfStale">このフレームの姿勢が未更新の場合に、ジオメトリを更新するか。</param>
+        /// <param name="frameCount">現在のフレーム番号。</param>
+        /// <returns>有効な四肢コライダー数。</returns>
         internal int EnsureSharedLimbCollidersForTick(
             ChaControl chaControl,
             SPCRSkirtConfig config,
@@ -531,6 +562,7 @@ namespace SPCRSkirt.Collider
         /// 第 2 層用コライダーを自グループ有効部位のみで <paramref name="colliders"/> へ構築する。
         /// 床（Floor）部位は第 2 層には使わないため除外する。
         /// </summary>
+        /// <returns>構築したコライダー数。</returns>
         private int BuildSurfaceCollidersInto(
             SurfaceColliderInfo[] colliders,
             bool[] isLimb,
@@ -567,6 +599,7 @@ namespace SPCRSkirt.Collider
             return count;
         }
 
+        /// <summary>エントリの解決済みジオメトリに衝突スケールを掛け、軸と AABB を含む L2 用の形状を作る。</summary>
         private static SurfaceColliderInfo BuildSurfaceColliderInfo(
             Entry entry,
             bool treatAsOuterPusher,
@@ -598,6 +631,7 @@ namespace SPCRSkirt.Collider
             return info;
         }
 
+        /// <summary>L2 用の形状と四肢フラグを配列の末尾へ書き込む。空きがなければ何もしない。</summary>
         private static void WriteSurfaceCollider(
             SurfaceColliderInfo[] colliders, bool[] isLimb,
             Entry entry, bool treatAsOuterPusher, float collisionScale, ref int writeIndex)
@@ -614,6 +648,7 @@ namespace SPCRSkirt.Collider
             writeIndex++;
         }
 
+        /// <summary>私有の作業配列と全共有スロットの配列長を、エントリ数に合わせる。</summary>
         private void EnsureSurfaceCapacity()
         {
             int needed = _entries.Count;
@@ -643,11 +678,14 @@ namespace SPCRSkirt.Collider
             }
         }
 
+        /// <summary>プロキシと全キャッシュを破棄し、L2 マネージャへ破棄を通知する。</summary>
         public void Dispose()
         {
             DisposeCore(true);
         }
 
+        /// <summary>公開結果を失効させ、プロキシと配列を破棄する。</summary>
+        /// <param name="notifyManager">L2 マネージャへ破棄を通知するか。再初期化の前処理では false。</param>
         private void DisposeCore(bool notifyManager)
         {
             _surfaceCache.Invalidate();

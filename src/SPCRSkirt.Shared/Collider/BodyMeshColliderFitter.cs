@@ -6,23 +6,38 @@ using UnityEngine;
 
 namespace SPCRSkirt.Collider
 {
+    /// <summary>
+    /// 体メッシュの頂点とボーンウェイトから、全身の部位別コライダー形状を求める。
+    /// 部位ごとの頂点分布にカプセルや球を当てはめ、ホストボーン基準の形状仕様として返す。
+    /// </summary>
     public static class BodyMeshColliderFitter
     {
+        /// <summary>フィット済みの部位 1 件分の形状仕様。長さはフィット時のスケールで測った値。</summary>
         public class FittedColliderSpec
         {
+            /// <summary>診断用の名前。</summary>
             public string Name;
 
             /// <summary>部位ビット（<see cref="BodyColliderPartMask"/>）。</summary>
             public BodyColliderPartMask Part;
 
+            /// <summary>形状の基準になるボーン。</summary>
             public Transform HostBone;
+            /// <summary>ホストボーンの位置と回転だけを基準にした中心（スケールは含まない）。</summary>
             public Vector3 LocalCenter;
+            /// <summary>ホストボーンに対する回転。ローカル Y がカプセルの軸になる。</summary>
             public Quaternion LocalRotation;
+            /// <summary>Head 側の半径。</summary>
             public float BaseRadius;
+            /// <summary>Tail 側の半径。</summary>
             public float BaseTailRadius;
+            /// <summary>両端の球の中心間の距離。球の場合は 0。</summary>
             public float BaseHeight;
+            /// <summary>フィット時のホストボーンの平均スケール。以後のスケール変化を補正する基準に使う。</summary>
             public float FitHostScale;
+            /// <summary>姿勢の急変（スナップ）を監視する対象に含めるか。</summary>
             public bool MonitorPoseSnap;
+            /// <summary>フィットに使った頂点数。頂点を使わない形状では 0。</summary>
             public int SampledVertexCount;
         }
 
@@ -32,10 +47,15 @@ namespace SPCRSkirt.Collider
         /// </summary>
         public enum ColliderCategory
         {
+            /// <summary>部位別の微調整カテゴリに該当しない部位。</summary>
             Other = 0,
+            /// <summary>太ももとふくらはぎ。</summary>
             Thigh = 1,
+            /// <summary>尻。</summary>
             Butt = 2,
+            /// <summary>腰まわり（UpperWaist / Waist / Pelvis）。</summary>
             Waist = 3,
+            /// <summary>床。</summary>
             Floor = 4
         }
 
@@ -58,6 +78,10 @@ namespace SPCRSkirt.Collider
             }
         }
 
+        /// <summary>
+        /// ボーンが影響する体の領域。頂点を部位別に振り分けるための内部分類で、各値は同名の部位に対応する。
+        /// <c>Head</c> はボーン名からは割り当てず、頭部は顔メッシュを使う専用の処理でフィットする。
+        /// </summary>
         [Flags]
         private enum RegionMask
         {
@@ -86,7 +110,7 @@ namespace SPCRSkirt.Collider
             Head = 1 << 21
         }
 
-        /// <summary>頂点ウェイト所属部位のビット集合（内部スAMPLING 用・実判定は Part ビット）。</summary>
+        /// <summary>内部の領域分類を、同名の部位ビットへ変換する。</summary>
         private static BodyColliderPartMask ToPartMask(RegionMask mask)
         {
             BodyColliderPartMask result = BodyColliderPartMask.None;
@@ -115,6 +139,7 @@ namespace SPCRSkirt.Collider
             return result;
         }
 
+        /// <summary>3 軸のスケールの絶対値の平均を返す。下限は 0.001。</summary>
         public static float MeanAbsScale(Vector3 s)
         {
             return Mathf.Max(0.001f, (Mathf.Abs(s.x) + Mathf.Abs(s.y) + Mathf.Abs(s.z)) / 3f);
@@ -158,6 +183,13 @@ namespace SPCRSkirt.Collider
         /// フィット済み仕様からワールド空間のコライダー形状を算出する。
         /// 床（Floor）は半径 100m の球として固定。
         /// </summary>
+        /// <param name="spec">フィット済みの形状仕様。</param>
+        /// <param name="config">半径・長さ・位置の補正に使う設定。null なら補正しない。</param>
+        /// <param name="center">ワールド空間の中心。</param>
+        /// <param name="rotation">ワールド空間の回転。ローカル Y がカプセルの軸になる。</param>
+        /// <param name="worldRadius">Head 側のワールド半径。</param>
+        /// <param name="tailScale">Head 側の半径に対する Tail 側の半径の比率。</param>
+        /// <param name="worldHeight">両端の球の中心間の距離。</param>
         public static void ComputeFittedGeometry(
             FittedColliderSpec spec,
             CharacterColliderConfig config,
@@ -198,6 +230,14 @@ namespace SPCRSkirt.Collider
             tailScale = (worldHeight > 1e-5f) ? Mathf.Clamp(effTailR / effHeadR, 0.2f, 3.0f) : 1.0f;
         }
 
+        /// <summary>
+        /// 現在の姿勢でスキニングした体メッシュの頂点をウェイトで部位別に振り分け、各部位のコライダー形状を求める。
+        /// 頂点やボーンが不足する部位は、結果に含めない。
+        /// </summary>
+        /// <param name="chaControl">対象のキャラ。</param>
+        /// <param name="config">キャラの設定（現在の処理では未使用）。</param>
+        /// <param name="diagnosticSummary">フィット結果、または失敗理由の診断用文字列。</param>
+        /// <returns>フィットできた部位の形状仕様。体メッシュを読み取れない場合は空のリスト。</returns>
         public static List<FittedColliderSpec> FitFromBodyMesh(
             ChaControl chaControl,
             SPCRSkirtConfig config,
@@ -393,13 +433,13 @@ namespace SPCRSkirt.Collider
                 if (mNeck) neckVerts.Add(worldPos);
             }
 
-            // 1. Thigh & Calf tapered capsules
+            // 1. 太ももとふくらはぎ: 両端の半径が異なるカプセル
             TryAddLimbSpec(specs, "Fitted_Thigh_L", BodyColliderPartMask.ThighL, thighL, kneeL, thighLVerts, true);
             TryAddLimbSpec(specs, "Fitted_Thigh_R", BodyColliderPartMask.ThighR, thighR, kneeR, thighRVerts, true);
             TryAddLimbSpec(specs, "Fitted_Calf_L", BodyColliderPartMask.CalfL, kneeL, ankleL, calfLVerts, false);
             TryAddLimbSpec(specs, "Fitted_Calf_R", BodyColliderPartMask.CalfR, kneeR, ankleR, calfRVerts, false);
 
-            // 2. Pelvis orthonormal basis for Pelvis, Waist, UpperWaist, and Buttocks
+            // 2. 骨盤の正規直交基底を求め、Pelvis・Waist・UpperWaist・尻のフィットに使う
             bool hasPelvisFront = false;
             float wPelvisFront = 0f;
 
@@ -414,7 +454,7 @@ namespace SPCRSkirt.Collider
                     wPelvisFront = pFront;
                 }
 
-                // Buttocks hosted on waist02 using the same orthonormal basis
+                // 尻は waist02 をホストとし、骨盤と同じ正規直交基底を使う
                 var buttLSpec = FitButtSphere("Fitted_Butt_L", BodyColliderPartMask.ButtL, -1f, waist02, buttLVerts, axisR, axisU, axisF, hasPelvisFront, wPelvisFront);
                 if (buttLSpec != null) specs.Add(buttLSpec);
 
@@ -436,7 +476,7 @@ namespace SPCRSkirt.Collider
                 if (upperSpec != null) specs.Add(upperSpec);
             }
 
-            // 3. Arms: Forearm / Hand / Shoulder / UpperArm
+            // 3. 腕: 前腕・手・肩・上腕
             TryAddLimbSpec(specs, "Fitted_Forearm_L", BodyColliderPartMask.ForearmL, forearmL, handL, forearmLVerts, false);
             TryAddLimbSpec(specs, "Fitted_Forearm_R", BodyColliderPartMask.ForearmR, forearmR, handR, forearmRVerts, false);
             TryAddHandSpec(specs, "Fitted_Hand_L", BodyColliderPartMask.HandL, handL, handLVerts);
@@ -446,7 +486,7 @@ namespace SPCRSkirt.Collider
             TryAddLimbSpec(specs, "Fitted_UpperArm_L", BodyColliderPartMask.UpperArmL, upperArmL, forearmL, upperArmLVerts, false);
             TryAddLimbSpec(specs, "Fitted_UpperArm_R", BodyColliderPartMask.UpperArmR, upperArmR, forearmR, upperArmRVerts, false);
 
-            // 4. Chest（胸郭・背中）— spine03（フォールバック spine02）ホストの横向きカプセル
+            // 4. 胸郭・背中（Chest）— spine03（なければ spine02）をホストとする横向きカプセル
             // 骨盤・太ももではなく上半身ボーン（肩/上腕・首・バスト）から基底を算出してポーズ歪みを防ぐ。
             Transform chestHost = spine03 != null ? spine03 : spine02;
             Vector3 chestWorldForward = chaControl.transform.forward;
@@ -458,20 +498,20 @@ namespace SPCRSkirt.Collider
                 if (chestSpec != null) specs.Add(chestSpec);
             }
 
-            // 5. Bust（胸）— cf_j_bust01_L/R ホスト（胸揺れ追従）・cf_j_bnip02_* 基準の前面揃え左右球
+            // 5. 胸（Bust）— cf_j_bust01_L/R をホストとし（胸揺れに追従）、cf_j_bnip02_* を基準に前面を揃えた左右の球
             var bustLSpec = FitBustSphere("Fitted_Bust_L", BodyColliderPartMask.BustL, bustL, bnipL, chestWorldForward, bustLVerts);
             if (bustLSpec != null) specs.Add(bustLSpec);
             var bustRSpec = FitBustSphere("Fitted_Bust_R", BodyColliderPartMask.BustR, bustR, bnipR, chestWorldForward, bustRVerts);
             if (bustRSpec != null) specs.Add(bustRSpec);
 
-            // 6. Neck — cf_j_neck → cf_j_head の同軸カプセル（短いボーンでの 2 スライス傾き暴走を防止）
+            // 6. 首（Neck）— cf_j_neck → cf_j_head の同軸カプセル（短いボーンでの 2 スライス傾き暴走を防止）
             TryAddCoaxialCapsuleSpec(specs, "Fitted_Neck", BodyColliderPartMask.Neck, neck, head, neckVerts, 0.022f, 0.065f);
 
-            // 7. Head — 顔 SMR から縦長カプセル、非可読時は距離フォールバック
+            // 7. 頭（Head）— 顔の SMR に合わせた縦長カプセル。読み取れない場合は首との距離から求める
             var headSpec = FitHeadCapsule(chaControl, head, neck);
             if (headSpec != null) specs.Add(headSpec);
 
-            // 8. Floor sphere（半径 100m の球）
+            // 8. 床（Floor）— 半径 100m の球
             if (root != null)
             {
                 specs.Add(new FittedColliderSpec
@@ -494,6 +534,10 @@ namespace SPCRSkirt.Collider
             return specs;
         }
 
+        /// <summary>
+        /// 体の SMR を探す。<c>rendBody</c> が読み取り可能ならそれを使い、
+        /// 使えなければ体の配下から、名前に o_body を含むものを優先して頂点数が最大の SMR を選ぶ。
+        /// </summary>
         private static SkinnedMeshRenderer FindBodySkinnedMeshRenderer(ChaControl chaControl)
         {
             if (chaControl.rendBody is SkinnedMeshRenderer directSmr &&
@@ -530,6 +574,7 @@ namespace SPCRSkirt.Collider
             return best;
         }
 
+        /// <summary>名前からボーンを引く辞書を作る。同名のボーンは、SMR が参照するものを優先する。</summary>
         private static Dictionary<string, Transform> BuildBoneMap(GameObject objBodyBone, Transform[] smrBones)
         {
             var map = new Dictionary<string, Transform>(StringComparer.OrdinalIgnoreCase);
@@ -562,6 +607,7 @@ namespace SPCRSkirt.Collider
             return map;
         }
 
+        /// <summary>候補名を順に調べ、最初に見つかったボーンを返す。なければ null。</summary>
         private static Transform FindBone(Dictionary<string, Transform> map, params string[] names)
         {
             for (int i = 0; i < names.Length; i++)
@@ -574,6 +620,7 @@ namespace SPCRSkirt.Collider
             return null;
         }
 
+        /// <summary>ボーン名の部分一致と左右の接尾辞から領域を分類する。1 本のボーンが複数の領域に該当する場合もある。</summary>
         private static RegionMask ClassifyBoneRegion(string boneName)
         {
             if (string.IsNullOrEmpty(boneName)) return RegionMask.None;
@@ -658,6 +705,7 @@ namespace SPCRSkirt.Collider
             return mask;
         }
 
+        /// <summary>ボーン 1 本分のウェイトを、そのボーンが属するすべての領域へ加算する。</summary>
         private static void AccumulateWeight(
             int boneIndex,
             float weight,
@@ -711,11 +759,17 @@ namespace SPCRSkirt.Collider
             if ((m & RegionMask.Neck) != 0) wNeck += weight;
         }
 
+        /// <summary>ワールド座標を、ホストボーンの位置と回転だけを基準とする座標へ変換する（スケールは除去しない）。</summary>
         private static Vector3 ToRigidFrame(Transform host, Vector3 worldPos)
         {
             return Quaternion.Inverse(host.rotation) * (worldPos - host.position);
         }
 
+        /// <summary>
+        /// 腕や脚など、長いボーン用のカプセルをフィットする。
+        /// ボーンの上側と下側の 2 断面で中心と半径を求め、両端の半径が異なるカプセルにする。
+        /// 頂点数が 16 未満、ボーン長が 0.03 未満、または断面を求められない場合は追加しない。
+        /// </summary>
         private static void TryAddLimbSpec(
             List<FittedColliderSpec> specs,
             string name,
@@ -813,6 +867,16 @@ namespace SPCRSkirt.Collider
             });
         }
 
+        /// <summary>軸方向の指定範囲にある頂点から、断面の中心と半径を求める。該当する頂点が 6 個未満なら false を返す。</summary>
+        /// <param name="allT">頂点ごとの軸方向の座標。</param>
+        /// <param name="allU">頂点ごとの断面 U 座標。</param>
+        /// <param name="allW">頂点ごとの断面 W 座標。</param>
+        /// <param name="tMin">軸方向の範囲の下限。</param>
+        /// <param name="tMax">軸方向の範囲の上限。</param>
+        /// <param name="centerU">断面中心の U 座標。外れ値を除いた範囲の中点。</param>
+        /// <param name="centerW">断面中心の W 座標。外れ値を除いた範囲の中点。</param>
+        /// <param name="radius">断面中心からの距離の 88 パーセンタイル（上下限あり）。</param>
+        /// <param name="meanT">該当する頂点の軸方向座標の平均。</param>
         private static bool FitLimbSlice(
             List<float> allT,
             List<float> allU,
@@ -1026,6 +1090,10 @@ namespace SPCRSkirt.Collider
             }
         }
 
+        /// <summary>
+        /// 腰まわりと尻のフィットに使う正規直交基底（右・上・前）を、ホストボーン基準で求める。
+        /// 右は左右の太もも、上は腰または背骨のボーンの方向から決める。
+        /// </summary>
         private static void ComputePelvisBasis(
             Transform host,
             Transform thighL,
@@ -1072,7 +1140,7 @@ namespace SPCRSkirt.Collider
             if (axisF.sqrMagnitude < 1e-6f) axisF = Vector3.forward;
             else axisF.Normalize();
 
-            // Mandatory polarity check: buttocks must lie in -axisF so +axisF is strictly Forward
+            // 前後の向きを必ず確定する: 尻の頂点が -axisF 側に来るようにし、+axisF を常に前方とする。
             int buttCount = buttLVerts.Count + buttRVerts.Count;
             if (buttCount > 0)
             {
@@ -1088,6 +1156,19 @@ namespace SPCRSkirt.Collider
             }
         }
 
+        /// <summary>
+        /// 胴体用の横向きカプセルをフィットする。半径は前後の奥行き、長さは左右の幅から求める。
+        /// 頂点数が 16 未満の場合は null を返す。
+        /// </summary>
+        /// <param name="name">診断用の名前。</param>
+        /// <param name="part">対象の部位。</param>
+        /// <param name="host">ホストボーン。</param>
+        /// <param name="worldVerts">部位に属する頂点のワールド座標。</param>
+        /// <param name="axisR">基底の右方向。</param>
+        /// <param name="axisU">基底の上方向。</param>
+        /// <param name="axisF">基底の前方向。</param>
+        /// <param name="depthTighten">前後の奥行きに掛ける縮小率。</param>
+        /// <param name="wFront">前方向の座標の 97 パーセンタイル。体の前面の位置として使う。</param>
         private static FittedColliderSpec FitHorizontalTorsoCapsule(
             string name,
             BodyColliderPartMask part,
@@ -1153,6 +1234,20 @@ namespace SPCRSkirt.Collider
             };
         }
 
+        /// <summary>
+        /// 尻の球をフィットする。後面と外側の面に球を合わせ、骨盤の前面が分かる場合は、前後の厚みの半分までに半径を抑える。
+        /// 頂点数が 12 未満の場合は null を返す。
+        /// </summary>
+        /// <param name="name">診断用の名前。</param>
+        /// <param name="part">対象の部位。</param>
+        /// <param name="defaultSideSign">頂点分布から左右を判定できない場合に使う符号（左が -1、右が +1）。</param>
+        /// <param name="host">ホストボーン。</param>
+        /// <param name="worldVerts">部位に属する頂点のワールド座標。</param>
+        /// <param name="axisR">基底の右方向。</param>
+        /// <param name="axisU">基底の上方向。</param>
+        /// <param name="axisF">基底の前方向。</param>
+        /// <param name="hasPelvisFront">骨盤の前面の位置が有効か。</param>
+        /// <param name="wPelvisFront">骨盤の前面の位置（前方向の座標）。</param>
         private static FittedColliderSpec FitButtSphere(
             string name,
             BodyColliderPartMask part,
@@ -1229,6 +1324,7 @@ namespace SPCRSkirt.Collider
             };
         }
 
+        /// <summary>手のカプセルをフィットする。手首のボーンから頂点の重心へ向かう方向を軸とする。頂点数が 12 未満の場合は追加しない。</summary>
         private static void TryAddHandSpec(
             List<FittedColliderSpec> specs,
             string name,
@@ -1445,7 +1541,7 @@ namespace SPCRSkirt.Collider
                 };
             }
 
-            // フォールバック：head〜neck 距離または身長比から既定半径のカプセルを生成する。
+            // フォールバック: 首のボーンまでの距離（取得できなければ既定値 0.12）からカプセルを作る。
             float neckDistance = 0.12f;
             if (neckBone != null)
             {
@@ -1503,7 +1599,7 @@ namespace SPCRSkirt.Collider
             if (lp.z > zMax) zMax = lp.z;
         }
 
-        /// <summary>顔 SMR（objHead 配下）から頂点のワールド座標を集める。読取不能なら null。</summary>
+        /// <summary>顔の SMR（objHead 配下で頂点数が最大のもの）から頂点のワールド座標を集める。読み取れない場合や、有効な頂点が 16 個未満の場合は null。</summary>
         private static List<Vector3> CollectHeadVertices(ChaControl chaControl, Transform headBone)
         {
             if (chaControl == null || chaControl.objHead == null) return null;
@@ -1579,6 +1675,7 @@ namespace SPCRSkirt.Collider
             return result.Count >= 16 ? result : null;
         }
 
+        /// <summary>昇順に並べた値から、指定した割合（0..1）の位置の値を線形補間で求める。空なら 0。</summary>
         private static float PercentileSorted(List<float> sorted, float p)
         {
             if (sorted.Count == 0) return 0f;

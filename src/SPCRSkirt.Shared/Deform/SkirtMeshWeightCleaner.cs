@@ -6,24 +6,55 @@ using SPCRSkirt.Deform;
 
 namespace SPCRSkirt.Deform
 {
+    /// <summary>
+    /// 1 つの SMR に対する Weight Cleanup の適用と解除を担当する。
+    /// メッシュの複製と表示の差し替えは <see cref="SkirtMeshCloneLease"/> を通して行う。
+    /// </summary>
     public sealed class SkirtMeshWeightCleaner
     {
+        /// <summary>直近の <see cref="Apply"/> でウェイトを適用できたか。</summary>
         public bool LastApplied { get; private set; }
+        /// <summary>直近の適用を見送った理由の識別文字列。適用できた場合は空文字。</summary>
         public string LastSkippedReason { get; private set; } = string.Empty;
+        /// <summary>直近の計算でウェイトが変化した頂点数。</summary>
         public int LastModifiedCount { get; private set; }
+        /// <summary>直近の計算で同一位置とみなした頂点グループ数。</summary>
         public int LastWeldGroupCount { get; private set; }
+        /// <summary>直近の計算における、1 頂点あたりの体側ウェイト減少量の最大値。</summary>
         public float LastMaxExternalDrop { get; private set; }
+        /// <summary>存在しない、または体のボーン階層に属さないため、減衰の対象から外したボーン数。</summary>
         public int LastSkippedNonBody { get; private set; }
+        /// <summary>対象メッシュの頂点数。</summary>
         public int VertexCount { get; private set; }
+        /// <summary>頂点数が 65535 を超え、第 2 層（L2）の対象にできないメッシュか。</summary>
         public bool L2Incompatible { get; private set; }
+        /// <summary>適用を要求した所有者の表示名（診断用）。</summary>
         public string OwnerName { get; private set; } = string.Empty;
+        /// <summary>保持中のリースを参照しているデフォーマの数。リースがなければ 0。</summary>
         public int LeaseRefCount => _lease != null ? _lease.DeformerRefCount : 0;
 
         private SkirtMeshCloneLease _lease;
         private SkinnedMeshRenderer _smr;
         private object _owner;
+        /// <summary>対象の SMR。</summary>
         public SkinnedMeshRenderer Renderer => _smr;
 
+        /// <summary>
+        /// SMR のウェイトを検証し、スカート頂点に混ざる体側ボーンのウェイトを減衰させた複製メッシュへ差し替える。
+        /// 適用を見送る場合は、保持していたリースも手放す。
+        /// </summary>
+        /// <param name="smr">対象の SMR。</param>
+        /// <param name="owner">リースの所有者を識別するオブジェクト。</param>
+        /// <param name="ownerName">所有者の表示名（診断用）。</param>
+        /// <param name="priority">所有者の優先度。別の所有者が適用済みの場合は、それより大きいときだけ引き継げる。</param>
+        /// <param name="movableBones">物理で動くスカートのボーン。</param>
+        /// <param name="boneDepths">可動ボーンの階層深度。1 未満または未登録の場合は 0 とみなす。</param>
+        /// <param name="protectedSisterBones">ウェイトを維持するボーン。</param>
+        /// <param name="objBodyBone">体のボーン階層のルート。この配下にある残りのボーンを減衰の対象とする。</param>
+        /// <param name="strength">減衰の強さ。0 以下なら適用しない。</param>
+        /// <param name="generation">現在の衣装世代。</param>
+        /// <param name="skippedReason">適用を見送った理由の識別文字列。適用できた場合は空文字。</param>
+        /// <returns>複製メッシュへ差し替えた場合は true。</returns>
         public bool Apply(
             SkinnedMeshRenderer smr,
             object owner,
@@ -193,6 +224,7 @@ namespace SPCRSkirt.Deform
             }
         }
 
+        /// <summary>保持中のリースを手放し、適用を見送った理由を記録して false を返す。</summary>
         private bool Skip(string reason, out string skippedReason)
         {
             if (_lease != null)
@@ -205,6 +237,7 @@ namespace SPCRSkirt.Deform
             return false;
         }
 
+        /// <summary>保持中のリースを手放す。ほかに利用者がいなければ、元のメッシュへ戻る。</summary>
         public void Dispose()
         {
             if (_lease != null)
@@ -215,6 +248,7 @@ namespace SPCRSkirt.Deform
             _smr = null;
         }
 
+        /// <summary>直近の適用結果を診断情報へ追記する。</summary>
         public void AppendDiagnostics(StringBuilder sb)
         {
             if (sb == null) return;
@@ -225,6 +259,7 @@ namespace SPCRSkirt.Deform
                           $" l2Incompatible={(L2Incompatible ? "true" : "false")} skippedReason='{LastSkippedReason}'");
         }
 
+        /// <summary>ボーンが指定した祖先自身、またはその子孫か。</summary>
         private static bool IsSelfOrDescendantOf(Transform node, Transform ancestor)
         {
             Transform cur = node;
