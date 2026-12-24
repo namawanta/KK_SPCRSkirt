@@ -7,6 +7,7 @@ namespace SPCRSkirt.Core
     /// </summary>
     public interface ISkirtStudioFkNotificationSink
     {
+        /// <summary>スカート FK の有効状態が通知されたときに呼ばれる。</summary>
         void OnStudioSkirtFkChanged(bool active);
     }
 
@@ -15,6 +16,7 @@ namespace SPCRSkirt.Core
     /// </summary>
     public static class SkirtStudioFkHookLogic
     {
+        /// <summary>キャラ情報があり、FK 全体とスカート部位の FK がともに有効か（部位番号が範囲外なら false）。</summary>
         public static bool ComputeIsSkirtFkEnabled(
             bool hasCharInfo,
             bool enableFk,
@@ -29,16 +31,20 @@ namespace SPCRSkirt.Core
                 && activeFk[skirtPartIndex];
         }
 
+        /// <summary><c>ActiveFK</c> の対象部位フラグにスカートが含まれ、通知が必要か。</summary>
         public static bool ShouldNotifyOnActiveFk(int boneGroupFlags, int skirtGroupBit, bool hasCharInfo)
         {
             return hasCharInfo && skirtGroupBit != 0 && (boneGroupFlags & skirtGroupBit) != 0;
         }
 
+        /// <summary><c>ActiveKinematicMode</c> の対象が FK モードで、通知が必要か。</summary>
         public static bool ShouldNotifyOnActiveKinematicMode(int kinematicMode, int fkModeValue, bool hasCharInfo)
         {
             return hasCharInfo && kinematicMode == fkModeValue;
         }
 
+        /// <summary><c>ActiveFK</c> フックを判定し、必要ならスカート FK の実効状態を通知する。</summary>
+        /// <returns>通知した場合は true。</returns>
         public static bool TryDispatchActiveFkHook<TSink>(
             int boneGroupFlags,
             int skirtGroupBit,
@@ -57,6 +63,8 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary><c>ActiveKinematicMode</c> フックを判定し、必要ならスカート FK の実効状態を通知する。</summary>
+        /// <returns>通知した場合は true。</returns>
         public static bool TryDispatchActiveKinematicModeHook<TSink>(
             int kinematicMode,
             int fkModeValue,
@@ -82,10 +90,15 @@ namespace SPCRSkirt.Core
     /// </summary>
     public enum SkirtControllerRuntimePhase
     {
+        /// <summary>停止中。</summary>
         Stopped = 0,
+        /// <summary>親階層が非アクティブのため起動を保留中。</summary>
         PendingHierarchy = 1,
+        /// <summary>起動処理中（同期再入ガード）。</summary>
         Activating = 2,
+        /// <summary>稼働中。</summary>
         Active = 3,
+        /// <summary>初期化に失敗して停止中。</summary>
         Failed = 4
     }
 
@@ -94,12 +107,19 @@ namespace SPCRSkirt.Core
     /// </summary>
     public enum SkirtControllerStartResult
     {
+        /// <summary>既に稼働中のため再初期化せず終了した。</summary>
         AlreadyActiveNoOp = 0,
+        /// <summary>初回の <c>OnEnable</c> による自動起動を見送った。</summary>
         DeferredInitialOnEnable = 1,
+        /// <summary>FK 一時停止中のため <c>OnEnable</c> からの起動を拒否した。</summary>
         BlockedFkPauseOnEnable = 2,
+        /// <summary>起動・停止処理中の同期再入を拒否した。</summary>
         BlockedSynchronousReentry = 3,
+        /// <summary>親階層がアクティブになるまで起動を保留した。</summary>
         DeferredUntilHierarchyActive = 4,
+        /// <summary>初期化と登録が完了し、稼働を開始した。</summary>
         Activated = 5,
+        /// <summary>起動に失敗した。</summary>
         Failed = 6
     }
 
@@ -108,19 +128,33 @@ namespace SPCRSkirt.Core
     /// </summary>
     public interface ISkirtControllerRuntimeHost
     {
+        /// <summary>有効なポイントとルート Transform があるか。</summary>
         bool HasValidPointsAndRoot();
+        /// <summary>未採取のポイントについて、初期ローカル姿勢を記録する。</summary>
         void CaptureInitialPointLocalsIfNeeded();
+        /// <summary>GameObject 自身のアクティブ指定が有効か。</summary>
         bool IsGameObjectActiveSelf { get; }
+        /// <summary>親を含む階層全体でアクティブか。</summary>
         bool IsActiveInHierarchy { get; }
+        /// <summary>コンポーネントが有効か。</summary>
         bool IsComponentEnabled { get; }
+        /// <summary>GameObject のアクティブ状態を設定する。</summary>
         void SetGameObjectActive(bool active);
+        /// <summary>コンポーネントの有効状態を設定する。</summary>
         void SetComponentEnabled(bool enabled);
+        /// <summary>ジョブを初期化する。成功時は true。</summary>
         bool TryInitializeJobCore();
+        /// <summary>ジョブを終了して資源を解放する。</summary>
         void UninitializeJobCore();
+        /// <summary><c>_RestDeltaTime</c> を 0 に戻す。</summary>
         void ResetRestDeltaTimeToZero();
+        /// <summary>起動フレームの経過時間を <c>_RestDeltaTime</c> へ加算する。</summary>
         void AccumulateInitialRestDeltaTime();
+        /// <summary>フェードや開始遅延など、起動時の時間状態を初期化する。</summary>
         void ResetActivationTimingState();
+        /// <summary>ジョブマネージャへ登録する。</summary>
         void PushToJobManager();
+        /// <summary>ジョブマネージャから登録解除する。</summary>
         void PopFromJobManager();
     }
 
@@ -129,29 +163,45 @@ namespace SPCRSkirt.Core
     /// </summary>
     public struct SkirtControllerRuntimeState
     {
+        /// <summary>現在の稼働フェーズ。</summary>
         public SkirtControllerRuntimePhase Phase;
+        /// <summary>一度でも稼働開始に成功したか。</summary>
         public bool HasActivatedOnce;
+        /// <summary>FK による一時停止中か。</summary>
         public bool IsFkPaused;
+        /// <summary>保留中の起動が完了したとき、<c>_RestDeltaTime</c> を 0 に戻すか。</summary>
         public bool PendingResetRestDeltaTime;
         private bool _isDeactivating;
 
         // 診断・オフライン検証用カウンタ（ゼロ GC 値型フィールド）
+        /// <summary>起動要求として受け付けた回数（再入拒否と <c>OnEnable</c> の見送りは含まない）。</summary>
         public int ActivationRequestCount;
+        /// <summary>初回 <c>OnEnable</c> の自動起動を見送った回数。</summary>
         public int DeferredInitialOnEnableCount;
+        /// <summary>同期再入を拒否した回数。</summary>
         public int ReentryBlockedCount;
+        /// <summary>親階層が非アクティブのため保留した回数。</summary>
         public int HierarchyDeferredCount;
+        /// <summary>初期化に成功した回数。</summary>
         public int InitializeSuccessCount;
+        /// <summary>起動に失敗した回数。</summary>
         public int InitializeFailureCount;
+        /// <summary>ジョブマネージャへ登録した回数。</summary>
         public int PushCount;
+        /// <summary>ジョブマネージャから登録解除した回数。</summary>
         public int PopCount;
+        /// <summary><c>_RestDeltaTime</c> を 0 に戻した回数。</summary>
         public int RestDeltaTimeResetCount;
+        /// <summary>稼働中に強制再初期化した回数。</summary>
         public int ForceReinitCount;
 
+        /// <summary>稼働中か。</summary>
         public bool IsActive
         {
             get { return Phase == SkirtControllerRuntimePhase.Active; }
         }
 
+        /// <summary>起動処理中か。</summary>
         public bool IsActivating
         {
             get { return Phase == SkirtControllerRuntimePhase.Activating; }
@@ -368,6 +418,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>起動失敗時の後始末。稼働中なら登録解除し、ジョブを解放してコンポーネントを無効化する。</summary>
         private void FailAndEnsureStopped<THost>(ref THost host)
             where THost : struct, ISkirtControllerRuntimeHost
         {
@@ -401,12 +452,19 @@ namespace SPCRSkirt.Core
     /// </summary>
     public enum SkirtFkNotificationDecision
     {
+        /// <summary>プラグインが無効のため、実体の一時停止・復帰を行わなかった。</summary>
         IgnoredPluginDisabled = 0,
+        /// <summary>FK 一時停止へ入った。</summary>
         EnterFkPause = 1,
+        /// <summary>同値の true 再通知のため、一時停止状態を冪等に更新した。</summary>
         SameValueTrueRefreshPause = 2,
+        /// <summary>キャラの階層が準備できていないため、表示されるまで復帰を延期した。</summary>
         ExitFkDeferUntilVisible = 3,
+        /// <summary>新規 Build で復帰する（アクセサリ待機による保留を含む）。</summary>
         ExitFkFullBuild = 4,
+        /// <summary>既存実体の再接続で復帰する経路を通った（失敗して再構築を予約した場合を含む）。</summary>
         ExitFkReconnectExisting = 5,
+        /// <summary>同値の false 再通知のため、所有 DB の再停止だけを行った。</summary>
         SameValueFalseRecheckOwnedDbs = 6
     }
 
@@ -415,33 +473,55 @@ namespace SPCRSkirt.Core
     /// </summary>
     public interface ISkirtCharaFkHost
     {
+        /// <summary>設定でプラグインが有効か。</summary>
         bool IsConfigEnabled { get; }
+        /// <summary>キャラの階層を走査できる状態か。</summary>
         bool IsCharaHierarchyReadyForScan { get; }
+        /// <summary>再構築が表示時まで延期されているか。</summary>
         bool IsRebuildDeferredUntilVisible { get; }
+        /// <summary>現在の実体数。</summary>
         int InstanceCount { get; }
+        /// <summary>FK 一時停止中の実体が 1 つでもあるか。</summary>
         bool HasAnyFkPausedInstance();
+        /// <summary>未適用の Weight Cleanup 変更を持つ実体が 1 つでもあるか。</summary>
         bool HasAnyPendingWeightCleanup();
 
         /// <summary>新規 Build を選択済みだが MoreAccessories 待機中で、まだ一度も Build していないか。</summary>
         bool IsFullBuildDeferredByAccessoryWait { get; }
+        /// <summary>エラーログを出力する。</summary>
         void LogError(string message);
 
+        /// <summary>Grab のロックを解除し、全実体の Grab スロットを消去する。</summary>
         void ResetGrabLocksAndClearAllSlots();
+        /// <summary>全実体を FK 一時停止へ移す。</summary>
         void EnterFkPauseAllInstances();
+        /// <summary>全実体の FK 一時停止状態を冪等に更新する。</summary>
         void RefreshFkPauseIdempotent();
+        /// <summary>全実体が所有する DynamicBone を再停止する。</summary>
         void ReapplyOwnedDynamicBonesDisableAll();
+        /// <summary>全実体を解放し、再構築を表示時まで延期する。</summary>
         void DeferResumeUntilVisible();
+        /// <summary>新規 Build を 1 回要求する。</summary>
         void ExecuteSingleFullBuild();
 
         // 既存実体再接続の厳密 6 段階（FK2 / R07）
+        /// <summary>段階 1: 複製ボーンを再接続する。</summary>
         void Step1ReconnectDetachedBones(int instanceIndex);
+        /// <summary>段階 2: ジョブを初期化せずに設定と接続を反映する。</summary>
         void Step2ApplyConfigWithoutInit(int instanceIndex, bool forceRefreshConfig);
+        /// <summary>段階 3: 所有する DynamicBone を再停止する。</summary>
         void Step3ReapplyOwnedDynamicBonesDisable(int instanceIndex);
+        /// <summary>段階 4: Controller を 1 回だけ起動する。成功時は true。</summary>
         bool Step4TryActivateControllerOnce(int instanceIndex);
+        /// <summary>FK 復帰後の実体が正常に稼働しているか。</summary>
         bool IsInstanceActiveAfterFkResume(int instanceIndex);
+        /// <summary>復帰に失敗した実体を元の状態へ戻し、一覧から取り除く。</summary>
         void RollbackFailedInstanceOnFkResume(int instanceIndex);
+        /// <summary>復帰失敗後の再構築を予約する。</summary>
         void ScheduleFallbackRebuildAfterResumeFailure();
+        /// <summary>段階 5: キャラ全体の Weight Cleanup を優先順に適用する。</summary>
         void Step5ApplyCharacterWeightCleanupByPriority();
+        /// <summary>段階 6: L2 を優先順に再開または再構築する。</summary>
         void Step6ResumeOrRebuildLayer2ByPriority(bool forceRebuildDeformers);
     }
 
@@ -450,8 +530,11 @@ namespace SPCRSkirt.Core
     /// </summary>
     public interface ISkirtRebuildErrorHost
     {
+        /// <summary>再構築の本体を実行する。</summary>
         void RebuildNowCore();
+        /// <summary>エラーログを出力する。</summary>
         void LogError(string message);
+        /// <summary>全実体を安全に解放する。</summary>
         void ReleaseAllSafe(bool restoreDynamicBones);
     }
 
@@ -461,26 +544,44 @@ namespace SPCRSkirt.Core
     /// </summary>
     public struct SkirtCharaFkLifecycleState
     {
+        /// <summary>スカート FK が有効か（最後に通知・照会された値）。</summary>
         public bool IsFkActive;
+        /// <summary>FK 状態を一度でも通知・照会で取得したか。</summary>
         public bool HasKnownFkState;
+        /// <summary>新規 Build を保留中か。</summary>
         public bool PendingFullBuild;
+        /// <summary>既存実体への設定反映を保留中か。</summary>
         public bool PendingInPlaceConfig;
+        /// <summary>Weight Cleanup の適用を保留中か。</summary>
         public bool PendingWeightCleanup;
+        /// <summary>即時解放のたびに進む世代番号。</summary>
         public int Generation;
 
         // 診断・オフライン検証用カウンタ
+        /// <summary>FK 有効の通知回数。</summary>
         public int NotificationTrueCount;
+        /// <summary>FK 無効の通知回数。</summary>
         public int NotificationFalseCount;
+        /// <summary>同値 true の再通知回数。</summary>
         public int SameValueTrueCount;
+        /// <summary>同値 false の再通知回数。</summary>
         public int SameValueFalseCount;
+        /// <summary>新規 Build を保留した回数。</summary>
         public int DeferredBuildCount;
+        /// <summary>設定反映を保留した回数。</summary>
         public int DeferredInPlaceCount;
+        /// <summary>Weight Cleanup の変更を保留した回数。</summary>
         public int DeferredCleanupCount;
+        /// <summary>FK 復帰時に新規 Build を選んだ回数。</summary>
         public int ResumeFullBuildCount;
+        /// <summary>FK 復帰時に既存実体の再接続を選んだ回数。</summary>
         public int ResumeReconnectCount;
+        /// <summary>再接続に失敗し、再構築を予約した回数。</summary>
         public int ResumeFailureFallbackBuildCount;
+        /// <summary>即時解放で世代を進めた回数。</summary>
         public int GenerationInvalidationCount;
 
+        /// <summary>照会した FK 状態を記録する。</summary>
         public void SyncQueriedFkState(bool queriedActive)
         {
             IsFkActive = queriedActive;
@@ -567,15 +668,20 @@ namespace SPCRSkirt.Core
     /// </summary>
     public static class SkirtFkLifecycleState
     {
+        /// <summary>再構築失敗ログの接頭辞。</summary>
         public const string RebuildFailedLogPrefix = "[Rebuild] Rebuild failed: ";
+        /// <summary>Weight Cleanup 適用失敗ログの接頭辞。</summary>
         public const string WeightCleanupApplyFailedLogPrefix = "[WeightCleanup] Apply failed: ";
+        /// <summary>FK 復帰時の再接続失敗ログの接頭辞。</summary>
         public const string FkResumeFailedLogPrefix = "[FK] Resume reconnect failed: ";
 
+        /// <summary>再構築失敗のログ文言を組み立てる。</summary>
         public static string FormatRebuildFailedMessage(Exception ex)
         {
             return RebuildFailedLogPrefix + ex;
         }
 
+        /// <summary>FK 復帰失敗のログ文言を組み立てる。</summary>
         public static string FormatFkResumeFailedMessage(Exception ex)
         {
             return FkResumeFailedLogPrefix + ex;

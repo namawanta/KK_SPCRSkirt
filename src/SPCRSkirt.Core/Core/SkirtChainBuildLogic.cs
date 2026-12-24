@@ -9,11 +9,17 @@ namespace SPCRSkirt.Core
     /// </summary>
     public interface ISkirtBoneHierarchy<TNode>
     {
+        /// <summary>ノードが null または破棄済みか。</summary>
         bool IsNull(TNode node);
+        /// <summary>直下の子の数を返す。</summary>
         int GetChildCount(TNode node);
+        /// <summary>指定インデックスの子を返す。</summary>
         TNode GetChild(TNode node, int index);
+        /// <summary>走査対象から除外するノードか。</summary>
         bool IsExcluded(TNode node);
+        /// <summary><c>m_notRolls</c> に含まれるノードか。</summary>
         bool IsNotRoll(TNode node);
+        /// <summary>読み取り可能なメッシュ上で、このノード自身が実ウェイトを持つか。</summary>
         bool HasReadableBoneWeight(TNode node);
     }
 
@@ -22,9 +28,11 @@ namespace SPCRSkirt.Core
     /// </summary>
     public struct SkirtBuiltPointStep<TNode>
     {
+        /// <summary>このステップに対応するボーンノード。</summary>
         public TNode Node;
         /// <summary>親ポイントの <c>outputSteps</c> 内インデックス。ルート点は -1。</summary>
         public int ParentStepIndex;
+        /// <summary>元の階層での直下の子の数（<c>OriginalChildren</c>）と、このポイントを親として実際に生成された子ポイントの数（<c>BuiltChildren</c>）。</summary>
         public int OriginalChildren, BuiltChildren;
         /// <summary>0 始まりの Transform 階層深度。</summary>
         public int HierarchyDepth;
@@ -32,10 +40,13 @@ namespace SPCRSkirt.Core
         public int PointDepth;
     }
 
+    /// <summary>元の階層と構築後のポイントツリーについて、子の数と分岐数を集計する診断用カウンタ。</summary>
     public struct SkirtBranchCounts
     {
+        /// <summary>元の子の総数・元の分岐点数・構築後の子の総数・構築後の分岐点数（分岐点 = 子が 2 つ以上のノード）。</summary>
         public int OriginalChildren, OriginalBranches, BuiltChildren, BuiltBranches;
 
+        /// <summary>1 ステップ分の子の数と分岐の有無を加算する。</summary>
         public void Add<TNode>(SkirtBuiltPointStep<TNode> step)
         {
             OriginalChildren += step.OriginalChildren;
@@ -248,6 +259,10 @@ namespace SPCRSkirt.Core
                 ref maxBuiltPointDepth);
         }
 
+        /// <summary>
+        /// <see cref="TraverseChainTree"/> の再帰本体。
+        /// 深度超過のサブツリーはトリム数へ計上して打ち切り、パススルー対象のノードはポイントを生成せず、親ポイントを引き継いだまま子へ進む。
+        /// </summary>
         private static void TraverseRecursive<TNode, THierarchy>(
             TNode node,
             int depth,
@@ -326,7 +341,7 @@ namespace SPCRSkirt.Core
             int childCount = hierarchy.GetChildCount(node);
             if (parentStepIndex >= 0)
             {
-                // Pass-through nodes retain their parent's index. Count only emitted children.
+                // パススルーしたノードは親のインデックスを引き継ぐため、実際に生成された子だけを数える。
                 var parent = outputSteps[parentStepIndex];
                 ++parent.BuiltChildren;
                 outputSteps[parentStepIndex] = parent;

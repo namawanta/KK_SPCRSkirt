@@ -3,32 +3,52 @@ using System.Collections.Generic;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>Grab スロットの解決モード。Pick 時の基準からチェーン・深度がどう変わったかで分類する。</summary>
     public enum SkirtGrabSlotMode
     {
+        /// <summary>最近傍へ自動追従する。</summary>
         Auto = 0,
+        /// <summary>チェーンと深度がともに Pick 時の基準と一致する。</summary>
         ExactPickAnchor = 1,
+        /// <summary>チェーンは基準と同じで、深度だけが変更されている。</summary>
         DepthOnlyEdited = 2,
+        /// <summary>チェーンが基準から変更されている、または有効な基準がない。</summary>
         ChainEdited = 3,
+        /// <summary>チェーン番号が無効。</summary>
         InvalidChain = 4
     }
 
+    /// <summary>Grab スロットを解決できなかった理由。</summary>
     public enum SkirtGrabUnresolvedReason
     {
+        /// <summary>失敗なし。</summary>
         None = 0,
+        /// <summary>チェーン番号が有効範囲または構築済み本数を外れている。</summary>
         OutOfRangeChain = 1,
+        /// <summary>掴める可動ポイントがない。</summary>
         NoMovablePoint = 2,
+        /// <summary>Pick 元の実体を一意に決められず、再 Pick が必要。</summary>
         AmbiguousOriginRePickRequired = 3,
+        /// <summary>スロットの合併・分割で Pick 元との対応が崩れ、再 Pick が必要。</summary>
         MergedOrSplitRePickRequired = 4,
+        /// <summary>チェーン配置が退化しており、有効な偏角が得られない。</summary>
         DegenerateGeometry = 5,
+        /// <summary>対象グループが存在しない、または Grab が許可された実体がない。</summary>
         GroupDisallowedOrMissing = 6
     }
 
+    /// <summary>チェーン番号入力の検査結果。</summary>
     public enum SkirtGrabChainInputStatus
     {
+        /// <summary>Auto として受理。</summary>
         AcceptedAuto = 0,
+        /// <summary>手動指定として受理。</summary>
         AcceptedManual = 1,
+        /// <summary>設定可能範囲（0..63）外のため拒否。</summary>
         RejectedOutOfDomain = 2,
+        /// <summary>構築済みチェーン本数を超えるため拒否。</summary>
         RejectedExceedsBuiltCount = 3,
+        /// <summary>指定チェーンに可動ポイントがないため拒否。</summary>
         RejectedNoMovablePoint = 4
     }
 
@@ -38,10 +58,14 @@ namespace SPCRSkirt.Core
     /// </summary>
     public struct SkirtMatrix3x4
     {
+        /// <summary>1 行目の成分（<c>M03</c> は X の平行移動）。</summary>
         public float M00, M01, M02, M03;
+        /// <summary>2 行目の成分（<c>M13</c> は Y の平行移動）。</summary>
         public float M10, M11, M12, M13;
+        /// <summary>3 行目の成分（<c>M23</c> は Z の平行移動）。</summary>
         public float M20, M21, M22, M23;
 
+        /// <summary>左上 3x3 部分の行列式を倍精度で求める。</summary>
         public double Determinant3x3()
         {
             double a00 = M00, a01 = M01, a02 = M02;
@@ -52,6 +76,7 @@ namespace SPCRSkirt.Core
                  + a02 * (a10 * a21 - a11 * a20);
         }
 
+        /// <summary>全成分が有限で、行列式の絶対値が <see cref="SkirtGrabMath.MinMatrixDeterminant"/> 以上か。</summary>
         public bool IsValidNonSingular()
         {
             if (!SkirtGrabMath.IsFinite(M00) || !SkirtGrabMath.IsFinite(M01) || !SkirtGrabMath.IsFinite(M02) || !SkirtGrabMath.IsFinite(M03) ||
@@ -64,6 +89,7 @@ namespace SPCRSkirt.Core
             return !double.IsNaN(det) && !double.IsInfinity(det) && Math.Abs(det) >= SkirtGrabMath.MinMatrixDeterminant;
         }
 
+        /// <summary>点を平行移動込みで変換する。</summary>
         public void MultiplyPoint3x4(float px, float py, float pz, out float lx, out float ly, out float lz)
         {
             lx = M00 * px + M01 * py + M02 * pz + M03;
@@ -79,7 +105,9 @@ namespace SPCRSkirt.Core
     /// </summary>
     public interface ISkirtGrabChainPointSource
     {
+        /// <summary>指定チェーンの経路上にあるポイント数を返す。</summary>
         int GetChainPathLength(int chainIndex);
+        /// <summary>指定チェーン・深さのポイントのワールド座標を取得する。取得できなければ false。</summary>
         bool TryGetChainPointWorldPosition(int chainIndex, int depthIndex, out float wx, out float wy, out float wz);
     }
 
@@ -88,73 +116,118 @@ namespace SPCRSkirt.Core
     /// </summary>
     public struct SkirtGrabInstanceView
     {
+        /// <summary>代表スロットキー。</summary>
         public string SlotKey;
+        /// <summary>所属スロット集合から構築した代表元キー（<see cref="SkirtGrabMath.BuildOriginSlotKey"/>）。</summary>
         public string OriginSlotKey;
+        /// <summary>実体に含まれる全スロットキー。</summary>
         public IList<string> SlotKeys;
+        /// <summary>所属する物理グループ ID。</summary>
         public string PhysicsGroupId;
+        /// <summary>所属グループで Grab が許可されているか。</summary>
         public bool AllowGrab;
+        /// <summary>系統 A（体側共用スカート）の実体か。</summary>
         public bool IsSharedBody;
+        /// <summary>構築済みチェーン本数。</summary>
         public int BuiltChainCount;
+        /// <summary>チェーン配置のトポロジ。</summary>
         public SkirtChainTopology Topology;
+        /// <summary>各チェーンの初期偏角（ラジアン、腰ローカル）。</summary>
         public float[] InitialAnglesRad;
+        /// <summary>各チェーンの初期偏角が有効か。</summary>
         public bool[] InitialAnglesValid;
+        /// <summary>ターゲットに最も近いポイントのインデックス（未計算・該当なしは -1）。</summary>
         public int NearestPointIndex;
+        /// <summary>最近傍ポイントまでの距離の 2 乗。</summary>
         public float NearestDistanceSq;
     }
 
     /// <summary>保存済みアンカーの値型ビュー（LateUpdate ゼロ GC）。</summary>
     public struct SkirtGrabAnchorView
     {
+        /// <summary>アンカーが属するスロットキー。</summary>
         public string SlotKey;
+        /// <summary>アンカーのチェーン番号（解決不能は -1）。</summary>
         public int ChainIndex;
+        /// <summary>アンカーの深度比（0..1）。</summary>
         public float DepthRatio;
     }
 
     /// <summary>生存中 Rebuild での原根対応引き直し用インスタンス記述子。</summary>
     public sealed class SkirtLiveInstanceDescriptor<TBone> where TBone : class
     {
+        /// <summary>代表スロットキー。</summary>
         public string SlotKey = string.Empty;
+        /// <summary>代表元キー。</summary>
         public string OriginSlotKey = string.Empty;
+        /// <summary>実体に含まれる全スロットキー。</summary>
         public IList<string> SlotKeys;
+        /// <summary>所属する物理グループ ID。</summary>
         public string PhysicsGroupId = string.Empty;
+        /// <summary>所属グループで Grab が許可されているか。</summary>
         public bool AllowGrab;
+        /// <summary>系統 A（体側共用スカート）の実体か。</summary>
         public bool IsSharedBody;
+        /// <summary>チェーン番号順に並べた、複製前の元のチェーン根。</summary>
         public TBone[] OriginalChainRoots;
     }
 
     /// <summary>生存中 Rebuild 前後のスロット状態（純 C# で原根引き直しを完結させるための転送データ）。</summary>
     public sealed class SkirtLiveGrabSlotState
     {
+        /// <summary>対象グループ ID（空文字は未指定）。</summary>
         public string TargetGroupId = string.Empty;
+        /// <summary>現在のチェーン番号。</summary>
         public int ChainIndex = SkirtGrabMath.AutoChainIndex;
+        /// <summary>Pick 時の基準チェーン番号。</summary>
         public int PickChainIndex = SkirtGrabMath.UnsetPickChainIndex;
+        /// <summary>Pick 元の代表元キー。</summary>
         public string PickOriginSlotKey = string.Empty;
+        /// <summary>Pick 時の基準深度比。</summary>
         public float PickDepthRatio = 0.85f;
+        /// <summary>現在の深度比。</summary>
         public float DepthRatio = 0.85f;
+        /// <summary>実体ごとの保存済みアンカー。</summary>
         public readonly List<SkirtGrabAnchorView> Anchors = new List<SkirtGrabAnchorView>();
     }
 
     /// <summary>生存中 Rebuild 直前に採取した原根スナップショット。</summary>
     public sealed class SkirtLiveGrabSlotSnapshot<TBone> where TBone : class
     {
+        /// <summary>引き直しに使えるスナップショットを採取できたか。</summary>
         public bool HasValidSnapshot;
+        /// <summary>Pick 時の基準チェーンに対応する元のチェーン根。</summary>
         public TBone PickOriginBone;
+        /// <summary>現在のチェーンに対応する元のチェーン根。</summary>
         public TBone CurrentChainBone;
+        /// <summary>採取時に解決した対象グループ ID。</summary>
         public string PhysicsGroupId;
+        /// <summary>採取時のチェーン番号。</summary>
         public int CapturedChainIndex;
+        /// <summary>採取時の基準チェーン番号。</summary>
         public int CapturedPickIndex;
+        /// <summary>採取時の Pick 元代表元キー。</summary>
         public string CapturedOriginKey;
+        /// <summary>採取時にスロットへ設定されていた対象グループ ID。</summary>
         public string CapturedTargetGroup;
+        /// <summary>採取時の深度比。</summary>
         public float CapturedDepthRatio;
+        /// <summary>採取時の基準深度比。</summary>
         public float CapturedPickDepthRatio;
+        /// <summary>各アンカーに対応する元のチェーン根。</summary>
         public readonly List<TBone> AnchorBones = new List<TBone>();
+        /// <summary>各アンカーの深度比（<see cref="AnchorBones"/> と同順）。</summary>
         public readonly List<float> AnchorDepths = new List<float>();
+        /// <summary>各アンカーのスロットキー（<see cref="AnchorBones"/> と同順）。</summary>
         public readonly List<string> AnchorSlotKeys = new List<string>();
+        /// <summary>各アンカーのチェーン番号（<see cref="AnchorBones"/> と同順）。</summary>
         public readonly List<int> AnchorChainIndices = new List<int>();
     }
 
+    /// <summary>Grab の座標計算・ピン拘束・チェーン番号の検査と解決を行う純 C# ロジック（Unity 非依存）。</summary>
     public static class SkirtGrabMath
     {
+        /// <summary>ピン適用後に前フレーム位置を現在位置へ寄せる割合（重み 1 のとき）。大きいほど残留速度が小さくなる。</summary>
         public const float PinVelocityRetain = 0.8f;
 
         // ---- R05: -1 の 3 意味と手動範囲定数 ----
@@ -169,22 +242,35 @@ namespace SPCRSkirt.Core
         /// <summary>設定・保存で表現可能な手動チェーン index 上限。</summary>
         public const int MaxManualChainIndex = 63;
 
+        /// <summary>深度比を同一とみなす許容差。</summary>
         public const float PickDepthEpsilon = 1e-4f;
 
         // ---- C1: 腰ローカル環重心偏角・退化判定・境界定数 ----
+        /// <summary>環が退化していないとみなす、重心からの最大半径の下限。</summary>
         public const float MinRingMaxRadius = 5e-3f;
+        /// <summary>環が退化していないとみなす、重心からの平均半径の下限。</summary>
         public const float MinRingMeanSpread = 2.5e-3f;
+        /// <summary>環の中心上にあるとみなす半径の上限。このチェーンの偏角は無効になる。</summary>
         public const float PointOnCenterEpsilon = 1e-5f;
+        /// <summary>腰のスケールを有効とみなす、各軸の絶対値の下限。</summary>
         public const float MinAxisScale = 1e-4f;
+        /// <summary>変換行列を非特異とみなす行列式の絶対値の下限。</summary>
         public const double MinMatrixDeterminant = 1e-12;
+        /// <summary>0° の継ぎ目近傍を角度 0 に揃える許容角（ラジアン）。<see cref="SkirtChainSorter.ZeroDegreeSeamEpsilonDegrees"/> の換算値。</summary>
         public const float ZeroDegreeSeamEpsilonRad = (float)(SkirtChainSorter.ZeroDegreeSeamEpsilonDegrees * Math.PI / 180.0);
+        /// <summary>角度差を同距離とみなす許容差（ラジアン）。</summary>
         public const float AngleTieEpsilonRad = 1e-4f;
 
+        /// <summary>NaN でも無限大でもない値か（.NET 3.5 に <c>float.IsFinite</c> がないための代替）。</summary>
         public static bool IsFinite(float v)
         {
             return !float.IsNaN(v) && !float.IsInfinity(v);
         }
 
+        /// <summary>
+        /// 現在位置を重みに応じてターゲットへ寄せ、前フレーム位置も現在位置へ寄せて速度を抑える。
+        /// 重みが 0 以下なら何もせず、1 を超える場合は 1 として扱う。
+        /// </summary>
         public static void ApplyPin(
             ref float currentX, ref float currentY, ref float currentZ,
             ref float previousX, ref float previousY, ref float previousZ,
@@ -204,6 +290,10 @@ namespace SPCRSkirt.Core
             previousZ += (currentZ - previousZ) * velocityRetain;
         }
 
+        /// <summary>
+        /// 複数回に分けて適用しても合計の効きが <paramref name="weight"/> と一致する、1 回あたりの重みを求める。
+        /// <c>1 - (1 - weight)^(1 / totalApplications)</c>。
+        /// </summary>
         public static float ComputeSubstepPinWeight(float weight, int totalApplications)
         {
             if (weight <= 0f) return 0f;
@@ -212,6 +302,10 @@ namespace SPCRSkirt.Core
             return 1f - (float)Math.Pow(1.0 - weight, 1.0 / totalApplications);
         }
 
+        /// <summary>
+        /// 根からの距離が最大到達距離を超えるターゲットを、同じ方向の到達距離上へ引き戻す。
+        /// <paramref name="maxReach"/> が 0 以下なら制限しない。
+        /// </summary>
         public static void ClampToReach(
             float rootX, float rootY, float rootZ,
             float maxReach,
@@ -234,6 +328,10 @@ namespace SPCRSkirt.Core
             targetZ = rootZ + dz * scale;
         }
 
+        /// <summary>
+        /// 深度比をチェーン内のポイント番号へ変換する。
+        /// 2 点以上あれば根（番号 0）を除いて先頭 1〜末尾へ割り当てる。チェーンが空なら -1。
+        /// </summary>
         public static int ResolveChainDepthIndex(int chainLength, float depthRatio)
         {
             if (chainLength <= 0) return -1;
@@ -252,6 +350,10 @@ namespace SPCRSkirt.Core
             return pos;
         }
 
+        /// <summary>
+        /// チェーン内のポイント番号を深度比（0..1）へ変換する。
+        /// 掴める範囲が 1 点以下の場合は 1 を返す。
+        /// </summary>
         public static float ComputeChainDepthRatio(int chainLength, int depthIndex)
         {
             if (chainLength <= 0) return 1f;
@@ -266,6 +368,8 @@ namespace SPCRSkirt.Core
             return ratio;
         }
 
+        /// <summary>Grab の再武装待ちを評価する。待機中は今回の適用を抑止し、Grab が無効になるか重みが閾値以下になれば次回から待機を解除する。</summary>
+        /// <returns>今回の Grab 適用を抑止すべきなら true。</returns>
         public static bool EvaluateGrabRearm(
             bool rearmRequired,
             bool enabled,
@@ -291,6 +395,7 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>点がターゲットから半径以内にあるか（半径が 0 以下なら常に false）。</summary>
         public static bool IsWithinRadius(
             float pointX, float pointY, float pointZ,
             float targetX, float targetY, float targetZ,
@@ -306,21 +411,25 @@ namespace SPCRSkirt.Core
 
         // ---- R05: 正規化前入力検査 ＆ -1 の 3 意味分離 ----------------------------------------
 
+        /// <summary>スロットのチェーン番号が Auto を表すか。</summary>
         public static bool IsAutoChainIndex(int chainIndex)
         {
             return chainIndex == AutoChainIndex;
         }
 
+        /// <summary>基準チェーン番号が未 Pick を表すか。</summary>
         public static bool IsUnsetPickChainIndex(int pickChainIndex)
         {
             return pickChainIndex == UnsetPickChainIndex;
         }
 
+        /// <summary>アンカーのチェーン番号が解決不能を表すか。</summary>
         public static bool IsUnresolvableAnchorChainIndex(int anchorChainIndex)
         {
             return anchorChainIndex == UnresolvableAnchorChainIndex;
         }
 
+        /// <summary>手動指定として有効なチェーン番号（0..<see cref="MaxManualChainIndex"/>）か。</summary>
         public static bool IsValidManualChainDomain(int chainIndex)
         {
             return chainIndex >= 0 && chainIndex <= MaxManualChainIndex;
@@ -703,6 +812,7 @@ namespace SPCRSkirt.Core
             return string.Join("|", distinct.ToArray());
         }
 
+        /// <summary>スロットキーが実体の代表キー・代表元キー・構成スロットキーのいずれかと一致するか。</summary>
         public static bool InstanceContainsSlotKey(in SkirtGrabInstanceView inst, string slotKey)
         {
             if (string.IsNullOrEmpty(slotKey)) return false;
@@ -745,6 +855,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>複合キーの一部分が、実体の代表キーまたは構成スロットキーのいずれかと一致するか（部分文字列を確保しない）。</summary>
         private static bool InstanceContainsSlotKeySlice(in SkirtGrabInstanceView inst, string composite, int offset, int length)
         {
             if (EqualsSlice(inst.SlotKey, composite, offset, length)) return true;
@@ -759,18 +870,21 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>文字列が複合キーの指定範囲と Ordinal で一致するか。</summary>
         private static bool EqualsSlice(string candidate, string composite, int offset, int length)
         {
             if (candidate == null || candidate.Length != length) return false;
             return string.CompareOrdinal(candidate, 0, composite, offset, length) == 0;
         }
 
+        /// <summary>代表元キーを優先し、無ければ代表スロットキーを安定キーとして返す。</summary>
         private static string GetStableKey(in SkirtGrabInstanceView inst)
         {
             if (!string.IsNullOrEmpty(inst.OriginSlotKey)) return inst.OriginSlotKey;
             return inst.SlotKey ?? string.Empty;
         }
 
+        /// <summary>代表候補の優先順位を比較する。系統 A を優先し、同条件なら安定キーの Ordinal 最小を選ぶ。</summary>
         private static bool IsBetterCanonicalCandidate(in SkirtGrabInstanceView candidate, in SkirtGrabInstanceView currentBest)
         {
             if (candidate.IsSharedBody != currentBest.IsSharedBody)
@@ -827,6 +941,7 @@ namespace SPCRSkirt.Core
             return bestIndex;
         }
 
+        /// <summary>指定グループに、Grab が許可され構築済みチェーンを持つ実体が 1 つでもあるか。</summary>
         private static bool GroupHasAnyAllowedInstance(
             SkirtGrabInstanceView[] instances,
             int count,
@@ -953,6 +1068,10 @@ namespace SPCRSkirt.Core
             return string.Empty;
         }
 
+        /// <summary>
+        /// 安定キーが一致し、最近傍ポイントを持つ許可済み実体を探す。
+        /// 該当が無い、または複数ある場合は -1 を返す。
+        /// </summary>
         private static int FindUniqueAutoOrigin(SkirtGrabInstanceView[] instances, int count, string key, string group)
         {
             if (string.IsNullOrEmpty(key)) return -1;
@@ -969,6 +1088,7 @@ namespace SPCRSkirt.Core
             return saved;
         }
 
+        /// <summary>許可済み実体から距離に依存しない決定論的な代表を選ぶ。グループ指定が空なら全グループを対象とする。</summary>
         private static int SelectCanonicalInstanceInGroup(
             SkirtGrabInstanceView[] instances,
             int count,
@@ -1143,6 +1263,7 @@ namespace SPCRSkirt.Core
             return SelectCanonicalInstanceInGroup(instances, count, targetGroupId);
         }
 
+        /// <summary>実体の構成スロットと交差するアンカーの数を数え、最初に一致したアンカーのスロットキーを返す。</summary>
         private static int CountMatchingAnchorsForInstance(
             in SkirtGrabInstanceView inst,
             SkirtGrabAnchorView[] anchors,
@@ -1163,6 +1284,7 @@ namespace SPCRSkirt.Core
             return matches;
         }
 
+        /// <summary>実体に対応するアンカーがちょうど 1 件で、そのキーが実体の安定キーまたは代表スロットキーと完全一致する場合だけ返す。</summary>
         private static bool TryFindUniqueAnchorForInstance(
             in SkirtGrabInstanceView inst,
             SkirtGrabAnchorView[] anchors,
@@ -1425,6 +1547,11 @@ namespace SPCRSkirt.Core
 
         // ---- C3 / R06: 生存中の再構築における原根 Transform 対応での旧番号 → 新番号自動引き直し ----
 
+        /// <summary>
+        /// Rebuild 直前のスロット設定を元のチェーン根へ対応付けて採取する。
+        /// 基準・現在のチェーン根と全アンカーの対応を確定できた場合だけ <c>HasValidSnapshot</c> が true になる。
+        /// </summary>
+        /// <param name="activeInstance">現在掴んでいる実体のインデックス（なければ -1）。</param>
         public static SkirtLiveGrabSlotSnapshot<TBone> CaptureLiveGrabSlotSnapshot<TBone>(
             SkirtLiveGrabSlotState slot,
             IList<SkirtLiveInstanceDescriptor<TBone>> oldInstances, int activeInstance = -1)
@@ -1639,6 +1766,10 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>
+        /// 指定グループの許可済み実体から、チェーン根が同じ参照のチェーンを探す。
+        /// 複数箇所で見つかった場合や、チェーン番号が手動指定の範囲外の場合は失敗とする。
+        /// </summary>
         private static bool TryFindBoneInInstances<TBone>(
             IList<SkirtLiveInstanceDescriptor<TBone>> instances, string group, TBone bone,
             out int instanceIndex, out int chainIndex) where TBone : class

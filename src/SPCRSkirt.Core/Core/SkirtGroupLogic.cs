@@ -11,38 +11,67 @@ namespace SPCRSkirt.Core
     [Flags]
     public enum BodyColliderPartMask : uint
     {
+        /// <summary>対象部位なし。</summary>
         None = 0,
+        /// <summary>頭。</summary>
         Head = 1u << 0,
+        /// <summary>首。</summary>
         Neck = 1u << 1,
+        /// <summary>胸郭・背中。</summary>
         Chest = 1u << 2,          // 胸郭・背中 (spine02 / spine03)
+        /// <summary>左胸。</summary>
         BustL = 1u << 3,         // 左胸 (cf_j_bust01_L)
+        /// <summary>右胸。</summary>
         BustR = 1u << 4,         // 右胸 (cf_j_bust01_R)
+        /// <summary>上腰。</summary>
         UpperWaist = 1u << 5,    // 上腰 (spine01)
+        /// <summary>腰。</summary>
         Waist = 1u << 6,         // 腰 (waist01)
+        /// <summary>骨盤。</summary>
         Pelvis = 1u << 7,        // 骨盤 (waist02)
+        /// <summary>左尻。</summary>
         ButtL = 1u << 8,
+        /// <summary>右尻。</summary>
         ButtR = 1u << 9,
+        /// <summary>左肩。</summary>
         ShoulderL = 1u << 10,
+        /// <summary>右肩。</summary>
         ShoulderR = 1u << 11,
+        /// <summary>左上腕。</summary>
         UpperArmL = 1u << 12,
+        /// <summary>右上腕。</summary>
         UpperArmR = 1u << 13,
+        /// <summary>左前腕。</summary>
         ForearmL = 1u << 14,
+        /// <summary>右前腕。</summary>
         ForearmR = 1u << 15,
+        /// <summary>左手。</summary>
         HandL = 1u << 16,
+        /// <summary>右手。</summary>
         HandR = 1u << 17,
+        /// <summary>左腿。</summary>
         ThighL = 1u << 18,
+        /// <summary>右腿。</summary>
         ThighR = 1u << 19,
+        /// <summary>左ふくらはぎ。</summary>
         CalfL = 1u << 20,
+        /// <summary>右ふくらはぎ。</summary>
         CalfR = 1u << 21,
+        /// <summary>床。</summary>
         Floor = 1u << 22,        // 半径 100m の床球 (cf_j_root / cm_j_root ホスト)
 
         // OuterPusher（第2層片面押し込み対象）は明示ビット集合で定義（名前文字列検索は禁止）
+        /// <summary>OuterPusher の対象部位（両前腕・両手）。</summary>
         OuterPusherParts = ForearmL | ForearmR | HandL | HandR,
 
         // ワンクリックプリセット（UpperWaist を LowerBodyPreset に含めないのは前屈時干渉回避のため意図的）
+        /// <summary>下半身と床のプリセット（上腰は含まない）。</summary>
         LowerBodyPreset = Waist | Pelvis | ButtL | ButtR | ThighL | ThighR | CalfL | CalfR | Floor,
+        /// <summary>上半身と頭のプリセット（前腕・手・上腰は含まない）。</summary>
         UpperHeadPreset = Head | Neck | Chest | BustL | BustR | ShoulderL | ShoulderR | UpperArmL | UpperArmR,
+        /// <summary>前腕と手のプリセット。</summary>
         ArmsHandsPreset = ForearmL | ForearmR | HandL | HandR,
+        /// <summary>全部位のプリセット。</summary>
         FullBodyPreset = LowerBodyPreset | UpperHeadPreset | UpperWaist | ArmsHandsPreset
     }
 
@@ -81,9 +110,13 @@ namespace SPCRSkirt.Core
     /// <summary>1 本鎖など横拘束を抑止すべき場合の拘束ゲート。</summary>
     public struct ChainConstraintFlags
     {
+        /// <summary>横拘束（構造横・曲げ横・せん断）を無効にするか。</summary>
         public bool DisableHorizontal;
+        /// <summary>ループ接続を無効にするか。</summary>
         public bool DisableLoop;
+        /// <summary>リングの AntiTwist を無効にするか。</summary>
         public bool DisableRingAntiTwist;
+        /// <summary>SurfaceFace を無効にするか。</summary>
         public bool DisableSurfaceFace;
     }
 

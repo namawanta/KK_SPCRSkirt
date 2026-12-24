@@ -8,26 +8,46 @@ namespace SPCRSkirt.Core
     /// </summary>
     public static class SkirtChainSorter
     {
+        /// <summary>チェーン根に広がりがあるとみなす、重心からの平均距離の下限（この値を超えると広がりあり）。</summary>
         public const float MinSpread = 0.01f;
+        /// <summary>扁平率（短軸／長軸の標準偏差比）がこの値未満なら OpenSheet と判定する閾値。</summary>
         public const float OpenSheetFlatnessRatio = 0.25f;
+        /// <summary>自動ループを許可する隣接チェーン間の最大角度差の上限（度、この値未満で許可）。</summary>
         public const float MaxLoopGapDegrees = 110f;
+        /// <summary>自動ループを許可する最大角度差の、等間隔配置（360°／本数）に対する倍率の上限。</summary>
         public const float RelativeGapFactor = 1.6f;
         /// <summary>C1: 0° / 360° 継ぎ目近傍の浮動小数揺らぎ（±10^-8 m 等）でチェーン順が回転しないための許容角度（度）。</summary>
         public const float ZeroDegreeSeamEpsilonDegrees = 1e-3f;
 
+        /// <summary>トポロジ判別とソートの結果。</summary>
         public sealed class Result
         {
+            /// <summary>チェーン根の配置に <see cref="MinSpread"/> を超える広がりがあるか。</summary>
             public bool HasSpread;
+            /// <summary>判別したトポロジ。入力が 0 本の場合は Unknown。</summary>
             public SkirtChainTopology Topology;
+            /// <summary>リング状に閉じたチェーン列として自動ループを適用すべきか。</summary>
             public bool AutoLoop;
+            /// <summary>隣接チェーン間の最大角度差（度）。</summary>
             public float MaxGapDegrees;   // Ring のみ有意
+            /// <summary>扁平率（短軸／長軸の標準偏差比、0 に近いほど直線的）。</summary>
             public float FlatnessRatio;
+            /// <summary>主軸の U 成分。</summary>
             public float AxisU;           // 主軸（決定論符号正規化済み）
+            /// <summary>主軸の V 成分。</summary>
             public float AxisV;
+            /// <summary>ソート後の並びを示す元インデックス列。</summary>
             public int[] Order;           // 昇順の元インデックス
+            /// <summary>ソート後の並びに対応するキー列。</summary>
             public float[] Keys;          // Order に対応するソートキー（OpenSheet: 主軸投影 / Ring: 偏角 deg 0..360）
         }
 
+        /// <summary>
+        /// チェーン根の 2D 座標からトポロジを判別し、並び順と自動ループの可否を求める。
+        /// 4 本未満または扁平な配置は OpenSheet として主軸投影順に、それ以外は Ring として重心まわりの偏角順に並べる。
+        /// </summary>
+        /// <param name="u">各チェーン根の U 座標。</param>
+        /// <param name="v">各チェーン根の V 座標（<paramref name="u"/> と長さが異なる場合は短い方に合わせる）。</param>
         public static Result Sort(float[] u, float[] v)
         {
             var res = new Result();

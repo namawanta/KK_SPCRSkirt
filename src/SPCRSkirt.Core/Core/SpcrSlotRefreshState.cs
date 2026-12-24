@@ -1,10 +1,15 @@
 namespace SPCRSkirt.Core
 {
+    /// <summary>UI 用スロット再スキャンの判定結果。</summary>
     public enum UiSlotRefreshDecision
     {
+        /// <summary>今回は何もしない。</summary>
         Skip = 0,           // 条件未達／非表示／デバウンス中／待機間隔中
+        /// <summary>アクセサリの準備完了を待つ。</summary>
         WaitForAccessories, // MoreAccessories 未準備のため待機開始・継続（SlotsDirty 維持）
+        /// <summary>直ちに再スキャンする。</summary>
         RefreshNow,         // 準備完了につき即スキャン実行
+        /// <summary>待機を打ち切って再スキャンする。</summary>
         RefreshTimedOut     // タイムアウト＆最小リトライ回数到達につき強制フォールバック実行
     }
 
@@ -15,16 +20,25 @@ namespace SPCRSkirt.Core
     /// </summary>
     public struct SpcrSlotRefreshState
     {
+        /// <summary>タイムアウト確定までに必要な最小確認回数の既定値。</summary>
         public const int DefaultMinTimeoutRetries = 3;
 
+        /// <summary>スロット一覧の再スキャンが必要か。</summary>
         public bool SlotsDirty;
+        /// <summary>Grab 対象ボーン情報の更新が必要か。</summary>
         public bool GrabBonesDirty;
+        /// <summary>Studio FK 情報の更新が必要か。</summary>
         public bool StudioFkDirty;
+        /// <summary>アクセサリの準備待ち中か。</summary>
         public bool UiWaitActive;
+        /// <summary>準備待ちを開始した実時間（秒）。</summary>
         public float UiWaitStartTime;
+        /// <summary>待機中に次の確認を許可するフレーム番号。</summary>
         public int UiNextCheckFrame;
+        /// <summary>現在の準備待ちで行った確認回数。</summary>
         public int UiRetryCount;
 
+        /// <summary>全 dirty フラグを立て、待機状態を持たない初期状態を生成する。</summary>
         public static SpcrSlotRefreshState CreateInitial()
         {
             return new SpcrSlotRefreshState
@@ -39,6 +53,7 @@ namespace SPCRSkirt.Core
             };
         }
 
+        /// <summary>スロット一覧を要更新にし、進行中の待機状態を破棄して最初から判定し直す。</summary>
         public void MarkSlotsDirty()
         {
             SlotsDirty = true;
@@ -48,6 +63,7 @@ namespace SPCRSkirt.Core
             UiRetryCount = 0;
         }
 
+        /// <summary>スロット一覧を更新済みにし、待機状態を初期化する。</summary>
         public void MarkSlotsClean()
         {
             SlotsDirty = false;
@@ -57,6 +73,10 @@ namespace SPCRSkirt.Core
             UiRetryCount = 0;
         }
 
+        /// <summary>
+        /// 再スキャン判定を行うべき状態かを返す（状態は変更しない）。
+        /// 対象は OFF かつ表示中で、リビルド待ちがなく、スロットが dirty のキャラのみ。待機中は次回確認フレームまで false を返す。
+        /// </summary>
         public bool ShouldCheckUiSlotRefresh(
             bool isEnabled,
             bool hasChaControl,
@@ -71,6 +91,14 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>
+        /// 再スキャンの可否を判定し、待機状態を更新する。
+        /// アクセサリが準備済みなら即実行、未準備なら待機し、制限時間の経過と最小確認回数の両方を満たした時点で打ち切る。
+        /// </summary>
+        /// <param name="hasUnreadyAccessories">準備が完了していないアクセサリが残っているか。</param>
+        /// <param name="realtimeNow">現在の実時間（秒）。</param>
+        /// <param name="retryDelayFrames">再確認までの間隔（フレーム）。1 未満は 1 として扱う。</param>
+        /// <param name="minTimeoutRetries">打ち切りに必要な最小確認回数。1 未満は 1 として扱う。</param>
         public UiSlotRefreshDecision EvaluateUiSlotRefresh(
             bool isEnabled,
             bool hasChaControl,

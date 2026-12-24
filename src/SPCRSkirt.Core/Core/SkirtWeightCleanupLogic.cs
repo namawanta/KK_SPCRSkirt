@@ -4,45 +4,67 @@ using SPCRSkirt.Deform;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>Weight Cleanup におけるボーンの役割。</summary>
     public enum BoneCleanupRole
     {
+        /// <summary>スカート外の体側ボーン。ウェイトを減衰させる対象。</summary>
         External = 0,
+        /// <summary>スカートの固定側として扱い、ウェイトを維持するボーン。</summary>
         FixedRoot = 1,
+        /// <summary>物理で動くスカートのボーン。</summary>
         Movable = 2
     }
 
+    /// <summary>1 頂点分のボーンウェイト（最大 4 影響）。Unity の <c>BoneWeight</c> に相当する。</summary>
     public struct CleanupBoneWeight
     {
+        /// <summary>スロット 0 のボーン番号。</summary>
         public int BoneIndex0;
+        /// <summary>スロット 1 のボーン番号。</summary>
         public int BoneIndex1;
+        /// <summary>スロット 2 のボーン番号。</summary>
         public int BoneIndex2;
+        /// <summary>スロット 3 のボーン番号。</summary>
         public int BoneIndex3;
+        /// <summary>スロット 0 のウェイト。</summary>
         public float Weight0;
+        /// <summary>スロット 1 のウェイト。</summary>
         public float Weight1;
+        /// <summary>スロット 2 のウェイト。</summary>
         public float Weight2;
+        /// <summary>スロット 3 のウェイト。</summary>
         public float Weight3;
 
+        /// <summary>指定スロット（0..3）のボーン番号を返す。範囲外は例外を送出する。</summary>
         public int GetBoneIndex(int slot)
         {
             switch (slot) { case 0: return BoneIndex0; case 1: return BoneIndex1; case 2: return BoneIndex2; case 3: return BoneIndex3; default: throw new ArgumentOutOfRangeException("slot"); }
         }
 
+        /// <summary>指定スロット（0..3）のウェイトを返す。範囲外は例外を送出する。</summary>
         public float GetWeight(int slot)
         {
             switch (slot) { case 0: return Weight0; case 1: return Weight1; case 2: return Weight2; case 3: return Weight3; default: throw new ArgumentOutOfRangeException("slot"); }
         }
     }
 
+    /// <summary>Weight Cleanup の適用結果の統計。</summary>
     public struct WeightCleanupStats
     {
+        /// <summary>ウェイトが変化した頂点数。</summary>
         public int ModifiedCount;
+        /// <summary>同一位置とみなしてまとめた頂点グループ数。</summary>
         public int WeldGroupCount;
+        /// <summary>1 頂点あたりの体側ウェイト減少量の最大値。</summary>
         public float MaxExternalDrop;
     }
 
+    /// <summary>スカート頂点に混ざる体側ボーンのウェイトを減衰させ、再正規化する純 C# ロジック。</summary>
     public static class SkirtWeightCleanupLogic
     {
+        /// <summary>同一位置の探索に使う格子の間隔。</summary>
         public const float PositionQuantum = 1e-5f;
+        /// <summary>同一位置とみなす距離の 2 乗の上限。</summary>
         public const float WeldPositionEpsilonSq = 1e-10f;
         private const float ValidSumEpsilon = 1e-6f;
         private const float SlotZeroEpsilon = 1e-7f;
@@ -50,12 +72,17 @@ namespace SPCRSkirt.Core
         private const float SoftMaskHigh = 0.35f;
         private const float DominantTieEpsilon = 1e-6f;
 
+        /// <summary>頂点グループ内の可動ボーン別ウェイト合計。8 本までヒープ確保なしで保持する。</summary>
         private struct GroupDomAcc
         {
+            /// <summary>保持中のボーン数。</summary>
             public int Count;
+            /// <summary>保持中のボーン番号。</summary>
             public int B0, B1, B2, B3, B4, B5, B6, B7;
+            /// <summary>ボーンごとのウェイト合計。</summary>
             public float W0, W1, W2, W3, W4, W5, W6, W7;
 
+            /// <summary>ボーンのウェイトを加算する。9 本目の新しいボーンは追加できず false を返す。</summary>
             public bool TryAdd(int bone, float weight)
             {
                 if (Count > 0 && B0 == bone) { W0 += weight; return true; }
@@ -81,6 +108,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
+            /// <summary>保持中の合計を辞書へ書き出す（8 本を超えた場合の移行用）。</summary>
             public void CopyToDictionary(Dictionary<int, float> dict)
             {
                 if (Count > 0) dict[B0] = W0;
@@ -93,6 +121,7 @@ namespace SPCRSkirt.Core
                 if (Count > 7) dict[B7] = W7;
             }
 
+            /// <summary>ウェイト合計が最大のボーンを返す（保持数が 0 なら -1）。</summary>
             public int ResolveDominantBone(int[] boneDepths)
             {
                 int domBone = -1;
@@ -110,6 +139,10 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// 支配ボーンの候補を比較して更新する。
+        /// ウェイト合計が大きい方を選び、許容差内なら深度の浅い方、次に番号の小さい方を選ぶ。
+        /// </summary>
         private static void ConsiderDominant(
             int bone, float weight, int[] boneDepths,
             ref int domBone, ref float domBest, ref int domDepth)
@@ -133,8 +166,8 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// Depth-dependent power curve (v2.1): protects Depth 0 strictly at all strengths,
-        /// keeps waist (Depth 1) gentle at low/mid strength while unlocking full 1.0 removal at strength=1.0.
+        /// 深度に応じたべき乗カーブで実効強度を求める（v2.1）。
+        /// Depth 0 はどの強度でも完全に保護する。腰（Depth 1）は低〜中強度では控えめに効かせ、strength=1.0 では 1.0 の完全除去を許可する。
         /// </summary>
         public static float EffectiveStrengthForDepth(float strength, int depth)
         {
@@ -146,6 +179,16 @@ namespace SPCRSkirt.Core
             return s;
         }
 
+        /// <summary>
+        /// 体側ボーンのウェイトを減衰させ、各頂点の合計が 1 になるよう再正規化した配列を返す（入力配列は変更しない）。
+        /// 継ぎ目が割れないよう、同一位置の頂点グループごとに同じ減衰率を使う。
+        /// 減衰率は可動ボーンの平均ウェイトと、支配ボーンの深度から決まる。
+        /// </summary>
+        /// <param name="normals">頂点法線。null または頂点数と異なる場合は使わない。</param>
+        /// <param name="roles">ボーン番号ごとの役割。</param>
+        /// <param name="boneDepths">ボーン番号ごとのチェーン深度（可動でないボーンは負値）。</param>
+        /// <param name="strength">全体の強度（0..1）。0 では元のウェイトをそのまま複製して返す。</param>
+        /// <returns>処理後のウェイト。必須入力の不足や頂点数の不一致がある場合は <paramref name="original"/> 自体。</returns>
         public static CleanupBoneWeight[] Apply(
             Vec3f[] positions,
             Vec3f[] normals,
@@ -318,6 +361,7 @@ namespace SPCRSkirt.Core
             return result;
         }
 
+        /// <summary>体側ボーンの場合だけウェイトを返す。</summary>
         private static float ExtOf(BoneCleanupRole[] roles, int boneIndex, float weight)
         {
             if (weight <= 0f) return 0f;
@@ -325,6 +369,7 @@ namespace SPCRSkirt.Core
             return roles[boneIndex] == BoneCleanupRole.External ? weight : 0f;
         }
 
+        /// <summary>体側ボーンのウェイトに減衰率を適用する。ほぼ 0 になったスロットは、番号とウェイトを 0 にする。</summary>
         private static float Slot(
             BoneCleanupRole[] roles, int boneIndex, float wn, float extScale, out int outIndex)
         {
@@ -389,11 +434,17 @@ namespace SPCRSkirt.Core
             return t * t * (3f - 2f * t);
         }
 
+        /// <summary>同一位置の頂点をまとめ、グループごとの頂点番号一覧を返す。</summary>
+        /// <param name="representatives">グループごとの代表頂点。法線があれば、頂点群の重心から見て最も外向きの頂点を選ぶ。</param>
         public static List<List<int>> BuildPositionWeld(Vec3f[] positions, Vec3f[] normals, out int[] representatives)
         {
             return BuildPositionWeldCore(positions, normals, true, out representatives);
         }
 
+        /// <summary>
+        /// 格子で近傍を絞り込み、許容距離内の頂点を同じグループにまとめる。
+        /// 格子境界をまたぐ頂点も拾えるよう、隣接セルを含む 27 セルを調べる。
+        /// </summary>
         private static List<List<int>> BuildPositionWeldCore(
             Vec3f[] positions, Vec3f[] normals, bool computeRepresentatives, out int[] representatives)
         {
@@ -456,11 +507,13 @@ namespace SPCRSkirt.Core
             return groups;
         }
 
+        /// <summary>座標を格子番号へ変換し、21 ビットに収まる範囲へ制限する。</summary>
         private static int Quantize(float value)
         {
             return (int)Math.Max(-1048576.0, Math.Min(1048575.0, Math.Round(value / PositionQuantum)));
         }
 
+        /// <summary>3 軸の格子番号を 1 つの 64 ビットキーへまとめる。</summary>
         private static long PackKey(int x, int y, int z)
         {
             long ux = (long)(x + 1048576);

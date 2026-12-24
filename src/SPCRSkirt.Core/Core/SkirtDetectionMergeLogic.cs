@@ -6,21 +6,30 @@ namespace SPCRSkirt.Core
     /// <summary>物理スロットの所有種別（B1: 最近接スロット境界の一意化に使用）。</summary>
     public enum SkirtSlotOwnerKind
     {
+        /// <summary>所有者不明。</summary>
         Unknown = 0,
+        /// <summary>衣装スロット。</summary>
         Cloth = 1,
+        /// <summary>アクセサリスロット。</summary>
         Accessory = 2
     }
 
     /// <summary>物理スロットの所有者識別子（種別＋スロット番号）。不明・重複は非駆動側へ倒す。</summary>
     public struct SkirtSlotOwner : IEquatable<SkirtSlotOwner>, IComparable<SkirtSlotOwner>
     {
+        /// <summary>所有者を特定できないことを表す値。</summary>
         public static readonly SkirtSlotOwner Unknown = new SkirtSlotOwner(SkirtSlotOwnerKind.Unknown, -1, false);
+        /// <summary>所有者が重複し一意に決められないことを表す値。</summary>
         public static readonly SkirtSlotOwner Ambiguous = new SkirtSlotOwner(SkirtSlotOwnerKind.Unknown, -1, true);
 
+        /// <summary>所有種別。</summary>
         public SkirtSlotOwnerKind Kind;
+        /// <summary>種別内のスロット番号。</summary>
         public int Index;
+        /// <summary>所有者が重複していて一意に決められないか。</summary>
         public bool IsAmbiguous;
 
+        /// <summary>種別とスロット番号を指定して生成する。</summary>
         public SkirtSlotOwner(SkirtSlotOwnerKind kind, int index)
             : this(kind, index, false)
         {
@@ -33,21 +42,25 @@ namespace SPCRSkirt.Core
             IsAmbiguous = isAmbiguous;
         }
 
+        /// <summary>種別と番号が確定した有効な所有者か（不明・重複は false）。</summary>
         public bool IsValid
         {
             get { return !IsAmbiguous && Kind != SkirtSlotOwnerKind.Unknown && Index >= 0; }
         }
 
+        /// <summary>種別・番号・重複状態がすべて一致するか。</summary>
         public bool Equals(SkirtSlotOwner other)
         {
             return Kind == other.Kind && Index == other.Index && IsAmbiguous == other.IsAmbiguous;
         }
 
+        /// <summary>同じ型かつ値が等しいか。</summary>
         public override bool Equals(object obj)
         {
             return obj is SkirtSlotOwner && Equals((SkirtSlotOwner)obj);
         }
 
+        /// <summary>種別・番号・重複状態からハッシュ値を求める。</summary>
         public override int GetHashCode()
         {
             unchecked
@@ -59,9 +72,12 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>値が等しいか。</summary>
         public static bool operator ==(SkirtSlotOwner a, SkirtSlotOwner b) { return a.Equals(b); }
+        /// <summary>値が異なるか。</summary>
         public static bool operator !=(SkirtSlotOwner a, SkirtSlotOwner b) { return !a.Equals(b); }
 
+        /// <summary>種別 → 番号 → 重複状態の順で比較する。</summary>
         public int CompareTo(SkirtSlotOwner other)
         {
             int cmp = ((int)Kind).CompareTo((int)other.Kind);
@@ -71,6 +87,7 @@ namespace SPCRSkirt.Core
             return IsAmbiguous.CompareTo(other.IsAmbiguous);
         }
 
+        /// <summary>診断用の文字列（<c>種別:番号</c>、<c>Unknown</c>、<c>Ambiguous</c>）を返す。</summary>
         public override string ToString()
         {
             if (IsAmbiguous) return "Ambiguous";
@@ -82,10 +99,14 @@ namespace SPCRSkirt.Core
     /// <summary>検出 Include フラグのスナップショット（B1 / B5）。</summary>
     public struct SkirtIncludeFlags : IEquatable<SkirtIncludeFlags>
     {
+        /// <summary>トップス衣装（<c>Cloth:0</c>）を対象に含めるか。</summary>
         public bool IncludeTopClothes;
+        /// <summary>ボトムス衣装（<c>Cloth:1</c>）を対象に含めるか。</summary>
         public bool IncludeBotClothes;
+        /// <summary>アクセサリを対象に含めるか。</summary>
         public bool IncludeAccessorySkirts;
 
+        /// <summary>各 Include フラグを指定して生成する。</summary>
         public SkirtIncludeFlags(bool includeTopClothes, bool includeBotClothes, bool includeAccessorySkirts)
         {
             IncludeTopClothes = includeTopClothes;
@@ -93,6 +114,7 @@ namespace SPCRSkirt.Core
             IncludeAccessorySkirts = includeAccessorySkirts;
         }
 
+        /// <summary>すべてを対象に含める設定。</summary>
         public static SkirtIncludeFlags AllIncluded
         {
             get { return new SkirtIncludeFlags(true, true, true); }
@@ -132,6 +154,7 @@ namespace SPCRSkirt.Core
                 || (builtFlags.IncludeAccessorySkirts && !IncludeAccessorySkirts);
         }
 
+        /// <summary>3 つのフラグがすべて一致するか。</summary>
         public bool Equals(SkirtIncludeFlags other)
         {
             return IncludeTopClothes == other.IncludeTopClothes
@@ -139,11 +162,13 @@ namespace SPCRSkirt.Core
                 && IncludeAccessorySkirts == other.IncludeAccessorySkirts;
         }
 
+        /// <summary>同じ型かつ値が等しいか。</summary>
         public override bool Equals(object obj)
         {
             return obj is SkirtIncludeFlags && Equals((SkirtIncludeFlags)obj);
         }
 
+        /// <summary>3 つのフラグをビットに詰めた値を返す。</summary>
         public override int GetHashCode()
         {
             return (IncludeTopClothes ? 1 : 0)
@@ -151,7 +176,9 @@ namespace SPCRSkirt.Core
                  | (IncludeAccessorySkirts ? 4 : 0);
         }
 
+        /// <summary>値が等しいか。</summary>
         public static bool operator ==(SkirtIncludeFlags a, SkirtIncludeFlags b) { return a.Equals(b); }
+        /// <summary>値が異なるか。</summary>
         public static bool operator !=(SkirtIncludeFlags a, SkirtIncludeFlags b) { return !a.Equals(b); }
     }
 
@@ -161,10 +188,14 @@ namespace SPCRSkirt.Core
     /// </summary>
     public sealed class SkirtHierarchyOrderKey : IComparable<SkirtHierarchyOrderKey>, IEquatable<SkirtHierarchyOrderKey>
     {
+        /// <summary>階層をたどる sibling index 列。</summary>
         public readonly int[] SiblingPath;
+        /// <summary>同一ノード内での部品順。</summary>
         public readonly int ComponentOrder;
+        /// <summary>他の要素が同順位のときに Ordinal 比較する名前。</summary>
         public readonly string FallbackName;
 
+        /// <summary>比較要素を指定して生成する（null は空配列・空文字として扱う）。</summary>
         public SkirtHierarchyOrderKey(int[] siblingPath, int componentOrder = 0, string fallbackName = "")
         {
             SiblingPath = siblingPath ?? new int[0];
@@ -172,6 +203,7 @@ namespace SPCRSkirt.Core
             FallbackName = fallbackName ?? string.Empty;
         }
 
+        /// <summary>sibling index 列（辞書順、共通部分が同じなら短い方が先）→ 部品順 → 名前（Ordinal）の順で比較する。</summary>
         public int CompareTo(SkirtHierarchyOrderKey other)
         {
             if (ReferenceEquals(this, other)) return 0;
@@ -192,16 +224,19 @@ namespace SPCRSkirt.Core
             return string.CompareOrdinal(FallbackName, other.FallbackName);
         }
 
+        /// <summary>比較結果が同順位か。</summary>
         public bool Equals(SkirtHierarchyOrderKey other)
         {
             return CompareTo(other) == 0;
         }
 
+        /// <summary>同じ型かつ同順位か。</summary>
         public override bool Equals(object obj)
         {
             return Equals(obj as SkirtHierarchyOrderKey);
         }
 
+        /// <summary>すべての比較要素からハッシュ値を求める。</summary>
         public override int GetHashCode()
         {
             unchecked
@@ -224,11 +259,13 @@ namespace SPCRSkirt.Core
     {
         private readonly Dictionary<TNode, SkirtSlotOwner> _boundaries;
 
+        /// <summary>ノードの比較子を指定して生成する（省略時は参照同一性で比較）。</summary>
         public SkirtSlotBoundaryMap(IEqualityComparer<TNode> comparer = null)
         {
             _boundaries = new Dictionary<TNode, SkirtSlotOwner>(comparer ?? ReferenceEqualityComparer<TNode>.Instance);
         }
 
+        /// <summary>境界ノードと所有者を登録する。登録済みの所有者と異なる場合は <see cref="SkirtSlotOwner.Ambiguous"/> に置き換える。</summary>
         public void Register(TNode boundaryNode, SkirtSlotOwner owner)
         {
             if (boundaryNode == null) return;
@@ -275,6 +312,10 @@ namespace SPCRSkirt.Core
             Register(componentNode, SkirtSlotOwner.Ambiguous);
         }
 
+        /// <summary>
+        /// 開始ノード自身から親方向へたどり、最初に見つかった境界の所有者を返す。
+        /// <paramref name="maxHops"/> 個のノードを調べても見つからなければ <see cref="SkirtSlotOwner.Unknown"/> を返す。
+        /// </summary>
         public SkirtSlotOwner ResolveNearestOwner(TNode startNode, Func<TNode, TNode> getParent, int maxHops = 256)
         {
             if (startNode == null || getParent == null) return SkirtSlotOwner.Unknown;
@@ -296,11 +337,14 @@ namespace SPCRSkirt.Core
     /// <summary>参照同一性比較子（.NET 3.5 互換）。</summary>
     public sealed class ReferenceEqualityComparer<T> : IEqualityComparer<T> where T : class
     {
+        /// <summary>共有インスタンス。</summary>
         public static readonly ReferenceEqualityComparer<T> Instance = new ReferenceEqualityComparer<T>();
 
         private ReferenceEqualityComparer() { }
 
+        /// <summary>同じ参照か。</summary>
         public bool Equals(T x, T y) { return ReferenceEquals(x, y); }
+        /// <summary>参照に基づくハッシュ値を返す（null は 0）。</summary>
         public int GetHashCode(T obj) { return obj == null ? 0 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(obj); }
     }
 
@@ -312,13 +356,21 @@ namespace SPCRSkirt.Core
         where TDb : class
         where TCollider : class
     {
+        /// <summary>スロットの識別キー。</summary>
         public string SlotKey = string.Empty;
+        /// <summary>所属する物理グループ ID。</summary>
         public string PhysicsGroupId = string.Empty;
+        /// <summary>手動指定の Max Depth（2 以上のみ有効な指定として扱う）。</summary>
         public int ExplicitMaxDepth;
+        /// <summary>スロットに対応する衣装・アクセサリのルートオブジェクト。</summary>
         public TCloth ClothObject;
+        /// <summary>スロットが参照するチェーン根。</summary>
         public readonly List<TRoot> Roots = new List<TRoot>();
+        /// <summary>スロットに属する Renderer。</summary>
         public readonly List<TRenderer> Renderers = new List<TRenderer>();
+        /// <summary>スロットに直接属する DynamicBone。</summary>
         public readonly List<TDb> DirectDbs = new List<TDb>();
+        /// <summary>スロットに直接属するコライダー。</summary>
         public readonly List<TCollider> DirectColliders = new List<TCollider>();
     }
 
@@ -330,16 +382,27 @@ namespace SPCRSkirt.Core
         where TDb : class
         where TCollider : class
     {
+        /// <summary>代表スロットキー（<see cref="SlotKeys"/> の Ordinal 最小値）。</summary>
         public string RepresentativeSlotKey = string.Empty;
+        /// <summary>成分が属する物理グループ ID。</summary>
         public string PhysicsGroupId = string.Empty;
+        /// <summary>構成スロットの有効な手動 Max Depth（2 以上）の最大値。指定がなければ 0。</summary>
         public int ExplicitMaxDepth;
+        /// <summary>代表スロットのオブジェクト。無ければ順序キーで先頭のオブジェクト。</summary>
         public TCloth RepresentativeClothObject;
+        /// <summary>構成スロットのキー（Ordinal 昇順）。</summary>
         public readonly List<string> SlotKeys = new List<string>();
+        /// <summary>構成スロットのオブジェクト（重複なし、順序キー昇順）。</summary>
         public readonly List<TCloth> ClothObjects = new List<TCloth>();
+        /// <summary>構成スロットの Renderer（重複なし、順序キー昇順）。</summary>
         public readonly List<TRenderer> Renderers = new List<TRenderer>();
+        /// <summary>成分のチェーン根（重複なし、順序キー昇順）。</summary>
         public readonly List<TRoot> Roots = new List<TRoot>();
+        /// <summary>成分に関連する DynamicBone（保護対象も含む、順序キー昇順）。</summary>
         public readonly List<TDb> ReferenceDbs = new List<TDb>();
+        /// <summary>成分が停止権限を持つ DynamicBone。保護集合に含まれず、成分のチェーン根を配下に持つものに限る。</summary>
         public readonly List<TDb> OwnedDbs = new List<TDb>();
+        /// <summary>直接指定分と関連 DynamicBone から集めたコライダー（重複なし、順序キー昇順）。</summary>
         public readonly List<TCollider> Colliders = new List<TCollider>();
     }
 
@@ -350,9 +413,12 @@ namespace SPCRSkirt.Core
     /// </summary>
     public sealed class SkirtSharedDbLeaseRegistry<TDb> where TDb : class
     {
+        /// <summary>DynamicBone 1 件の元の enabled と参照数。</summary>
         private sealed class LeaseEntry
         {
+            /// <summary>最初の取得時に保存した元の enabled。</summary>
             public bool OriginalEnabled;
+            /// <summary>利用中の成分数。</summary>
             public int RefCount;
         }
 
@@ -361,6 +427,8 @@ namespace SPCRSkirt.Core
         private readonly Func<TDb, bool> _getEnabled;
         private readonly Action<TDb, bool> _setEnabled;
 
+        /// <summary>DynamicBone の生存確認・有効状態の取得・設定に使う処理を指定して生成する。</summary>
+        /// <param name="comparer">DynamicBone の比較子。省略時は参照同一性で比較する。</param>
         public SkirtSharedDbLeaseRegistry(
             Func<TDb, bool> isAlive,
             Func<TDb, bool> getEnabled,
@@ -376,8 +444,10 @@ namespace SPCRSkirt.Core
             _leases = new Dictionary<TDb, LeaseEntry>(comparer ?? ReferenceEqualityComparer<TDb>.Instance);
         }
 
+        /// <summary>リース中の DynamicBone 数。</summary>
         public int ActiveLeaseCount { get { return _leases.Count; } }
 
+        /// <summary>指定した DynamicBone がリース中か。</summary>
         public bool IsManaged(TDb db)
         {
             if (db == null) return false;
@@ -385,6 +455,7 @@ namespace SPCRSkirt.Core
             return _leases.TryGetValue(db, out entry) && entry.RefCount > 0;
         }
 
+        /// <summary>指定した DynamicBone を利用している成分数を返す（未登録は 0）。</summary>
         public int GetRefCount(TDb db)
         {
             if (db == null) return 0;
@@ -447,6 +518,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>リース中かつ生存している DynamicBone を <paramref name="target"/> へ追加する。</summary>
         public void CollectManaged(HashSet<TDb> target)
         {
             if (target == null) return;
@@ -459,6 +531,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>元の enabled を復元せずに全リースを破棄する。</summary>
         public void ClearWithoutRestore()
         {
             _leases.Clear();
@@ -474,17 +547,25 @@ namespace SPCRSkirt.Core
         where TSmr : class
         where TBone : class
     {
+        /// <summary>SMR 1 件分の復元記録。</summary>
         public sealed class SmrSnapshot
         {
+            /// <summary>対象の SMR。</summary>
             public TSmr Renderer;
+            /// <summary>張替え前の bones 配列。</summary>
             public TBone[] OriginalBones;
+            /// <summary>張替え後の bones 配列。</summary>
             public TBone[] DetachedBones;
         }
 
+        /// <summary>Dispose 中に発生した個別失敗の記録。</summary>
         public sealed class DisposeFailure
         {
+            /// <summary>失敗した対象の種別（<c>SMR</c> または <c>Root</c>）。</summary>
             public string TargetKind;
+            /// <summary>対象一覧内のインデックス。</summary>
             public int Index;
+            /// <summary>捕捉した例外。</summary>
             public Exception Error;
         }
 
@@ -493,9 +574,13 @@ namespace SPCRSkirt.Core
         private readonly List<DisposeFailure> _disposeFailures = new List<DisposeFailure>();
         private bool _disposed;
 
+        /// <summary>解放対象として登録済みの根。</summary>
         public IList<TRoot> CreatedRoots { get { return _createdRoots; } }
+        /// <summary>登録済みの SMR 復元記録。</summary>
         public IList<SmrSnapshot> Snapshots { get { return _snapshots; } }
+        /// <summary>Dispose 中に捕捉した失敗の一覧。</summary>
         public IList<DisposeFailure> DisposeFailures { get { return _disposeFailures; } }
+        /// <summary>Dispose 処理を開始済みか。</summary>
         public bool IsDisposed { get { return _disposed; } }
 
         /// <summary>根の初期化・SetParent より前に解放一覧へ登録する。</summary>
@@ -605,6 +690,8 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>2 つの bones 配列の長さと全要素が一致するか。</summary>
+        /// <param name="comparer">ボーンの比較子。null の場合は参照同一性で比較する。</param>
         public static bool AreBoneArraysEqual(TBone[] a, TBone[] b, IEqualityComparer<TBone> comparer)
         {
             if (ReferenceEquals(a, b)) return true;
@@ -627,8 +714,10 @@ namespace SPCRSkirt.Core
     {
         private readonly List<THandle> _pending = new List<THandle>();
 
+        /// <summary>未移管のハンドル数。</summary>
         public int PendingCount { get { return _pending.Count; } }
 
+        /// <summary>ハンドルを回収対象として登録する。null と登録済みの参照は無視する。</summary>
         public void Track(THandle handle)
         {
             if (handle == null) return;
@@ -660,6 +749,7 @@ namespace SPCRSkirt.Core
             _pending.Clear();
         }
 
+        /// <summary>未移管のハンドルを登録の逆順で解放する。</summary>
         public void Dispose()
         {
             for (int i = _pending.Count - 1; i >= 0; i--)
@@ -1087,6 +1177,7 @@ namespace SPCRSkirt.Core
             return -1;
         }
 
+        /// <summary><paramref name="node"/> が <paramref name="ancestor"/> 自身またはその子孫か。</summary>
         public static bool IsSameOrDescendant<TNode>(
             TNode node,
             TNode ancestor,
@@ -1363,6 +1454,7 @@ namespace SPCRSkirt.Core
             return result;
         }
 
+        /// <summary>リストを順序キーの昇順に並べ替える（キーが null の要素は先頭）。</summary>
         public static void SortByOrderKey<T>(List<T> items, Func<T, SkirtHierarchyOrderKey> getOrderKey)
             where T : class
         {
@@ -1385,6 +1477,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>Union-Find の代表添字を求める（経路圧縮あり）。</summary>
         private static int Find(int[] parent, int x)
         {
             while (parent[x] != x)
@@ -1395,6 +1488,7 @@ namespace SPCRSkirt.Core
             return x;
         }
 
+        /// <summary>2 つの集合を統合する。代表には添字の小さい方を採用する。</summary>
         private static void Union(int[] parent, int a, int b)
         {
             int ra = Find(parent, a);
