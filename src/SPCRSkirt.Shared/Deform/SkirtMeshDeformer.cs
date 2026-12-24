@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using UnityEngine;
+using Stopwatch = System.Diagnostics.Stopwatch;
 
 namespace SPCRSkirt.Deform
 {
@@ -128,6 +129,9 @@ namespace SPCRSkirt.Deform
         private int[] _activeList;
         private int[] _finalList;
         private int _activeCount;
+        // L2 diagnostics scratch, valid only inside a recorded Step (main thread only).
+        private bool _diagTiming;
+        private long _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks, _diagFinalizeTicks, _diagUploadTicks;
         private float _currentDecay;
 
         private Vector3[] _workVertices;
@@ -1064,6 +1068,31 @@ namespace SPCRSkirt.Deform
 
         public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
+            var diag = SkirtLayer2Diagnostics.Recorder;
+            if (!diag.Enabled)
+            {
+                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual);
+                return;
+            }
+
+            // Main-thread phase timing only; parallel ranges are measured around their join.
+            int session = diag.Session;
+            _diagCullTicks = _diagPrepareTicks = _diagSmoothTicks = _diagFinalizeTicks = _diagUploadTicks = 0;
+            _diagTiming = true;
+            try
+            {
+                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual);
+            }
+            finally
+            {
+                _diagTiming = false;
+                diag.AddDeformerBreakdown(session, _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks,
+                    _diagFinalizeTicks, _diagUploadTicks);
+            }
+        }
+
+        private void StepCore(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
+        {
             if (cfg == null) return;
 
             bool visible = IsRendererAndOwnerVisible();
@@ -1093,8 +1122,15 @@ namespace SPCRSkirt.Deform
             _frameColliderCount = colliderCount;
             _frameOuterPusherCount = Mathf.Clamp(outerPusherCount, 0, colliderCount);
 
+            long mark = _diagTiming ? Stopwatch.GetTimestamp() : 0L;
             int activeCount = CullGroups(cfg);
             _activeCount = activeCount;
+            if (_diagTiming)
+            {
+                _diagCullTicks = Stopwatch.GetTimestamp() - mark;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.ActiveGroupsSum, activeCount);
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.CulledClustersSum, _clusterBounds.LastCulledClusterCount);
+            }
             if (activeCount == 0 && !_displayState.HasResidual)
             {
                 if (!resetJustRan)
@@ -1106,9 +1142,28 @@ namespace SPCRSkirt.Deform
 
             float effDt = SkirtSurfaceSolver.ResolveEffectiveDt(Time.captureFramerate, dt);
 
+            if (!_diagTiming)
+            {
+                PrepareActiveGroups(activeCount, effDt, cfg);
+                SmoothAndMerge(cfg);
+                FinalizeUpload(cfg, !resetJustRan);
+                return;
+            }
+
+            mark = Stopwatch.GetTimestamp();
             PrepareActiveGroups(activeCount, effDt, cfg);
+            long now = Stopwatch.GetTimestamp();
+            _diagPrepareTicks = now - mark;
+            mark = now;
             SmoothAndMerge(cfg);
+            now = Stopwatch.GetTimestamp();
+            _diagSmoothTicks = now - mark;
+            mark = now;
+            long uploadBefore = _diagUploadTicks;
             FinalizeUpload(cfg, !resetJustRan);
+            // Mesh transfer is reported as Upload only, never also as Finalize.
+            _diagFinalizeTicks = Stopwatch.GetTimestamp() - mark - (_diagUploadTicks - uploadBefore);
+            SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.CandidateGroupsSum, _candidateCount);
         }
 
         private bool UpdateBoneMatrices()
@@ -1942,6 +1997,7 @@ namespace SPCRSkirt.Deform
         private bool UploadWorkMesh(bool uploadTangents)
         {
             if (_clone == null || !HasDisplayOwnership()) return false;
+            long mark = _diagTiming ? Stopwatch.GetTimestamp() : 0L;
 #if KK
             _clone.vertices = _workVertices;
             _clone.normals = _workNormals;
@@ -1958,12 +2014,14 @@ namespace SPCRSkirt.Deform
                 _clone.SetTangents(_workTangents);
 #endif
             }
+            if (_diagTiming) _diagUploadTicks += Stopwatch.GetTimestamp() - mark;
             return true;
         }
 
         private bool UploadOriginalMesh()
         {
             if (_clone == null || !HasDisplayOwnership()) return false;
+            long mark = _diagTiming ? Stopwatch.GetTimestamp() : 0L;
 #if KK
             _clone.vertices = _origVertices;
             _clone.normals = _origNormals;
@@ -1973,6 +2031,7 @@ namespace SPCRSkirt.Deform
             _clone.SetNormals(_origNormals);
             if (_origTangents != null) _clone.SetTangents(_origTangents);
 #endif
+            if (_diagTiming) _diagUploadTicks += Stopwatch.GetTimestamp() - mark;
             return true;
         }
 

@@ -396,6 +396,17 @@ namespace SPCRSkirt.Deform
 
         internal void TickLateUpdate()
         {
+            // L2 diagnostics: one outer "Manager" interval plus non-overlapping children. Zero work when OFF.
+            bool record = SkirtPipelineDiagnostics.Enabled;
+            int l2Session = 0;
+            long outerStart = 0, mark = 0;
+            long scanTicks = 0, studioGeoTicks = 0, otherGeoTicks = 0, cacheTicks = 0, stepTicks = 0;
+            if (record)
+            {
+                l2Session = SkirtPipelineDiagnostics.Session;
+                outerStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
+
             // 登録 0 件（全キャラ OFF / Layer2 未使用）時は計測・スキャン・ジオメトリ構築を完全スキップする。
             // アイドル遷移 1 回だけ ResetIdleState で統計と参照をクリアし、以降の空フレームは即 return する。
             if (_registrations.Count == 0)
@@ -403,6 +414,11 @@ namespace SPCRSkirt.Deform
                 if (!_isIdle)
                 {
                     ResetIdleState();
+                }
+                if (record)
+                {
+                    SkirtLayer2Diagnostics.Recorder.RecordManagerFrame(
+                        l2Session, System.Diagnostics.Stopwatch.GetTimestamp() - outerStart, 0, 0, 0, 0, 0);
                 }
                 return;
             }
@@ -413,7 +429,9 @@ namespace SPCRSkirt.Deform
 
             // N08 / P1-11: DB スキャンより前に全キャラの供給 3 分類（共有プール / 通常 DB / 供給なし）を確定し、
             // pool -> DB 切替時は _studioScanCountdown = 0 で即再探索、FK 供給者は必要時 1 回のみ姿勢更新する。
+            if (record) mark = System.Diagnostics.Stopwatch.GetTimestamp();
             SyncAndEvaluateSuppliersForTick(Time.frameCount);
+            if (record) otherGeoTicks += TakeInterval(ref mark);
 
             UpdateStudioScanTrigger();
 
@@ -427,9 +445,14 @@ namespace SPCRSkirt.Deform
                 _studioScanCountdown--;
             }
 
+            if (record) scanTicks = TakeInterval(ref mark);
+
             UpdateStudioColliderGeometry();
+            if (record) studioGeoTicks = TakeInterval(ref mark);
             UpdateOtherCharacterGeometry();
+            if (record) otherGeoTicks += TakeInterval(ref mark);
             BuildSceneColliderCache();
+            if (record) cacheTicks = TakeInterval(ref mark);
 
             int activeVertices = 0;
             int rest = 0;
@@ -495,6 +518,8 @@ namespace SPCRSkirt.Deform
                 }
             }
 
+            if (record) stepTicks = TakeInterval(ref mark);
+
             _frameWatch.Stop();
             LastFrameMs = (float)_frameWatch.Elapsed.TotalMilliseconds;
             if (_avgFrameMs <= 0f)
@@ -513,6 +538,21 @@ namespace SPCRSkirt.Deform
             StateSuspendedCount = suspended;
             _sceneColliderCount = maxSceneColliders;
             _sceneOuterPusherCount = maxOuterPushers;
+
+            if (record)
+            {
+                SkirtLayer2Diagnostics.Recorder.RecordManagerFrame(
+                    l2Session, System.Diagnostics.Stopwatch.GetTimestamp() - outerStart,
+                    scanTicks, studioGeoTicks, otherGeoTicks, cacheTicks, stepTicks);
+            }
+        }
+
+        private static long TakeInterval(ref long mark)
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            long ticks = now - mark;
+            mark = now;
+            return ticks;
         }
 
         private void ResetIdleState()

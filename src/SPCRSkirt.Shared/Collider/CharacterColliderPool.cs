@@ -391,10 +391,14 @@ namespace SPCRSkirt.Collider
             bool groupEnableSurfaceDeform,
             bool useHandArmOuterPusher,
             float collisionScale,
+            ref Layer2ColliderSyncTiming timing,
             out int surfaceColliderCount)
         {
             surfaceColliderCount = 0;
             if (controller == null || config == null) return;
+
+            bool record = SkirtPipelineDiagnostics.Enabled;
+            long mark = record ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
 
             var colliderConfig = config.Colliders;
             BodyColliderPartMask disabledParts = colliderConfig != null
@@ -430,10 +434,23 @@ namespace SPCRSkirt.Collider
                     entry.RadiusTailScale, ColliderBridge.SelfHandBit(entry.Part));
             }
 
+            if (record)
+            {
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                timing.L1Distribute += now - mark;
+                mark = now;
+            }
+
             surfaceColliderCount = BuildSurfaceColliders(
                 groupMask, disabledParts, globalL2, groupEnableSurfaceDeform,
                 useHandArmOuterPusher, collisionScale);
             SurfaceColliderCount = surfaceColliderCount;
+
+            if (record)
+            {
+                timing.SurfaceBuild += System.Diagnostics.Stopwatch.GetTimestamp() - mark;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceBuildCount);
+            }
         }
 
         /// <summary>

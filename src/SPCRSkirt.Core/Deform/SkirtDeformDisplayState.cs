@@ -296,6 +296,7 @@ namespace SPCRSkirt.Deform
                 if (countRestSkipWhenAlreadyClean)
                 {
                     RestSkips++;
+                    SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.RestSkips);
                 }
                 return true;
             }
@@ -313,6 +314,7 @@ namespace SPCRSkirt.Deform
                     return false;
                 }
                 OriginalUploads++;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.OriginalUploads);
             }
 
             MeshHasNonZeroUpload = false;
@@ -371,6 +373,7 @@ namespace SPCRSkirt.Deform
             if (CanSettleSkip(hasTangents, wantTangents, localDelta, uploadedLocalDelta, groupCount, settleSkipThreshold))
             {
                 SettleSkips++;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SettleSkips);
                 Phase = DeformDisplayPhase.Settled;
                 return FinalizeOutcome.SettledSkip;
             }
@@ -409,6 +412,7 @@ namespace SPCRSkirt.Deform
             ForceUploadOnce = false;
             DirtyVertsPendingRestore = true;
             WorkUploads++;
+            SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.WorkUploads);
             Phase = DeformDisplayPhase.Active;
 
             host.CommitUploadedDeltasAndStats();

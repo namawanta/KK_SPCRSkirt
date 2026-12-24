@@ -83,6 +83,11 @@ namespace SPCRSkirt.Core
             LastLateUpdateFrame = Time.frameCount;
             LateUpdateTickCount++;
 
+            // Layer 2 frames follow Enabled + Session, not HasTraceWork, so the first Build frame is kept.
+            bool recordL2 = SkirtPipelineDiagnostics.Enabled;
+            int l2Session = SkirtPipelineDiagnostics.Session;
+            if (recordL2) SkirtLayer2Diagnostics.Recorder.BeginFrame(l2Session);
+
             bool trace = SPCRJointDynamicsJobManager.HasTraceWork;
             if (trace) SkirtPipelineDiagnostics.Chara.Start();
             int activeCharaTicks = SpcrSkirtCharaController.TickAllLateUpdate();
@@ -107,6 +112,7 @@ namespace SPCRSkirt.Core
             if (trace) SkirtPipelineDiagnostics.Layer2.Start();
             SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
             if (trace) SkirtPipelineDiagnostics.Layer2.End();
+            if (recordL2) SkirtLayer2Diagnostics.Recorder.CommitFrame(l2Session);
 
             if (!_loggedFirstActiveFrame && activeCharaTicks > 0)
             {

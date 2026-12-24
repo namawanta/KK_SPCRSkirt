@@ -18,6 +18,288 @@ internal static partial class Program
     }
 
     // -------------------------------------------------------------------------
+    // Wave 2B-A (Task 2B-1): Layer 2 diagnostics, percentiles, sessions and GC.
+    // Synthetic ticks are microseconds. The product runner / manager / pool wiring
+    // is not linked here; only the recorder contract and SkirtMeshDeformer.Step are.
+    // -------------------------------------------------------------------------
+    private static void TestLayer2DiagnosticsAe5Part2()
+    {
+        try
+        {
+            TestAe5DiagOffAddsNothing();
+            TestAe5DiagPercentilesAndOverflow();
+            TestAe5DiagWarmupReset();
+            TestAe5DiagSessionBoundary();
+            TestAe5DiagFrameAggregation();
+            TestAe5DiagRealDeformerWiringAndZeroGc();
+        }
+        finally
+        {
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+    }
+
+    private static void Ae5DiagFrame(Layer2DiagnosticsRecorder r, int session, long chara, long manager)
+    {
+        r.BeginFrame(session, 0);
+        r.AddCharaColliderSync(session, chara, 0, 0, 0);
+        r.RecordManagerFrame(session, manager, 0, 0, 0, 0, 0);
+        r.CommitFrame(session);
+    }
+
+    private static bool Ae5DiagCountersAre(Layer2Counters c, long expected)
+    {
+        return c.WorkUploads == expected && c.OriginalUploads == expected && c.SettleSkips == expected &&
+            c.RestSkips == expected && c.ActiveGroupsSum == expected && c.CulledClustersSum == expected &&
+            c.CandidateGroupsSum == expected && c.SkippedSmrs == expected && c.SurfaceBuildCount == expected &&
+            c.SurfaceCopyCount == expected && c.SharedCacheHits == expected && c.SharedCacheOverflows == expected;
+    }
+
+    private static void Ae5DiagCountAll(Layer2DiagnosticsRecorder r)
+    {
+        for (int k = 0; k <= (int)Layer2Counter.SharedCacheOverflows; k++)
+            r.Count((Layer2Counter)k);
+    }
+
+    private static string Ae5DiagDump(Layer2DiagnosticsRecorder r)
+    {
+        var sb = new StringBuilder();
+        r.AppendSummary(sb, 0.001);
+        return sb.ToString();
+    }
+
+    private static void Ae5DiagEveryRecordCall(Layer2DiagnosticsRecorder r, int session)
+    {
+        r.BeginFrame(session);
+        r.AddCharaColliderSync(session, 30, 10, 10, 10);
+        r.AddCharaColliderSync(session, 30, 10, 10, 10);
+        r.RecordManagerFrame(session, 100, 10, 10, 10, 10, 50);
+        r.AddDeformerBreakdown(session, 5, 5, 5, 5, 5);
+        Ae5DiagCountAll(r);
+        r.CommitFrame(session);
+    }
+
+    private static void TestAe5DiagOffAddsNothing()
+    {
+        var r = new Layer2DiagnosticsRecorder();
+        Ae5DiagEveryRecordCall(r, 0); // JIT warm-up, never enabled
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int f = 0; f < 256; f++) Ae5DiagEveryRecordCall(r, 0);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        bool neverEnabled = !r.Enabled && r.SampleCount == 0 && Ae5DiagCountersAre(r.Counters, 0);
+
+        // Turned off again: collected data stays readable but nothing is added.
+        r.ResetForSession(1, 0, 0, 0);
+        Ae5DiagEveryRecordCall(r, 1);
+        r.Disable();
+        Ae5DiagEveryRecordCall(r, 1);
+        bool retained = r.SampleCount == 1 && Ae5DiagCountersAre(r.Counters, 1) &&
+            r.Breakdown.DeformerStep == 50;
+
+        Ae("ae5-diag-off-zero-samples-counters-gc", neverEnabled && retained && allocated == 0);
+    }
+
+    private static void TestAe5DiagPercentilesAndOverflow()
+    {
+        // N11: 200 slow frames first, then 3,400 fast ones. A short ring would forget the slow tail.
+        var r = new Layer2DiagnosticsRecorder();
+        r.ResetForSession(1, 0, 0, 0);
+        for (int f = 0; f < 3600; f++) Ae5DiagFrame(r, 1, f < 200 ? 20000 : 5000, 0);
+        Layer2SeriesSummary total = r.Summarize(Layer2Series.L2Total);
+        Layer2SeriesSummary chara = r.Summarize(Layer2Series.CharaColliderSync);
+        Ae("ae5-diag-3600-skewed-nearest-rank",
+            total.P50 == 5000 && total.P95 == 20000 && total.P99 == 20000 &&
+            chara.P50 == 5000 && chara.P95 == 20000 && chara.P99 == 20000 &&
+            total.Samples == 3600 && total.OverflowCount == 0 && total.MaxTicks == 20000 &&
+            r.WindowState == "FULL" && Ae5DiagDump(r).Contains("window=FULL capacity=8192 samples=3600"));
+
+        long[] ten = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 };
+        Ae("ae5-diag-nearest-rank-index-and-clamp",
+            Layer2SampleSeries.NearestRank(ten, 10, 50) == 5 &&
+            Layer2SampleSeries.NearestRank(ten, 10, 95) == 10 &&
+            Layer2SampleSeries.NearestRank(ten, 10, 0) == 1 &&
+            Layer2SampleSeries.NearestRank(ten, 10, 200) == 10 &&
+            Layer2SampleSeries.NearestRank(ten, 1, 99) == 1 &&
+            Layer2SampleSeries.NearestRank(ten, 0, 99) == 0);
+
+        r.ResetForSession(2, 0, 0, 0);
+        for (int f = 0; f < 8192; f++) Ae5DiagFrame(r, 2, 1000, 0);
+        bool exactlyFull = r.OverflowCount == 0 && r.WindowState == "FULL";
+        for (int f = 0; f < 8; f++) Ae5DiagFrame(r, 2, 1000, 0);
+        string dump = Ae5DiagDump(r);
+        Ae("ae5-diag-8200-overflow-window",
+            exactlyFull && r.SampleCount == 8192 && r.OverflowCount == 8 && r.WindowState == "OVERFLOW" &&
+            dump.Contains("window=OVERFLOW") && dump.Contains("overflow=8"));
+    }
+
+    private static void TestAe5DiagWarmupReset()
+    {
+        var r = new Layer2DiagnosticsRecorder();
+        r.ResetForSession(1, 0, 0, 3);
+        for (int f = 0; f < 3; f++)
+        {
+            r.BeginFrame(1, 0);
+            r.AddCharaColliderSync(1, 100000, 100000, 0, 0);
+            Ae5DiagCountAll(r);
+            r.CommitFrame(1);
+        }
+        bool during = r.WindowState == "WARMUP" && r.SampleCount == 3 && r.WarmupExcludedCount == 3 &&
+            Ae5DiagCountersAre(r.Counters, 3);
+        for (int f = 0; f < 4; f++) Ae5DiagFrame(r, 1, 5000, 0);
+        Layer2SeriesSummary s = r.Summarize(Layer2Series.L2Total);
+        Ae("ae5-diag-warmup-frames-discarded",
+            during && r.WindowState == "FULL" && s.Samples == 4 && s.MaxTicks == 5000 && s.MeanTicks == 5000.0 &&
+            r.WarmupExcludedCount == 3 && r.Breakdown.L1Distribute == 0 && Ae5DiagCountersAre(r.Counters, 0) &&
+            Ae5DiagDump(r).Contains("warmupExcluded=3"));
+
+        // Tick-based limit (the product uses 30 s of Stopwatch ticks).
+        r.ResetForSession(2, 1000, 500, 0);
+        r.BeginFrame(2, 1499);
+        r.AddCharaColliderSync(2, 100000, 0, 0, 0);
+        r.CommitFrame(2);
+        bool stillWarm = r.IsWarmingUp;
+        r.BeginFrame(2, 1500);
+        r.AddCharaColliderSync(2, 5000, 0, 0, 0);
+        r.CommitFrame(2);
+        bool tickEnded = !r.IsWarmingUp && r.SampleCount == 1 && r.WarmupExcludedCount == 1 &&
+            r.Summarize(Layer2Series.L2Total).MaxTicks == 5000;
+
+        // Explicit end, including one issued in the middle of a frame (that frame is dropped).
+        r.ResetForSession(3, 0, 0, int.MaxValue);
+        Ae5DiagFrame(r, 3, 100000, 0);
+        r.BeginFrame(3, 0);
+        r.AddCharaColliderSync(3, 100000, 0, 0, 0);
+        r.EndWarmup();
+        r.CommitFrame(3);
+        bool emptied = !r.IsWarmingUp && r.SampleCount == 0;
+        Ae5DiagFrame(r, 3, 5000, 0);
+        Ae("ae5-diag-warmup-tick-and-explicit-end",
+            stillWarm && tickEnded && emptied && r.SampleCount == 1 && r.WarmupExcludedCount == 1 &&
+            r.Summarize(Layer2Series.L2Total).MaxTicks == 5000);
+    }
+
+    private static void TestAe5DiagSessionBoundary()
+    {
+        var r = new Layer2DiagnosticsRecorder();
+        r.ResetForSession(1, 0, 0, 2);
+        for (int f = 0; f < 8200; f++) Ae5DiagFrame(r, 1, 1000, 1000);
+        r.ResetForSession(1, 0, 0, 2);
+        Ae5DiagFrame(r, 1, 1000, 1000);
+        Ae5DiagCountAll(r);
+
+        // The setting changes while a frame is open: the old session's partial frame must vanish.
+        r.BeginFrame(1, 0);
+        r.AddCharaColliderSync(1, 4000, 4000, 0, 0);
+        r.ResetForSession(2, 0, 0, 0);
+        bool cleared = r.Session == 2 && r.SampleCount == 0 && r.OverflowCount == 0 &&
+            r.WarmupExcludedCount == 0 && !r.IsWarmingUp && r.Breakdown.L1Distribute == 0 &&
+            Ae5DiagCountersAre(r.Counters, 0);
+        r.AddCharaColliderSync(2, 4000, 0, 0, 0);
+        r.RecordManagerFrame(1, 4000, 0, 0, 0, 0, 0);
+        r.CommitFrame(1);
+        r.CommitFrame(2);
+        bool dropped = r.SampleCount == 0;
+
+        r.BeginFrame(1, 0);                        // stale session cannot open a frame
+        r.AddCharaColliderSync(1, 4000, 0, 0, 0);
+        r.CommitFrame(1);
+        r.CommitFrame(2);                          // commit without begin
+        r.AddCharaColliderSync(2, 4000, 0, 0, 0);  // outside a frame
+        dropped &= r.SampleCount == 0;
+
+        r.BeginFrame(2, 0);
+        r.AddCharaColliderSync(1, 4000, 0, 0, 0);  // stale value inside a new frame
+        r.AddDeformerBreakdown(1, 9, 9, 9, 9, 9);
+        r.AddCharaColliderSync(2, 7000, 0, 0, 0);
+        r.CommitFrame(2);
+        r.CommitFrame(2);                          // double commit
+        Ae("ae5-diag-session-switch-discards-partial",
+            cleared && dropped && r.SampleCount == 1 && r.Breakdown.CullGroups == 0 &&
+            r.Summarize(Layer2Series.L2Total).MaxTicks == 7000);
+    }
+
+    private static void TestAe5DiagFrameAggregation()
+    {
+        var r = new Layer2DiagnosticsRecorder();
+        r.ResetForSession(1, 0, 0, 0);
+        r.BeginFrame(1, 0);
+        r.AddCharaColliderSync(1, 3000, 1000, 800, 200);
+        r.AddCharaColliderSync(1, 4000, 1500, 900, 300);
+        r.AddCharaColliderSync(1, 5000, 2000, 1000, 400);
+        r.RecordManagerFrame(1, 7000, 100, 200, 300, 400, 5500);
+        r.AddDeformerBreakdown(1, 500, 600, 700, 800, 900);
+        r.CommitFrame(1);
+        Layer2Breakdown b = r.Breakdown;
+        Ae("ae5-diag-multi-chara-one-sample-no-double-count",
+            r.SampleCount == 1 &&
+            r.Summarize(Layer2Series.CharaColliderSync).P50 == 12000 &&
+            r.Summarize(Layer2Series.Manager).P50 == 7000 &&
+            r.Summarize(Layer2Series.L2Total).P50 == 19000 &&
+            b.L1Distribute == 4500 && b.SurfaceBuild == 2700 && b.SurfaceCopy == 900 &&
+            b.StudioScan == 100 && b.StudioGeo == 200 && b.OtherGeo == 300 && b.BuildCache == 400 &&
+            b.DeformerStep == 5500 && b.CullGroups == 500 && b.Prepare == 600 && b.Smooth == 700 &&
+            b.Finalize == 800 && b.Upload == 900);
+
+        // First Build: chara syncs only, no L1 trace work and no Manager record.
+        r.ResetForSession(2, 0, 0, 0);
+        r.BeginFrame(2, 0);
+        r.AddCharaColliderSync(2, 9000, 0, 0, 0);
+        r.CommitFrame(2);
+        Ae("ae5-diag-build-only-frame-sampled",
+            r.SampleCount == 1 && r.Summarize(Layer2Series.L2Total).P50 == 9000 &&
+            r.Summarize(Layer2Series.Manager).MaxTicks == 0);
+    }
+
+    private static void TestAe5DiagRealDeformerWiringAndZeroGc()
+    {
+        Layer2DiagnosticsRecorder r = SkirtLayer2Diagnostics.Recorder;
+        using (D3Run run = new D3Run(ClusterCullMode.AllInfluences))
+        {
+            r.ResetForSession(7, 0, 0, 0);
+            for (int f = 0; f < D3Frames; f++)
+            {
+                r.BeginFrame(7);
+                long ticks = run.Frame(f);
+                r.RecordManagerFrame(7, ticks, 0, 0, 0, 0, ticks);
+                r.CommitFrame(7);
+            }
+            Layer2Counters c = r.Counters;
+            SkirtMeshDeformer solver = run.Solver;
+            Ae("ae5-diag-real-step-transfer-counters",
+                c.WorkUploads > 0 && c.WorkUploads == solver.WorkUploads &&
+                c.OriginalUploads > 0 && c.OriginalUploads == solver.OriginalUploads &&
+                c.SettleSkips == solver.SettleSkips && c.RestSkips == solver.RestSkips &&
+                c.ActiveGroupsSum > 0 && c.CandidateGroupsSum > 0 && c.CulledClustersSum > 0);
+
+            Layer2Breakdown b = r.Breakdown;
+            Ae("ae5-diag-real-step-phase-timing",
+                r.SampleCount == D3Frames && b.CullGroups > 0 && b.Prepare > 0 && b.Smooth > 0 &&
+                b.Finalize > 0 && b.Upload > 0 &&
+                b.CullGroups + b.Prepare + b.Smooth + b.Finalize + b.Upload <= b.DeformerStep);
+
+            r.ResetForSession(8, 0, 0, 0);
+            for (int f = 0; f < D3Frames; f++) run.Frame(f);
+            Ae5DiagEveryRecordCall(r, 8);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int n = 0; n < 384; n++)
+            {
+                r.BeginFrame(8);
+                r.AddCharaColliderSync(8, 30, 10, 10, 10);
+                r.AddCharaColliderSync(8, 40, 10, 10, 10);
+                r.AddCharaColliderSync(8, 50, 10, 10, 10);
+                long ticks = run.Frame(n % D3Frames);
+                r.RecordManagerFrame(8, ticks, 0, 0, 0, 0, ticks);
+                Ae5DiagCountAll(r);
+                r.CommitFrame(8);
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Ae("ae5-diag-on-steady-384f-zero-gc", r.SampleCount == 385 && allocated == 0);
+            r.Disable();
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Recording production-equivalent harness linking real SkirtLayer2Diagnostics,
     // SkirtMeshDeformer, SkirtMeshCloneLease, SkirtSmrSnapshot, SkirtGroupLogic,
     // SkirtGrabMath, and SPCRSkirtConfig.

@@ -64,7 +64,8 @@ namespace SPCRSkirt.Collider
             SPCRSkirtConfig config,
             BodyColliderPartMask groupMask,
             bool groupEnableSurfaceDeform,
-            bool useHandArmOuterPusher)
+            bool useHandArmOuterPusher,
+            ref Layer2ColliderSyncTiming timing)
         {
             if (_pool == null || controller == null || config == null) return;
             EnsureSurfaceCapacity();
@@ -73,7 +74,10 @@ namespace SPCRSkirt.Collider
             _pool.SyncToInstance(
                 controller, config, groupMask,
                 groupEnableSurfaceDeform, useHandArmOuterPusher,
-                collisionScale, out int surfaceCount);
+                collisionScale, ref timing, out int surfaceCount);
+
+            bool record = SkirtPipelineDiagnostics.Enabled;
+            long mark = record ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
 
             // 自グループ有効部位（第 2 層）だけをローカル配列へ複製する。
             var poolSurface = _pool.SurfaceColliders;
@@ -88,6 +92,12 @@ namespace SPCRSkirt.Collider
                 _surfaceColliderIsLimb[i] = poolLimb != null && i < poolLimb.Length && poolLimb[i];
             }
             _surfaceColliderCount = copy;
+
+            if (record)
+            {
+                timing.SurfaceCopy += System.Diagnostics.Stopwatch.GetTimestamp() - mark;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceCopyCount);
+            }
         }
 
         private void EnsureSurfaceCapacity()

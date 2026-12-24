@@ -901,6 +901,10 @@ namespace SPCRSkirt.Core
                     if (!retained)
                     {
                         skipped++;
+                        if (SkirtPipelineDiagnostics.Enabled)
+                        {
+                            SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SkippedSmrs);
+                        }
                         _skippedDeformerRecords.Add(new SkippedSmrDiagnostic
                         {
                             SmrName = smrName,
@@ -2019,13 +2023,30 @@ namespace SPCRSkirt.Core
         public void SyncColliders(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null) return;
+            // L2 diagnostics: this is the single choke point of every collider sync.
+            bool record = SkirtPipelineDiagnostics.Enabled;
+            int l2Session = 0;
+            long start = 0;
+            var timing = default(Layer2ColliderSyncTiming);
+            if (record)
+            {
+                l2Session = SkirtPipelineDiagnostics.Session;
+                start = System.Diagnostics.Stopwatch.GetTimestamp();
+            }
             // プールは共有。ジオメトリ計算はプール側（キャラあたり 1 回）で行い、
             // ここではグループ別 Enabled フラグの配布のみを行う。
             var groupMask = _groupConfig != null ? _groupConfig.ColliderMask : BodyColliderPartMask.None;
             OuterPusherResolution decision = ResolveEffectiveOuterPusher(config);
             _colliderBridge.SyncEveryFrame(
                 Controller, _effectiveConfig ?? config,
-                groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher);
+                groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher,
+                ref timing);
+            if (record)
+            {
+                SkirtLayer2Diagnostics.Recorder.AddCharaColliderSync(
+                    l2Session, System.Diagnostics.Stopwatch.GetTimestamp() - start,
+                    timing.L1Distribute, timing.SurfaceBuild, timing.SurfaceCopy);
+            }
         }
 
         public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
@@ -2142,6 +2163,12 @@ namespace SPCRSkirt.Core
                               $" ActiveVerts={manager.ActiveVertexCount} Rest={manager.StateRestCount} Active={manager.StateActiveCount}" +
                               $" Settled={manager.StateSettledCount} Susp={manager.StateSuspendedCount}");
             }
+
+            var l2 = SkirtLayer2Diagnostics.Recorder;
+            var counters = l2.Counters;
+            sb.AppendLine($"      L2Diag(all instances): recording={l2.Enabled} session={l2.Session} window={l2.WindowState}" +
+                          $" samples={l2.SampleCount} workUploads={counters.WorkUploads} originalUploads={counters.OriginalUploads}" +
+                          $" settleSkips={counters.SettleSkips} restSkips={counters.RestSkips} skippedSmrs={counters.SkippedSmrs}");
         }
 
         private void ApplyConfigToControllerCore(

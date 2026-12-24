@@ -35,6 +35,8 @@ namespace SPCRSkirt.Deform
         private readonly int[] _groups, _contributors, _mixedGroups;
 
         public int ClusterCount { get { return _clusters.Length; } }
+        // Clusters rejected by the last MarkCandidates call (diagnostics).
+        public int LastCulledClusterCount { get; private set; }
 
         private static void Add(Dictionary<int, List<int>> byBone, int bone, int group)
         {
@@ -166,6 +168,7 @@ namespace SPCRSkirt.Deform
             int colliderCount, float margin)
         {
             bool marked = false;
+            LastCulledClusterCount = 0;
             if (_mode == ClusterCullMode.Exhaustive)
             {
                 // Bypass only the initial spatial rejection. Grab, residual and all later stages stay shared.
@@ -173,7 +176,12 @@ namespace SPCRSkirt.Deform
                     if (movable[g]) Mark(active, g, ref marked);
                 return marked;
             }
-            if (colliderCount == 0) return false;
+            if (colliderCount == 0)
+            {
+                LastCulledClusterCount = _clusters.Length;
+                return false;
+            }
+            int culled = 0;
             Vec3f pad = new Vec3f(margin, margin, margin);
             for (int i = 0; i < _clusters.Length; i++)
             {
@@ -186,7 +194,11 @@ namespace SPCRSkirt.Deform
                     Include(ref min, ref max, lo);
                     Include(ref min, ref max, hi);
                 }
-                if (!source.OverlapsCollider(min - pad, max + pad)) continue;
+                if (!source.OverlapsCollider(min - pad, max + pad))
+                {
+                    culled++;
+                    continue;
+                }
                 for (int j = c.GroupStart; j < c.GroupEnd; j++)
                     Mark(active, _groups[j], ref marked);
             }
@@ -196,6 +208,7 @@ namespace SPCRSkirt.Deform
                 Vec3f p = source.MixedWorldPoint(g);
                 if (source.OverlapsCollider(p - pad, p + pad)) Mark(active, g, ref marked);
             }
+            LastCulledClusterCount = culled;
             return marked;
         }
     }

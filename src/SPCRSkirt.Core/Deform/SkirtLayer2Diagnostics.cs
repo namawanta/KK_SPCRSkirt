@@ -1,4 +1,7 @@
 using System;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text;
 using SPCRSkirt.Core;
 
 namespace SPCRSkirt.Deform
@@ -80,6 +83,441 @@ namespace SPCRSkirt.Deform
         }
     }
 
+    public enum Layer2Counter
+    {
+        WorkUploads = 0,
+        OriginalUploads,
+        SettleSkips,
+        RestSkips,
+        ActiveGroupsSum,
+        CulledClustersSum,
+        CandidateGroupsSum,
+        SkippedSmrs,
+        SurfaceBuildCount,
+        SurfaceCopyCount,
+        SharedCacheHits,
+        SharedCacheOverflows
+    }
+
+    /// <summary>Session-total transfer / build / cache counters.</summary>
+    public struct Layer2Counters
+    {
+        public long WorkUploads;
+        public long OriginalUploads;
+        public long SettleSkips;
+        public long RestSkips;
+        public long ActiveGroupsSum;
+        public long CulledClustersSum;
+        public long CandidateGroupsSum;
+        public long SkippedSmrs;
+        public long SurfaceBuildCount;
+        public long SurfaceCopyCount;
+        public long SharedCacheHits;
+        public long SharedCacheOverflows;
+
+        public void Add(Layer2Counter counter, long amount)
+        {
+            switch (counter)
+            {
+                case Layer2Counter.WorkUploads: WorkUploads += amount; break;
+                case Layer2Counter.OriginalUploads: OriginalUploads += amount; break;
+                case Layer2Counter.SettleSkips: SettleSkips += amount; break;
+                case Layer2Counter.RestSkips: RestSkips += amount; break;
+                case Layer2Counter.ActiveGroupsSum: ActiveGroupsSum += amount; break;
+                case Layer2Counter.CulledClustersSum: CulledClustersSum += amount; break;
+                case Layer2Counter.CandidateGroupsSum: CandidateGroupsSum += amount; break;
+                case Layer2Counter.SkippedSmrs: SkippedSmrs += amount; break;
+                case Layer2Counter.SurfaceBuildCount: SurfaceBuildCount += amount; break;
+                case Layer2Counter.SurfaceCopyCount: SurfaceCopyCount += amount; break;
+                case Layer2Counter.SharedCacheHits: SharedCacheHits += amount; break;
+                case Layer2Counter.SharedCacheOverflows: SharedCacheOverflows += amount; break;
+            }
+        }
+
+        public void Add(ref Layer2Counters other)
+        {
+            WorkUploads += other.WorkUploads;
+            OriginalUploads += other.OriginalUploads;
+            SettleSkips += other.SettleSkips;
+            RestSkips += other.RestSkips;
+            ActiveGroupsSum += other.ActiveGroupsSum;
+            CulledClustersSum += other.CulledClustersSum;
+            CandidateGroupsSum += other.CandidateGroupsSum;
+            SkippedSmrs += other.SkippedSmrs;
+            SurfaceBuildCount += other.SurfaceBuildCount;
+            SurfaceCopyCount += other.SurfaceCopyCount;
+            SharedCacheHits += other.SharedCacheHits;
+            SharedCacheOverflows += other.SharedCacheOverflows;
+        }
+
+        public void Reset()
+        {
+            this = default(Layer2Counters);
+        }
+    }
+
+    /// <summary>Collider-sync sub-interval ticks handed from the pool / bridge to the instance.</summary>
+    public struct Layer2ColliderSyncTiming
+    {
+        public long L1Distribute;
+        public long SurfaceBuild;
+        public long SurfaceCopy;
+    }
+
+    /// <summary>Child-interval ticks. Informational only: never added to the parent series.</summary>
+    public struct Layer2Breakdown
+    {
+        public long L1Distribute;
+        public long SurfaceBuild;
+        public long SurfaceCopy;
+        public long StudioScan;
+        public long StudioGeo;
+        public long OtherGeo;
+        public long BuildCache;
+        public long DeformerStep;
+        public long CullGroups;
+        public long Prepare;
+        public long Smooth;
+        public long Finalize;
+        public long Upload;
+
+        public void Add(ref Layer2Breakdown other)
+        {
+            L1Distribute += other.L1Distribute;
+            SurfaceBuild += other.SurfaceBuild;
+            SurfaceCopy += other.SurfaceCopy;
+            StudioScan += other.StudioScan;
+            StudioGeo += other.StudioGeo;
+            OtherGeo += other.OtherGeo;
+            BuildCache += other.BuildCache;
+            DeformerStep += other.DeformerStep;
+            CullGroups += other.CullGroups;
+            Prepare += other.Prepare;
+            Smooth += other.Smooth;
+            Finalize += other.Finalize;
+            Upload += other.Upload;
+        }
+    }
+
+    public enum Layer2Series
+    {
+        CharaColliderSync = 0,
+        Manager = 1,
+        L2Total = 2
+    }
+
+    public struct Layer2SeriesSummary
+    {
+        public long P50;
+        public long P95;
+        public long P99;
+        public double MeanTicks;
+        public long MaxTicks;
+        public int Samples;
+        public long OverflowCount;
+    }
+
+    /// <summary>
+    /// Fixed-capacity tick samples. Percentiles cover the retained window; mean and max cover every
+    /// recorded sample. Recording never allocates.
+    /// </summary>
+    public sealed class Layer2SampleSeries
+    {
+        private readonly long[] _samples;
+        private int _next;
+        private long _sum;
+
+        public int Count { get; private set; }
+        public long OverflowCount { get; private set; }
+        public long MaxTicks { get; private set; }
+        public int Capacity { get { return _samples.Length; } }
+
+        public Layer2SampleSeries(int capacity)
+        {
+            _samples = new long[capacity];
+        }
+
+        public void Add(long ticks)
+        {
+            if (Count < _samples.Length) Count++;
+            else OverflowCount++;
+            _samples[_next] = ticks;
+            if (++_next == _samples.Length) _next = 0;
+            _sum += ticks;
+            if (ticks > MaxTicks) MaxTicks = ticks;
+        }
+
+        public void Clear()
+        {
+            _next = 0;
+            _sum = 0;
+            Count = 0;
+            OverflowCount = 0;
+            MaxTicks = 0;
+        }
+
+        /// <summary>Dump-time only: copies into <paramref name="work"/> and sorts it.</summary>
+        public Layer2SeriesSummary Summarize(long[] work)
+        {
+            var summary = new Layer2SeriesSummary();
+            summary.Samples = Count;
+            summary.OverflowCount = OverflowCount;
+            summary.MaxTicks = MaxTicks;
+            if (Count == 0) return summary;
+
+            Array.Copy(_samples, work, Count);
+            Array.Sort(work, 0, Count);
+            summary.P50 = NearestRank(work, Count, 50);
+            summary.P95 = NearestRank(work, Count, 95);
+            summary.P99 = NearestRank(work, Count, 99);
+            summary.MeanTicks = (double)_sum / (Count + OverflowCount);
+            return summary;
+        }
+
+        /// <summary>Nearest-rank percentile: index ceil(p * n) - 1, in exact integer arithmetic.</summary>
+        public static long NearestRank(long[] sorted, int count, int percent)
+        {
+            if (sorted == null || count <= 0) return 0;
+            int index = (int)(((long)count * percent + 99) / 100) - 1;
+            if (index < 0) index = 0;
+            if (index >= count) index = count - 1;
+            return sorted[index];
+        }
+    }
+
+    /// <summary>
+    /// Main-thread Layer 2 frame aggregator. One committed frame yields exactly one sample in each of
+    /// CharaColliderSync, Manager and L2Total (= the first two; children are never added again).
+    /// Samples are only accepted inside an open frame of the current session. Counters are session
+    /// totals and also count events raised between frames. Nothing is recorded while disabled, and
+    /// recording is allocation-free after <see cref="ResetForSession"/>.
+    /// </summary>
+    public sealed class Layer2DiagnosticsRecorder
+    {
+        public const int SampleCapacity = 8192;
+
+        private Layer2SampleSeries _chara, _manager, _total;
+        private long[] _sortWork;
+        private Layer2Breakdown _pending, _totals;
+        private Layer2Counters _counters;
+        private long _pendingChara, _pendingManager;
+        private bool _frameOpen;
+        private int _frameSession;
+        private long _warmupStart, _warmupTicks;
+        private int _warmupFrames;
+
+        public bool Enabled { get; private set; }
+        public int Session { get; private set; }
+        public bool IsWarmingUp { get; private set; }
+        public int WarmupExcludedCount { get; private set; }
+        public Layer2Counters Counters { get { return _counters; } }
+        public Layer2Breakdown Breakdown { get { return _totals; } }
+        public int SampleCount { get { return _total != null ? _total.Count : 0; } }
+        public long OverflowCount { get { return _total != null ? _total.OverflowCount : 0; } }
+
+        public string WindowState
+        {
+            get { return IsWarmingUp ? "WARMUP" : (OverflowCount > 0 ? "OVERFLOW" : "FULL"); }
+        }
+
+        /// <summary>
+        /// Enables recording for a new session and discards everything from the previous one, including
+        /// an uncommitted frame. Warmup ends at the first BeginFrame reaching either limit; pass 0 for a
+        /// limit that does not apply (both 0 = no warmup).
+        /// </summary>
+        public void ResetForSession(int newSession, long startTimestamp, long warmupTicks, int warmupFrames)
+        {
+            if (_chara == null)
+            {
+                _chara = new Layer2SampleSeries(SampleCapacity);
+                _manager = new Layer2SampleSeries(SampleCapacity);
+                _total = new Layer2SampleSeries(SampleCapacity);
+            }
+            Session = newSession;
+            Enabled = true;
+            _frameOpen = false;
+            _warmupStart = startTimestamp;
+            _warmupTicks = warmupTicks;
+            _warmupFrames = warmupFrames;
+            IsWarmingUp = warmupTicks > 0 || warmupFrames > 0;
+            WarmupExcludedCount = 0;
+            ClearMeasurements();
+        }
+
+        /// <summary>Stops recording. Collected data stays readable for the dump.</summary>
+        public void Disable()
+        {
+            Enabled = false;
+            _frameOpen = false;
+        }
+
+        public void EndWarmup()
+        {
+            if (!Enabled || !IsWarmingUp) return;
+            IsWarmingUp = false;
+            _frameOpen = false;
+            ClearMeasurements();
+        }
+
+        public void BeginFrame(int session)
+        {
+            if (!Enabled) return;
+            BeginFrame(session, Stopwatch.GetTimestamp());
+        }
+
+        public void BeginFrame(int session, long timestamp)
+        {
+            _frameOpen = false;
+            if (!Enabled || session != Session) return;
+
+            if (IsWarmingUp &&
+                ((_warmupTicks > 0 && timestamp - _warmupStart >= _warmupTicks) ||
+                 (_warmupFrames > 0 && WarmupExcludedCount >= _warmupFrames)))
+            {
+                EndWarmup();
+            }
+
+            _pending = default(Layer2Breakdown);
+            _pendingChara = 0;
+            _pendingManager = 0;
+            _frameSession = session;
+            _frameOpen = true;
+        }
+
+        public void AddCharaColliderSync(
+            int session, long totalTicks, long l1DistributeTicks, long surfaceBuildTicks, long surfaceCopyTicks)
+        {
+            if (!Accepts(session)) return;
+            _pendingChara += totalTicks;
+            _pending.L1Distribute += l1DistributeTicks;
+            _pending.SurfaceBuild += surfaceBuildTicks;
+            _pending.SurfaceCopy += surfaceCopyTicks;
+        }
+
+        public void RecordManagerFrame(
+            int session, long managerOuterTicks, long studioScanTicks, long studioGeoTicks,
+            long otherGeoTicks, long buildCacheTicks, long deformerStepTicks)
+        {
+            if (!Accepts(session)) return;
+            _pendingManager += managerOuterTicks;
+            _pending.StudioScan += studioScanTicks;
+            _pending.StudioGeo += studioGeoTicks;
+            _pending.OtherGeo += otherGeoTicks;
+            _pending.BuildCache += buildCacheTicks;
+            _pending.DeformerStep += deformerStepTicks;
+        }
+
+        public void AddDeformerBreakdown(
+            int session, long cullTicks, long prepareTicks, long smoothTicks, long finalizeTicks, long uploadTicks)
+        {
+            if (!Accepts(session)) return;
+            _pending.CullGroups += cullTicks;
+            _pending.Prepare += prepareTicks;
+            _pending.Smooth += smoothTicks;
+            _pending.Finalize += finalizeTicks;
+            _pending.Upload += uploadTicks;
+        }
+
+        public void CommitFrame(int session)
+        {
+            bool accept = Accepts(session);
+            _frameOpen = false;
+            if (!accept) return;
+
+            _chara.Add(_pendingChara);
+            _manager.Add(_pendingManager);
+            _total.Add(_pendingChara + _pendingManager);
+            _totals.Add(ref _pending);
+            if (IsWarmingUp) WarmupExcludedCount++;
+        }
+
+        public void Count(Layer2Counter counter)
+        {
+            if (Enabled) _counters.Add(counter, 1);
+        }
+
+        public void Count(Layer2Counter counter, long amount)
+        {
+            if (Enabled) _counters.Add(counter, amount);
+        }
+
+        /// <summary>Dump-time only (allocates the sort buffer on first use).</summary>
+        public Layer2SeriesSummary Summarize(Layer2Series series)
+        {
+            if (_total == null) return new Layer2SeriesSummary();
+            if (_sortWork == null) _sortWork = new long[SampleCapacity];
+            Layer2SampleSeries source = series == Layer2Series.CharaColliderSync
+                ? _chara
+                : (series == Layer2Series.Manager ? _manager : _total);
+            return source.Summarize(_sortWork);
+        }
+
+        /// <summary>Dump-time only.</summary>
+        public void AppendSummary(StringBuilder sb, double msPerTick)
+        {
+            if (sb == null) return;
+
+            CultureInfo ic = CultureInfo.InvariantCulture;
+            sb.AppendLine(string.Format(ic,
+                "  L2 window={0} capacity={1} samples={2} overflow={3} warmupExcluded={4}",
+                WindowState, SampleCapacity, SampleCount, OverflowCount, WarmupExcludedCount));
+
+            AppendSeries(sb, "CharaColliderSync (includes L1Distribute)", Layer2Series.CharaColliderSync, msPerTick);
+            AppendSeries(sb, "Manager", Layer2Series.Manager, msPerTick);
+            AppendSeries(sb, "L2Total (= CharaColliderSync + Manager)", Layer2Series.L2Total, msPerTick);
+
+            long frames = SampleCount + OverflowCount;
+            double perFrame = frames > 0 ? msPerTick / frames : 0.0;
+            Layer2Breakdown b = _totals;
+            sb.AppendLine(string.Format(ic,
+                "    CharaColliderSync breakdown (mean ms/frame): L1DistributeMs={0:F4} SurfaceBuildMs={1:F4} SurfaceCopyMs={2:F4}",
+                b.L1Distribute * perFrame, b.SurfaceBuild * perFrame, b.SurfaceCopy * perFrame));
+            sb.AppendLine(string.Format(ic,
+                "    Manager breakdown (mean ms/frame): StudioScanMs={0:F4} StudioGeoMs={1:F4} OtherGeoMs={2:F4} BuildCacheMs={3:F4} DeformerStepMs={4:F4}",
+                b.StudioScan * perFrame, b.StudioGeo * perFrame, b.OtherGeo * perFrame,
+                b.BuildCache * perFrame, b.DeformerStep * perFrame));
+            sb.AppendLine(string.Format(ic,
+                "    Deformer breakdown (mean ms/frame, inside DeformerStep): CullGroupsMs={0:F4} PrepareMs={1:F4} SmoothMs={2:F4} FinalizeMs={3:F4} UploadMs={4:F4}",
+                b.CullGroups * perFrame, b.Prepare * perFrame, b.Smooth * perFrame,
+                b.Finalize * perFrame, b.Upload * perFrame));
+
+            Layer2Counters c = _counters;
+            sb.AppendLine(string.Format(ic,
+                "    Counters (session total): WorkUploads={0} OriginalUploads={1} SettleSkips={2} RestSkips={3} ActiveGroupsSum={4} CulledClustersSum={5}",
+                c.WorkUploads, c.OriginalUploads, c.SettleSkips, c.RestSkips, c.ActiveGroupsSum, c.CulledClustersSum));
+            sb.AppendLine(string.Format(ic,
+                "      CandidateGroupsSum={0} SkippedSmrs={1} SurfaceBuildCount={2} SurfaceCopyCount={3} SharedCacheHits={4} SharedCacheOverflows={5}",
+                c.CandidateGroupsSum, c.SkippedSmrs, c.SurfaceBuildCount, c.SurfaceCopyCount,
+                c.SharedCacheHits, c.SharedCacheOverflows));
+        }
+
+        private void AppendSeries(StringBuilder sb, string label, Layer2Series series, double msPerTick)
+        {
+            Layer2SeriesSummary s = Summarize(series);
+            sb.AppendLine(string.Format(CultureInfo.InvariantCulture,
+                "    {0}: P50={1:F3} P95={2:F3} P99={3:F3} mean={4:F3} max={5:F3} ms",
+                label, s.P50 * msPerTick, s.P95 * msPerTick, s.P99 * msPerTick,
+                s.MeanTicks * msPerTick, s.MaxTicks * msPerTick));
+        }
+
+        private bool Accepts(int session)
+        {
+            return Enabled && _frameOpen && session == _frameSession && session == Session;
+        }
+
+        private void ClearMeasurements()
+        {
+            if (_total != null)
+            {
+                _chara.Clear();
+                _manager.Clear();
+                _total.Clear();
+            }
+            _totals = default(Layer2Breakdown);
+            _counters.Reset();
+        }
+    }
+
     /// <summary>
     /// Pure C# core logic for Layer 2 operational readiness, L1 hand/arm outer-pusher fallback,
     /// initial Settle gating, and cross-character limb collider supply resolution (Task 1B-5).
@@ -101,6 +539,9 @@ namespace SPCRSkirt.Deform
 
         public const int MaxSharedLimbColliderCount = 8;
         public const float SharedLimbCollisionScale = 1.0f;
+
+        /// <summary>Process-wide recorder, toggled only by the pipeline diagnostics setting.</summary>
+        public static readonly Layer2DiagnosticsRecorder Recorder = new Layer2DiagnosticsRecorder();
 
         /// <summary>
         /// Unified operational predicate matching <c>SkirtMeshDeformer.Step</c> execution gates

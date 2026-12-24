@@ -4,13 +4,18 @@ using System.Reflection;
 using System.Text;
 using HarmonyLib;
 using SPCR;
+using SPCRSkirt.Deform;
 
 namespace SPCRSkirt.Core
 {
     // Main-thread wall times, deliberately independent of overlapping IJob execution times.
     internal static class SkirtPipelineDiagnostics
     {
+        private const int L2WarmupSeconds = 30;
         internal static L1Capture Capture;
+        // Header / future wiring for P-3a and P-3b (Wave 2B-B1/B2). No behavior depends on these yet.
+        internal static bool SkipUnusedSurfaceBuild { get; set; }
+        internal static bool ShareSurfaceColliderCache { get; set; }
         internal static bool Enabled => Capture.Enabled;
         internal static int Session => Capture.Session;
         internal static int Seek { get; private set; }
@@ -42,7 +47,14 @@ namespace SPCRSkirt.Core
 
         internal static void Configure(bool enabled)
         {
-            if (!Capture.Configure(enabled) || !enabled) return;
+            if (!Capture.Configure(enabled)) return;
+            if (!enabled)
+            {
+                SkirtLayer2Diagnostics.Recorder.Disable();
+                return;
+            }
+            SkirtLayer2Diagnostics.Recorder.ResetForSession(
+                Capture.Session, Stopwatch.GetTimestamp(), Stopwatch.Frequency * L2WarmupSeconds, 0);
             Early = Default = AfterDefault = Chara = Ui = Resolved = Layer2 = DeformSwitch = default;
             _switchTotal = 0;
             var counter = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
@@ -106,10 +118,12 @@ namespace SPCRSkirt.Core
             string opt = (SPCRJointDynamicsJob.SkipRedundantInitialBroadphase ? "1" : "0")
                 + (SPCRJointDynamicsJob.CompactActiveColliders ? "1" : "0");
             sb.AppendLine($"L1 recording={Enabled} session={Session} opt={opt} (P2a={SPCRJointDynamicsJob.SkipRedundantInitialBroadphase} P2b={SPCRJointDynamicsJob.CompactActiveColliders}) Timeline.Seek hook={_seekHook}");
+            sb.AppendLine($"L2 recording={Enabled} session={Session} opt_l1={opt} opt_l2={(SkipUnusedSurfaceBuild ? "1" : "0")}{(ShareSurfaceColliderCache ? "1" : "0")} (P3a={SkipUnusedSurfaceBuild} P3b={ShareSurfaceColliderCache})");
             if (Session == 0) return;
             sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
             string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
             sb.AppendLine($"  Timeline L2 switches (separate, includes config clone)={DeformSwitch} allocatedBytes={bytes}");
+            SkirtLayer2Diagnostics.Recorder.AppendSummary(sb, 1000.0 / Stopwatch.Frequency);
         }
     }
 }
