@@ -6,44 +6,78 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>検出したスカートを、物理インスタンス 1 件分の構築入力としてまとめたグループ。</summary>
     public class DetectedSkirtGroup
     {
+        /// <summary>検出グループの識別子。</summary>
         public string GroupId;
+        /// <summary>代表スロットのキー。</summary>
         public string SlotKey;
 
         /// <summary>所属する物理グループの安定識別子（"skirt" / "grp_1" 等）。</summary>
         public string PhysicsGroupId = PhysicsGroupIds.Default;
 
+        /// <summary>グループに含まれる全スロットのキー。</summary>
         public List<string> SlotKeys = new List<string>();
+        /// <summary>スロットに指定された最大深度。2 未満は未指定を表す。</summary>
         public int ExplicitMaxDepth;
+        /// <summary>代表スロットのルート GameObject。</summary>
         public GameObject ClothObject;
+        /// <summary>グループに含まれるスロットのルート GameObject。</summary>
         public List<GameObject> ClothObjects = new List<GameObject>();
+        /// <summary>チェーン全体の基準ボーン。</summary>
         public Transform RootBone;
+        /// <summary>フィルタとコライダーの参照元になる DynamicBone。所有しない保護対象の DB も含むことがある。</summary>
         public List<DynamicBone> SourceDynamicBones = new List<DynamicBone>();
         /// <summary>B2 / B3: 停止・姿勢復元・FK 再停止の所有権を持つ DB 集合（保護集合外）。</summary>
         public List<DynamicBone> OwnedDynamicBones = new List<DynamicBone>();
+        /// <summary><see cref="OwnedDynamicBones"/> を所有対象として使うか。false の場合は <see cref="SourceDynamicBones"/> を使う。</summary>
         public bool HasExplicitOwnedDynamicBones;
         /// <summary>B1: 最近接スロット境界で駆動許可された SMR 集合。</summary>
         public List<SkinnedMeshRenderer> PermittedRenderers = new List<SkinnedMeshRenderer>();
+        /// <summary><see cref="PermittedRenderers"/> が確定済みか。true なら一覧が空でも、衣装配下の SMR は探さない。</summary>
         public bool HasPermittedRenderers;
+        /// <summary>チェーンの根ボーン。クローン分離したグループでは複製側のボーン。</summary>
         public List<Transform> RootChainTransforms = new List<Transform>();
+        /// <summary>元の DynamicBone が使うコライダー。標準スカートで 1 件もない場合は、体側のものを使う。</summary>
         public List<DynamicBoneCollider> Colliders = new List<DynamicBoneCollider>();
+        /// <summary>チェーンの並びから、Ring（環状）と自動判定されたか。</summary>
         public bool AutoIsLoop;
+        /// <summary>検出したチェーンの並び（Ring / OpenSheet など）。</summary>
         public SkirtChainTopology DetectedTopology = SkirtChainTopology.Unknown;
+        /// <summary>標準のスカートボーンを使うグループか。</summary>
         public bool IsStandardSkirt;
+        /// <summary>クローン分離したボーンのハンドル。分離していない場合は null。</summary>
         public DetachedSlotHandle DetachedHandle;
+        /// <summary>チェーンの放射ソート結果の要約（診断用）。</summary>
         public string RadialSortSummary = string.Empty;
+        /// <summary>スロットの種別（系統 A の共有ボディスカート、または系統 B の独立スロット）。</summary>
         public SkirtSlotKind Kind = SkirtSlotKind.SharedBodySkirt;
+        /// <summary>取り付け先の部位分類。</summary>
         public SkirtAttachRegion AttachRegion = SkirtAttachRegion.Unknown;
     }
 
+    /// <summary>
+    /// キャラの衣装とアクセサリからスカートを検出し、物理を構築する単位のグループへまとめる。
+    /// 系統 A（体側の共用スカートボーン）の統合とクローン分離、および共通のボーン判定ヘルパーを受け持つ部分。
+    /// </summary>
     public static partial class SkirtDetector
     {
+        /// <summary>カタログを新しく構築して、スカートグループを検出する。</summary>
         public static List<DetectedSkirtGroup> Detect(ChaControl chaControl, SPCRSkirtConfig config)
         {
             return Detect(chaControl, config, null);
         }
 
+        /// <summary>
+        /// キャラのスカートグループを検出する。
+        /// 系統 A は、未所属・保護観測のスロットがあるか、所属先が複数の物理グループに分かれる場合はグループ別にクローン分離し、それ以外は連結成分ごとに統合する。
+        /// 系統 B は系統 A とは統合せず、スロットごとにグループ化する。
+        /// </summary>
+        /// <param name="chaControl">対象キャラ。</param>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="prebuiltCatalog">構築済みのカタログ。null、または Include 設定が現在と異なる場合は作り直す。</param>
+        /// <returns>検出したグループ。クローン分離したグループでは、<see cref="DetectedSkirtGroup.DetachedHandle"/> の解放責任も呼び出し側へ移る。</returns>
         public static List<DetectedSkirtGroup> Detect(
             ChaControl chaControl,
             SPCRSkirtConfig config,
@@ -361,7 +395,7 @@ namespace SPCRSkirt.Core
                     }
                 }
 
-                // 4. System B: independent bone groups (clothes / accessory slots). Never re-merged with System A.
+                // 4. 系統 B: 独立ボーン群（衣装 / アクセサリスロット）。系統 A と再統合することはない。
                 for (int i = 0; i < catalog.IndependentSlots.Count; i++)
                 {
                     var slot = catalog.IndependentSlots[i];
@@ -381,6 +415,7 @@ namespace SPCRSkirt.Core
             return result;
         }
 
+        /// <summary>DynamicBone が動かすボーンを、除外サブツリーを除いてリストで返す。</summary>
         private static List<Transform> CollectDbDrivenList(DynamicBone db)
         {
             var set = new HashSet<Transform>();
@@ -388,6 +423,7 @@ namespace SPCRSkirt.Core
             return new List<Transform>(set);
         }
 
+        /// <summary>スロットが参照するスカートボーンから最上位の根を求め、階層順で返す。子を持たない根は除く。</summary>
         private static List<Transform> ExtractReferencedRootSkirtBones(IList<SkirtSlotInfo> slots)
         {
             var rootSet = new HashSet<Transform>();
@@ -414,6 +450,10 @@ namespace SPCRSkirt.Core
             return roots;
         }
 
+        /// <summary>
+        /// 未分離スロットのチェーンの根を求める。所有者の DynamicBone の根を優先し、得られない場合は SMR が参照するボーンから求める。
+        /// 複数のスカートを束ねる根は子へ展開し、ダミー親は実際の関節ボーンへ置き換える。
+        /// </summary>
         private static List<Transform> ExtractStandardSlotRoots(SkirtSlotInfo slotInfo, List<DynamicBone> ownerDbs)
         {
             var seenRoots = new HashSet<Transform>();
@@ -540,6 +580,7 @@ namespace SPCRSkirt.Core
             SkirtDetectionMergeLogic.SortByOrderKey(ownedDbs, BuildComponentOrderKey);
         }
 
+        /// <summary>統合済みの連結成分から、クローンなしの標準スカートグループを構築する。コライダーがない場合は体側のものを使う。</summary>
         private static DetectedSkirtGroup BuildMergedStandardGroup(
             ChaControl chaControl,
             SkirtMergedComponent<Transform, GameObject, SkinnedMeshRenderer, DynamicBone, DynamicBoneCollider> comp,
@@ -605,6 +646,7 @@ namespace SPCRSkirt.Core
             return group;
         }
 
+        /// <summary>髪オブジェクトのルートを収集する。</summary>
         public static HashSet<Transform> CollectHairTransforms(ChaControl chaControl)
         {
             var set = new HashSet<Transform>();
@@ -618,6 +660,7 @@ namespace SPCRSkirt.Core
             return set;
         }
 
+        /// <summary>指定したルートのいずれかと同じか、その子孫か。</summary>
         public static bool IsUnderAnyRoot(Transform tr, HashSet<Transform> roots)
         {
             if (tr == null || roots == null || roots.Count == 0) return false;
@@ -628,6 +671,10 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>
+        /// スカート全体の最上位ボーンを求める。
+        /// 参照ボーンの祖先から "*_sk_top" を探し、なければ DynamicBone の根の親から推定する。見つからない場合は null。
+        /// </summary>
         private static Transform ResolveSkirtTopTransform(SkirtSlotInfo slotInfo, List<DynamicBone> dbs)
         {
             if (slotInfo != null)
@@ -672,6 +719,17 @@ namespace SPCRSkirt.Core
             return null;
         }
 
+        /// <summary>クローン分離したボーンから標準スカートグループを構築する。代表スロットは、キー順で先頭のものにする。</summary>
+        /// <param name="slots">まとめたスロット。</param>
+        /// <param name="detached">分離したボーンのハンドル。</param>
+        /// <param name="origTop">元のスカート最上位ボーン。null の場合はチェーンの親から基準ボーンを決める。</param>
+        /// <param name="fallbackRootBone">基準ボーンを決められない場合に使うボーン。</param>
+        /// <param name="refDbs">フィルタとコライダーの参照元にする DynamicBone。</param>
+        /// <param name="ownedDbs">停止と復元を受け持つ DynamicBone。</param>
+        /// <param name="chaControl">対象キャラ。</param>
+        /// <param name="groupId">検出グループの識別子。</param>
+        /// <param name="physicsGroupId">所属する物理グループの識別子。</param>
+        /// <param name="explicitMaxDepth">指定された最大深度。2 未満は未指定として扱う。</param>
         private static DetectedSkirtGroup BuildDetachedGroup(
             IList<SkirtSlotInfo> slots,
             DetachedSlotHandle detached,
@@ -802,6 +860,7 @@ namespace SPCRSkirt.Core
             return group;
         }
 
+        /// <summary>系統 B の DynamicBone をまとめる基準の親を返す。子が 1 つだけの中間ノードは、標準ボーンや所有者のルートでない限り 1 段だけ飛ばす。</summary>
         private static Transform ResolveModBucketParent(Transform root, GameObject owner)
         {
             Transform p = root != null ? root.parent : null;
@@ -815,6 +874,7 @@ namespace SPCRSkirt.Core
             return p;
         }
 
+        /// <summary>全チェーンの根に共通する直接の親を返す。親が揃わない場合は代替ボーンを返す。</summary>
         private static Transform ResolveGroupRootBone(List<Transform> chains, Transform fallback)
         {
             if (chains == null || chains.Count == 0 || chains[0] == null) return fallback;
@@ -830,6 +890,10 @@ namespace SPCRSkirt.Core
             return commonParent;
         }
 
+        /// <summary>
+        /// チェーンの平均的な伸びる方向に直交する、放射ソート用の投影平面を求める。
+        /// 伸びる方向がほぼ上下の場合や求められない場合は、基準フレームの XZ 平面を使う。
+        /// </summary>
         private static void ComputeRadialProjectionBasis(List<Transform> chains, Transform referenceFrame, out Vector3 basisU, out Vector3 basisV)
         {
             Vector3 avgDown = Vector3.zero;
@@ -868,6 +932,11 @@ namespace SPCRSkirt.Core
             basisV = Vector3.Cross(axis, basisU).normalized;
         }
 
+        /// <summary>チェーンの根を放射方向の順に並べ替え、Ring かどうかを判定する。</summary>
+        /// <param name="chains">チェーンの根。その場で並べ替える。</param>
+        /// <param name="referenceFrame">投影の基準にするボーン。</param>
+        /// <param name="autoLoop">Ring と判定されたか。</param>
+        /// <param name="summary">結果の要約（診断用）。</param>
         internal static void SortChainsRadially(List<Transform> chains, Transform referenceFrame, out bool autoLoop, out string summary)
         {
             bool hasSpread;
@@ -875,6 +944,7 @@ namespace SPCRSkirt.Core
             AnalyzeChains(chains, referenceFrame, out autoLoop, out summary, out hasSpread, out topology);
         }
 
+        /// <summary>ダミー親（*_d_sk_*）の子が関節ボーン 1 つだけの場合は、その関節ボーンを返す。それ以外は元のボーンを返す。</summary>
         private static Transform UnwrapDummySkirtRoot(Transform tr)
         {
             if (tr != null && IsDummySkirtName(tr.name) && tr.childCount == 1)
@@ -912,6 +982,7 @@ namespace SPCRSkirt.Core
                     name.StartsWith("cm_j_sk_", StringComparison.OrdinalIgnoreCase));
         }
 
+        /// <summary>ボーン自身または子孫のいずれかが、標準スカートボーン名を持つか。</summary>
         private static bool HasSkirtBoneName(Transform t)
         {
             if (t == null) return false;
@@ -927,6 +998,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>ボーン名に除外キーワードが含まれるか。大文字と小文字は区別しない。</summary>
         private static bool IsExcludedByKeyword(string boneName, List<string> keywords)
         {
             if (string.IsNullOrEmpty(boneName) || keywords == null) return false;
@@ -941,6 +1013,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>基準にする腰ボーンを返す。見つからない場合は体ボーンの根、それもなければキャラのルートを返す。</summary>
         internal static Transform ResolveWaistRootBone(ChaControl chaControl)
         {
             if (chaControl.objBodyBone != null)
@@ -964,6 +1037,7 @@ namespace SPCRSkirt.Core
             return null;
         }
 
+        /// <summary>自身を含む階層から、名前が一致する最初のボーンを深さ優先で探す。大文字と小文字は区別しない。</summary>
         private static Transform FindChildRecursive(Transform parent, string name)
         {
             if (parent == null) return null;

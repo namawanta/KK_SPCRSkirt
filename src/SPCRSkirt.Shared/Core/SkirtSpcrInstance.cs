@@ -9,24 +9,39 @@ using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
+    /// <summary>ボーンの初期ローカル姿勢（位置と回転）。再構築時に揺れた姿勢を基準長へ焼き込まないためのキャッシュに使う。</summary>
     public struct BoneLocalPose
     {
+        /// <summary>ローカル位置。</summary>
         public Vector3 LocalPosition;
+        /// <summary>ローカル回転。</summary>
         public Quaternion LocalRotation;
     }
 
+    /// <summary>
+    /// 検出済みスカートグループ 1 件分の SPCR 物理を実行するインスタンス。
+    /// 元の DynamicBone の休止、ポイントの構築、L1 物理、L2 の Surface Deform、Weight Cleanup、Grab、FK 休止/復帰、
+    /// および <see cref="Teardown"/> での復元までを受け持つ。
+    /// </summary>
     public class SkirtSpcrInstance
     {
+        /// <summary>このインスタンスを構築した時点の衣装世代。SMR の複製メッシュ貸し出しを照合するために使う。</summary>
         internal int OutfitGeneration { get; set; }
         private bool _retryMeshReservation;
         private bool _retryWeightReservation;
+        /// <summary>複製メッシュの予約枠不足により、L2 デフォーマの構築を再試行する必要があるか。</summary>
         internal bool HasPendingMeshReservationRetry => !_tornDown && _retryMeshReservation;
+        /// <summary>複製メッシュの予約枠不足により、Weight Cleanup の適用を再試行する必要があるか。</summary>
         internal bool HasPendingWeightReservationRetry => !_tornDown && _retryWeightReservation;
+        /// <summary>L2 と Weight Cleanup のどちらかに、予約枠不足による再試行が残っているか。</summary>
         internal bool HasPendingReservationRetry => !_tornDown && (_retryMeshReservation || _retryWeightReservation);
 
+        /// <summary>L2 デフォーマを構築できなかった SMR の名前と理由（診断用）。</summary>
         private struct SkippedSmrDiagnostic
         {
+            /// <summary>SMR の GameObject 名。取得できない場合は "?"。</summary>
             public string SmrName;
+            /// <summary>スキップ理由を表す識別文字列。</summary>
             public string Reason;
         }
         private static readonly MethodInfo DynamicBoneInitTransformsMethod =
@@ -35,39 +50,58 @@ namespace SPCRSkirt.Core
             typeof(DynamicBone).GetField("m_Particles", BindingFlags.Instance | BindingFlags.NonPublic);
         private static FieldInfo DynamicBoneParticleTransformField;
 
+        /// <summary>リースレジストリを使わずに休止させた DynamicBone と、休止前の enabled 値。</summary>
         private struct SavedDynamicBoneState
         {
+            /// <summary>休止させた DynamicBone。</summary>
             public DynamicBone Component;
+            /// <summary>休止前の enabled 値。</summary>
             public bool OriginalEnabled;
         }
 
         /// <summary>1 つの DynamicBone が担当するサブツリーにだけ適用する m_Exclusions / m_notRolls。</summary>
         private sealed class DbBoneFilter
         {
+            /// <summary>サブツリーごと除外するボーン（m_Exclusions 由来）。</summary>
             public readonly HashSet<Transform> Exclusions = new HashSet<Transform>();
+            /// <summary>ポイントを作らずに通過するボーンの候補（m_notRolls 由来）。</summary>
             public readonly HashSet<Transform> NotRolls = new HashSet<Transform>();
         }
 
+        /// <summary>Unity の Transform 階層を、純 C# のチェーン構築ロジックへ渡すためのアダプタ。</summary>
         private struct TransformChainHierarchy : ISkirtBoneHierarchy<Transform>
         {
+            /// <summary>このチェーンを担当する DynamicBone のフィルタ。</summary>
             public DbBoneFilter Filter;
+            /// <summary>読み取り可能なメッシュで実際にウェイトを持つボーン。</summary>
             public HashSet<Transform> ReadableWeightedBones;
+            /// <summary>読み取り可能なウェイト情報が 1 件でもあるか。</summary>
             public bool HasReadableWeightInfo;
 
+            /// <summary>ノードが null、または破棄済みか。</summary>
             public bool IsNull(Transform node) { return node == null; }
+            /// <summary>子の数を返す。null の場合は 0。</summary>
             public int GetChildCount(Transform node) { return node != null ? node.childCount : 0; }
+            /// <summary>指定した番号の子を返す。</summary>
             public Transform GetChild(Transform node, int index) { return node.GetChild(index); }
+            /// <summary>m_Exclusions による除外対象か。</summary>
             public bool IsExcluded(Transform node) { return Filter != null && Filter.Exclusions.Contains(node); }
+            /// <summary>m_notRolls に含まれるか。</summary>
             public bool IsNotRoll(Transform node) { return Filter != null && Filter.NotRolls.Contains(node); }
+            /// <summary>読み取り可能なウェイト情報の上で、実際にウェイトを持つボーンか。</summary>
             public bool HasReadableBoneWeight(Transform node)
             {
                 return HasReadableWeightInfo && ReadableWeightedBones != null && ReadableWeightedBones.Contains(node);
             }
         }
 
+        /// <summary>検出グループの識別子。Controller 名や診断にも使う。</summary>
         public string GroupId { get; private set; }
+        /// <summary>代表スロットのキー。</summary>
         public string SlotKey { get; private set; }
+        /// <summary>このインスタンスが受け持つ全スロットのキー（重複なし。代表スロットを含む）。</summary>
         public IList<string> SlotKeys => _slotKeys;
+        /// <summary>スロットに指定された最大深度。2 未満は未指定を表し、深度を自動で決める。</summary>
         public int EffectiveMaxDepth { get; private set; }
 
         /// <summary>所属する物理グループの安定識別子（"skirt" / "grp_1" 等）。</summary>
@@ -77,18 +111,31 @@ namespace SPCRSkirt.Core
         public bool HasDetachedBones => _detachedHandle != null;
         /// <summary>このスロット専用の個別物理（内部 Detach）を使うか。Timeline / GCT 共通物理 setter のスキップ判定用。</summary>
         public bool UsesCustomSlotPhysics { get; private set; }
+        /// <summary>スロットの種別（系統 A の共有ボディスカート、または系統 B の独立スロット）。</summary>
         public SkirtSlotKind Kind { get; private set; }
+        /// <summary>取り付け先の部位分類。</summary>
         public SkirtAttachRegion AttachRegion { get; private set; }
+        /// <summary>チェーンの並びから、Ring（環状）と自動判定されたか。</summary>
         public bool AutoIsLoop { get; private set; }
+        /// <summary>標準のスカートボーンを使うグループか。</summary>
         public bool IsStandardSkirt { get; private set; }
+        /// <summary>チェーンの放射ソート結果の要約（診断用）。</summary>
         public string RadialSortSummary { get; private set; } = string.Empty;
+        /// <summary>L1 物理を実行する SPCR コントローラ。構築前と Teardown 後は null。</summary>
         public SPCRJointDynamicsController Controller { get; private set; }
+        /// <summary>構築済みポイントの数。</summary>
         public int PointCount => Controller != null && Controller.PointTbl != null ? Controller.PointTbl.Length : 0;
+        /// <summary>有効な拘束の数。</summary>
         public int ConstraintCount => Controller != null ? Controller.ActiveConstraintCount : 0;
+        /// <summary>ブリッジ経由で使うコライダーの数。</summary>
         public int ColliderCount => _colliderBridge.BridgedCount;
+        /// <summary>AutoTrimUnweightedTail により、ポイント化しなかった末端ボーンの数。</summary>
         public int TrimmedBoneCount { get; private set; }
+        /// <summary>元の階層と構築後のポイントツリーの分岐集計（診断用）。</summary>
         internal SkirtBranchCounts Branches { get; private set; }
+        /// <summary>m_notRolls により、ポイント化せずに通過したボーンの数。</summary>
         public int NotRollsSkippedCount { get; private set; }
+        /// <summary>チェーンごとの構築深度をカンマ区切りで並べた文字列（診断用）。</summary>
         public string ChainDepthSummary { get; private set; } = string.Empty;
 
         /// <summary>今回の Build で実際に適用された最大深度（全チェーンの builtPointDepth 最大値）。ビルド失敗・Teardown 時は 0。</summary>
@@ -114,7 +161,9 @@ namespace SPCRSkirt.Core
         private bool _tornDown = false;
         private bool _pausedForFk = false;
         private bool _hasPendingFkConfig = false;
+        /// <summary>Studio の FK により一時停止中か。</summary>
         public bool IsPausedForFk => _pausedForFk;
+        /// <summary><see cref="Teardown"/> 済みか。解体後のインスタンスは再利用しない。</summary>
         public bool IsTornDown => _tornDown;
         private ChaControl _chaControl;
         private DetectedSkirtGroup _group;
@@ -134,12 +183,19 @@ namespace SPCRSkirt.Core
         private readonly HashSet<Transform> _fixedRootBones = new HashSet<Transform>();
         private readonly List<SkirtMeshWeightCleaner> _weightCleaners = new List<SkirtMeshWeightCleaner>();
         private float _appliedWeightCleanupStrength = float.NaN;
+        /// <summary>物理で動くボーン。構築後は、可動ポイント配下の子孫ボーンも含む。</summary>
         public HashSet<Transform> MovableBones => _movableBones;
+        /// <summary>チェーンの根として固定するボーン。</summary>
         public HashSet<Transform> FixedRootBones => _fixedRootBones;
 
         private readonly bool[] _grabSlotApplied = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly bool[] _grabAutoLocked = new bool[SPCRSkirtConfig.MaxGrabSlots];
         private readonly int[] _grabAutoLockedPoint = new int[SPCRSkirtConfig.MaxGrabSlots];
+        /// <summary>
+        /// Grab スロットの現在の割り当て。L1 で解決した結果を L2 へ渡すときに使う。
+        /// Point はポイント番号、TargetId は目標の識別番号、Hand は自キャラの手を表すビット、Weight は固定の強さ、
+        /// Sharpness は L2 の尖り具合、Explicit はチェーンを明示指定したかを表す。
+        /// </summary>
         private struct GrabBinding
         {
             public int Point, TargetId, Hand;
@@ -151,11 +207,15 @@ namespace SPCRSkirt.Core
         private float[] _initialChainAnglesRad;
         private bool[] _initialChainAnglesValid;
 
+        /// <summary>構築済みチェーンの各ポイント位置を、純 C# の Grab 計算へ渡すアダプタ。</summary>
         private struct BuiltChainPointSource : ISkirtGrabChainPointSource
         {
+            /// <summary>チェーンごとの、根から先端へ並べたポイント番号。</summary>
             public int[][] Chains;
+            /// <summary>ポイント番号から実体を引く表。</summary>
             public SPCRJointDynamicsPoint[] PointTbl;
 
+            /// <summary>チェーンのポイント数を返す。範囲外や未構築の場合は 0。</summary>
             public int GetChainPathLength(int chainIndex)
             {
                 if (Chains == null || chainIndex < 0 || chainIndex >= Chains.Length) return 0;
@@ -163,6 +223,7 @@ namespace SPCRSkirt.Core
                 return path != null ? path.Length : 0;
             }
 
+            /// <summary>チェーン上の指定位置にあるポイントのワールド座標を取得する。無効な番号や破棄済みのポイントでは false。</summary>
             public bool TryGetChainPointWorldPosition(int chainIndex, int depthIndex, out float wx, out float wy, out float wz)
             {
                 wx = 0f;
@@ -184,11 +245,16 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>所属スロットの集合から決まる代表元キー。複数スロットを連結した場合は、全キーを順序固定で連結した値になる。</summary>
         public string OriginSlotKey { get; private set; } = string.Empty;
+        /// <summary>Grab の対象になる構築済みチェーンの数。</summary>
         public int GrabChainCount => _grabChains != null ? _grabChains.Length : 0;
+        /// <summary>腰ローカルの初期チェーン偏角を算出できたか。</summary>
         public bool HasValidInitialChainAngles { get; private set; }
+        /// <summary>初期チェーン偏角の算出に使った深度。未算出の場合は -1。</summary>
         public int InitialChainAngleDepth { get; private set; } = -1;
 
+        /// <summary>指定スロットをこのインスタンスが受け持っているか。</summary>
         public bool ContainsSlotKey(string slotKey)
         {
             if (string.IsNullOrEmpty(slotKey)) return false;
@@ -207,6 +273,21 @@ namespace SPCRSkirt.Core
             if (handle != null) _detachedHandle = handle;
         }
 
+        /// <summary>
+        /// 検出グループから L1 物理を構築して起動する。
+        /// 所有する DynamicBone を休止し、初期姿勢へ戻してからポイントと拘束を作る。途中で失敗した場合は <see cref="Teardown"/> で復元する。
+        /// </summary>
+        /// <param name="chaControl">対象キャラ。</param>
+        /// <param name="group">構築元の検出グループ。チェーン順や Ring 判定は再ソート結果で更新される。</param>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="pool">キャラ単位で共有するコライダープール。null の場合はコライダーなしで構築する。</param>
+        /// <param name="initialPoseCache">DynamicBone が初期姿勢を管理しないボーンのローカル姿勢キャッシュ。</param>
+        /// <param name="deferMeshLayer">true の場合は L2 の構築、コライダー同期、初回 Settle を行わず、呼び出し側に任せる。</param>
+        /// <param name="dbLeaseRegistry">DynamicBone の停止と復元を複数インスタンスで共有管理するレジストリ。null の場合は個別に保存する。</param>
+        /// <param name="sharedWaistBone">Grab の偏角計算に使うキャラ共通の腰ボーン。null の場合はキャラから解決する。</param>
+        /// <param name="resetRestDeltaTime">起動時に、未処理の残り時間を 0 にするか。</param>
+        /// <param name="deferInitialSettle">初回 Settle を呼び出し側に任せるか。</param>
+        /// <returns>物理を起動できた場合は true。</returns>
         public bool Build(
             ChaControl chaControl,
             DetectedSkirtGroup group,
@@ -321,8 +402,8 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // Restore initial/bind local poses before sorting & capturing SPCR rest lengths so
-            // rebuilding mid-animation never bakes swayed bone transforms into rest constraints.
+            // SPCR の基準長を取得する前（ソートより前）に、初期姿勢またはバインド姿勢のローカル姿勢へ戻す。
+            // アニメーション中に再構築しても、揺れたボーンの姿勢を基準長の拘束へ焼き込まないため。
             RestoreInitialBonePoses(group, unionFilter.Exclusions, unionFilter.NotRolls, initialPoseCache);
             if (group.RootChainTransforms.Count >= 2 && group.RootBone != null)
             {
@@ -335,7 +416,7 @@ namespace SPCRSkirt.Core
                 RadialSortSummary = refreshedSummary;
             }
 
-            // Build SPCRJointDynamicsPoint hierarchy on skirt bones
+            // スカートボーン上に SPCRJointDynamicsPoint の階層を構築する。
             HashSet<Transform> readableWeightedBones = null;
             HashSet<Transform> fallbackBoundBones = null;
             bool hasReadableWeightInfo = false;
@@ -497,8 +578,8 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            // Upper-body / head attached independent groups: head, neck and upper-chest colliders do not exist in
-            // BodyMesh mode, so prefer the original DynamicBoneColliders and stop Settle from unburying on thighs.
+            // 上半身・頭に付く独立グループ: BodyMesh モードには頭・首・胸上部のコライダーが存在しないため、
+            // 元の DynamicBoneCollider を優先し、Settle が太ももを基準に持ち上げる（unbury）処理も止める。
             bool isUpperAttach = Kind != SkirtSlotKind.SharedBodySkirt &&
                                  (AttachRegion == SkirtAttachRegion.Head || AttachRegion == SkirtAttachRegion.UpperBody);
 
@@ -590,6 +671,10 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>L1 の構築後に L2 デフォーマの構築とコライダー同期を行い、必要なら初回 Settle を実行する。</summary>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="isFkActive">Studio の FK が有効か。有効な間は初回 Settle を行わない。</param>
+        /// <param name="deferInitialSettle">初回 Settle を呼び出し側に任せるか。</param>
         internal void CompleteInitialBuildAfterMeshLayer(
             SPCRSkirtConfig config,
             bool isFkActive,
@@ -605,6 +690,9 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>構築後の初回 Settle を、条件を満たす場合に 1 回だけ実行する。</summary>
+        /// <param name="isFkActive">Studio の FK が有効か。</param>
+        /// <returns>今回の呼び出しで Settle を実行した場合は true。</returns>
         internal bool TryRunInitialSettle(bool isFkActive)
         {
             if (_initialSettleRan) return false;
@@ -623,6 +711,7 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>可動ポイント配下のポイント化されていない子孫も可動ボーンに加え、Weight Cleanup 用の深度を割り当てる。</summary>
         private void BuildMovableDescendants()
         {
             var points = new List<Transform>(_movableBones);
@@ -630,6 +719,7 @@ namespace SPCRSkirt.Core
                 AddMovableDescendants(points[i], _movableBoneDepths[points[i]]);
         }
 
+        /// <summary>子孫を再帰的に可動ボーンへ加える。ポイント化済みならその深度を、それ以外は親の深度 + 1 を使う。別チェーンの固定根では打ち切る。</summary>
         private void AddMovableDescendants(Transform bone, int depth)
         {
             for (int i = 0; i < bone.childCount; i++)
@@ -656,9 +746,12 @@ namespace SPCRSkirt.Core
             return _groupConfig != null && !string.IsNullOrEmpty(_groupConfig.GroupId);
         }
 
+        /// <summary>ポイント化したボーンと、根を 0 とする深度の対応。</summary>
         public Dictionary<Transform, int> BonePointDepth => _pointNormalizedDepths;
+        /// <summary>同じ SMR を取り合うときの優先度。大きいほど優先する。</summary>
         public int DeformerPriority => GetDeformerPriority(_group);
 
+        /// <summary>現在の実効設定で L2 デフォーマを作り直し、コライダーを同期する。</summary>
         public void RebuildDeformers()
         {
             if (_tornDown) return;
@@ -666,18 +759,21 @@ namespace SPCRSkirt.Core
             SyncColliders(_effectiveConfig);
         }
 
+        /// <summary>L2 デフォーマだけを作り直す。コライダー同期は、全優先度の再構築後に呼び出し側が行う。</summary>
         internal void RebuildDeformersCore()
         {
             if (_tornDown) return;
             RebuildDeformers(_chaControl, _group, _effectiveConfig);
         }
 
+        /// <summary>所属グループの Weight Cleanup 強度を返す。グループがない場合は 0。</summary>
         public float GetWeightCleanupStrength(SPCRSkirtConfig config)
         {
             var gc = config != null ? config.FindGroup(PhysicsGroupId) : null;
             return gc != null ? gc.WeightCleanupStrength : 0f;
         }
 
+        /// <summary>Weight Cleanup の再適用が必要か。未適用、予約枠不足による保留、強度の変更のいずれかで true。</summary>
         public bool HasPendingWeightCleanupChange(SPCRSkirtConfig config)
         {
             if (_tornDown) return false;
@@ -686,6 +782,14 @@ namespace SPCRSkirt.Core
             return GctValueGate.FloatChanged(_appliedWeightCleanupStrength, next);
         }
 
+        /// <summary>
+        /// このグループの SMR に Weight Cleanup を適用する。強度が 0 以下なら、適用済みの分を解除する。
+        /// SMR 単位で例外を隔離し、対象から外れた SMR の適用も解除する。
+        /// </summary>
+        /// <param name="allCharaSkirtBones">キャラ全体のスカートボーン。このグループで動かさない分は固定側として扱い、ウェイト削減の対象から守る。</param>
+        /// <param name="objBodyBone">体ボーンの根。</param>
+        /// <param name="strength">強度。0 以下で解除する。</param>
+        /// <returns>1 件以上の SMR に適用できた場合は true。</returns>
         public bool ApplyWeightCleanup(
             HashSet<Transform> allCharaSkirtBones,
             GameObject objBodyBone,
@@ -758,12 +862,14 @@ namespace SPCRSkirt.Core
             return anyApplied;
         }
 
+        /// <summary>Weight Cleanup を 1 件解除する。例外は警告ログに留める。</summary>
         private static void DisposeCleaner(SkirtMeshWeightCleaner cleaner)
         {
             try { cleaner?.Dispose(); }
             catch (System.Exception ex) { SpcrSkirtPlugin.Log?.LogWarning("[WeightCleanup] Release failed: " + ex); }
         }
 
+        /// <summary>適用済みの Weight Cleanup をすべて解除する。</summary>
         public void DisposeWeightCleaners()
         {
             for (int i = 0; i < _weightCleaners.Count; i++)
@@ -773,6 +879,7 @@ namespace SPCRSkirt.Core
             _weightCleaners.Clear();
         }
 
+        /// <summary>Weight Cleanup の適用状態を診断ダンプへ追記する。</summary>
         public void AppendWeightCleanupDiagnostics(StringBuilder sb)
         {
             if (sb == null) return;
@@ -786,6 +893,10 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// L2 デフォーマを SMR 単位で作り直す。
+        /// 所有権、スナップショット、ウェイト、初期化の検証をすべて通った SMR だけを登録し、失敗した SMR は理由を記録して個別に片付ける。
+        /// </summary>
         private void RebuildDeformers(ChaControl chaControl, DetectedSkirtGroup group, SPCRSkirtConfig config)
         {
             DisposeDeformers();
@@ -865,7 +976,7 @@ namespace SPCRSkirt.Core
                         continue;
                     }
 
-                    // No mutation of the previous registration until the whole candidate is ready.
+                    // 新しい候補の準備がすべて整うまで、以前の登録には変更を加えない。
                     if (!SkirtMeshCloneLease.TryRegister(smr, OutfitGeneration, original, source,
                         () => previous == null || previous.Owner.ReleaseRegistrationForHandoff(previous),
                         acquired =>
@@ -942,6 +1053,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>スキップした SMR の名前と理由を、ログ用の 1 行にまとめる。</summary>
         private string FormatSkippedDeformerSummary()
         {
             if (_skippedDeformerRecords.Count == 0) return string.Empty;
@@ -968,6 +1080,10 @@ namespace SPCRSkirt.Core
             return 1;
         }
 
+        /// <summary>
+        /// 構築前に、グループのボーンを揺れていない初期ローカル姿勢へ戻す。クローン分離済みのグループでは何もしない。
+        /// DynamicBone が保持する初期姿勢を優先し、使えない場合だけメッシュのバインド姿勢へフォールバックする。
+        /// </summary>
         private static void RestoreInitialBonePoses(
             DetectedSkirtGroup group,
             HashSet<Transform> exclusions,
@@ -976,9 +1092,9 @@ namespace SPCRSkirt.Core
         {
             if (group == null || group.DetachedHandle != null) return;
 
-            // 1. Prefer source DynamicBone's captured initial local transforms (exact prefab/attach pose).
-            // Only fall back to mesh bindposes if no source DynamicBone holds initialized particles.
-            // DBs loaded with enabled=false have no particles yet and must not force the bindpose fallback.
+            // 1. 元の DynamicBone が保持する初期ローカル姿勢（prefab・取り付け時と完全に一致する姿勢）を優先する。
+            // 初期化済みのパーティクルを持つ DynamicBone が 1 件もない場合に限り、メッシュのバインド姿勢へフォールバックする。
+            // enabled=false で読み込まれた DB はまだパーティクルを持たないため、それを理由にフォールバックさせてはならない。
             int validDbCount = 0;
             int restoredDbCount = 0;
             var dbRestoredTransforms = new HashSet<Transform>();
@@ -1017,15 +1133,15 @@ namespace SPCRSkirt.Core
                     }
                     catch
                     {
-                        // Ignore uninitialized DynamicBone instances.
+                        // 未初期化の DynamicBone は無視する。
                     }
                 }
             }
 
             if (validDbCount > 0 && restoredDbCount == validDbCount)
             {
-                // Restore/record initial poses for bones unmanaged by DynamicBone.InitTransforms()
-                // (e.g. original m_notRolls bones excluded from DynamicBone.m_Particles).
+                // DynamicBone.InitTransforms() が管理しないボーンの初期姿勢を、復元または記録する
+                // （例: DynamicBone.m_Particles から除かれた、元の m_notRolls ボーン）。
                 if (initialPoseCache != null)
                 {
                     var cacheVisited = new HashSet<Transform>();
@@ -1044,7 +1160,7 @@ namespace SPCRSkirt.Core
                 return;
             }
 
-            // 2. Fallback: restore from mesh bindposes only when DynamicBone had no captured initial transforms.
+            // 2. フォールバック: DynamicBone が初期姿勢を保持していない場合に限り、メッシュのバインド姿勢から復元する。
             var renderers = new List<SkinnedMeshRenderer>(8);
             CollectDeformRenderers(group, renderers);
             if (renderers.Count > 0)
@@ -1080,6 +1196,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>DynamicBone が姿勢を戻さないボーンを、キャッシュ済みの初期姿勢へ戻す。未登録のボーンは現在の姿勢を記録する。根は対象外。</summary>
         private static void SyncOrRestoreUnmanagedSubtreePoses(
             Transform bone,
             int depth,
@@ -1128,6 +1245,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>フォールバック経路で、根を除く全ボーンをキャッシュ済みの初期姿勢へ戻す。未登録のボーンは現在の姿勢を記録する。</summary>
         private static void SyncOrRestoreFallbackSubtreePoses(
             Transform bone,
             int depth,
@@ -1162,6 +1280,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>根を除くボーンのローカル位置と回転を、バインド姿勢から復元する。スケールが現在値と一致しないボーンは変更しない。</summary>
         private static void RestoreSubtreeFromBindPoses(
             Transform bone,
             int depth,
@@ -1177,7 +1296,7 @@ namespace SPCRSkirt.Core
                 bindPoses.TryGetValue(bone.parent, out var parentBind))
             {
                 Matrix4x4 localMat = parentBind * childBind.inverse;
-                // Skip mirrored / negatively-scaled bindpose matrices where LookRotation would flip the bone.
+                // 鏡像や負スケールのバインド行列は、LookRotation でボーンが反転するため対象外にする。
                 if (localMat.determinant > 1e-6f &&
                     DetachedSlotHandle.TryGetBindPoseLocal(bone, bindPoses, out Vector3 pos, out Quaternion rot, out Vector3 bindScale))
                 {
@@ -1198,6 +1317,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>物理で動くボーンへのウェイトを持つ頂点が 1 つでもあるか。</summary>
         private static bool HasDrivenBoneWeight(SkirtSmrSnapshot snapshot, HashSet<Transform> drivenBones)
         {
             var bones = snapshot.Bones;
@@ -1229,6 +1349,10 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>
+        /// 変形と Weight Cleanup の対象になる SMR を、重複なく収集する。
+        /// クローン分離済みならその SMR、検出時に許可済みの SMR があればその一覧、どちらもなければ衣装オブジェクト配下から集める。
+        /// </summary>
         private static void CollectDeformRenderers(DetectedSkirtGroup group, List<SkinnedMeshRenderer> output)
         {
             if (group == null) return;
@@ -1264,6 +1388,7 @@ namespace SPCRSkirt.Core
             AddRenderersFrom(group.ClothObject, output);
         }
 
+        /// <summary>オブジェクト配下のアクティブな SMR を、重複なく追加する。</summary>
         private static void AddRenderersFrom(GameObject root, List<SkinnedMeshRenderer> output)
         {
             if (root == null) return;
@@ -1274,6 +1399,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>デフォーマの公開メッシュを解放して破棄する。元のメッシュへ戻せた場合は true。例外は警告ログに留める。</summary>
         private static bool DisposeDeformer(SkirtMeshDeformer deformer)
         {
             try
@@ -1289,6 +1415,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>登録を解除してデフォーマを破棄する。登録解除で例外が起きても、一覧からの除去と破棄は必ず行う。</summary>
         private bool ReleaseRegistration(SkirtSurfaceDeformManager.Registration registration)
         {
             bool released = false;
@@ -1307,6 +1434,7 @@ namespace SPCRSkirt.Core
             return released;
         }
 
+        /// <summary>より優先度の高いインスタンスへ SMR を譲るために登録を解除する。解体中や一括破棄中でなければ、コライダーの担当も更新する。</summary>
         private bool ReleaseRegistrationForHandoff(SkirtSurfaceDeformManager.Registration registration)
         {
             bool ok = ReleaseRegistration(registration);
@@ -1317,6 +1445,7 @@ namespace SPCRSkirt.Core
             return ok;
         }
 
+        /// <summary>すべての L2 デフォーマを登録解除して破棄し、未構築の状態へ戻す。</summary>
         public void DisposeDeformers()
         {
             _deformersBuiltForCurrentConfig = false;
@@ -1335,6 +1464,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>設定変更を L2 へ反映する。実効 OFF なら破棄し、未構築または予約枠の再試行待ちなら再構築し、それ以外は設定だけを差し替える。</summary>
         private void SyncDeformerConfig(SPCRSkirtConfig config)
         {
             if (config == null) return;
@@ -1361,6 +1491,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>全デフォーマを FK 用に一時停止する。</summary>
         private void PauseDeformers()
         {
             for (int i = 0; i < _deformers.Count; i++)
@@ -1369,6 +1500,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>全デフォーマの FK 用一時停止を解除する。</summary>
         private void ResumeDeformers()
         {
             for (int i = 0; i < _deformers.Count; i++)
@@ -1377,6 +1509,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>デフォーマの一時停止状態を切り替える。解除時は先にボーン参照を取り直し、例外が起きたデフォーマは停止して複製メッシュを手放す。</summary>
         private static void SetFkPause(SkirtMeshDeformer deformer, bool paused)
         {
             if (deformer == null) return;
@@ -1392,6 +1525,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>全デフォーマに、残留した変形の強制リセットを要求する。</summary>
         public void ResetDeformerResiduals()
         {
             for (int i = 0; i < _deformers.Count; i++)
@@ -1409,7 +1543,7 @@ namespace SPCRSkirt.Core
         ///
         /// N5 反映: <c>EnableSurfaceDeform</c> は
         /// <c>baseConfig.EnableSurfaceDeform &amp;&amp; group.EnableSurfaceDeform</c> の AND で確定させる。
-        /// この確定値が全デフォーマゲート（:257 / :531 / :1030 相当）へ一貫して反映される。
+        /// この確定値が、構築・設定同期・FK 復帰の全デフォーマゲートへ一貫して反映される。
         /// </summary>
         private static SPCRSkirtConfig ResolveEffectiveConfig(SPCRSkirtConfig baseConfig, string groupId)
         {
@@ -1435,6 +1569,10 @@ namespace SPCRSkirt.Core
             return merged;
         }
 
+        /// <summary>
+        /// SMR 群から、末端トリムの判断に使うボーンを収集する。
+        /// ウェイトを読めるメッシュでは 0.05 以上のウェイトを持つボーン、読めないメッシュでは <c>smr.bones</c> の割り当てを別々に集める。
+        /// </summary>
         private static void CollectWeightedBonesFromRenderers(
             List<SkinnedMeshRenderer> smrs,
             out HashSet<Transform> readableWeightedBones,
@@ -1475,7 +1613,7 @@ namespace SPCRSkirt.Core
                     continue;
                 }
 
-                // Unreadable mesh fallback: keep smr.bones bindings separate so hasReadableWeightInfo stays false (H1).
+                // 読み取り不可メッシュ用のフォールバック: hasReadableWeightInfo を false に保つため、smr.bones の割り当ては別の集合へ入れる（H1）。
                 for (int b = 0; b < bones.Length; b++)
                 {
                     if (bones[b] != null)
@@ -1487,6 +1625,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>除外ボーンを避けてサブツリーをたどり、ウェイトを持つ最も深い階層を返す。該当なしは -1。</summary>
         private static int FindDeepestWeightedDepth(
             Transform bone,
             int depth,
@@ -1534,6 +1673,10 @@ namespace SPCRSkirt.Core
             return EmptyBoneFilter;
         }
 
+        /// <summary>
+        /// 根から先端までのポイント番号をチェーンごとに記録し、腰ローカル座標での初期チェーン偏角を算出する。
+        /// 腰ボーンがない場合や、スケールが特異または非有限の場合は、偏角を無効のままにする。
+        /// </summary>
         private void BuildGrabChainMap(Transform sharedWaistBone)
         {
             _grabChains = null;
@@ -1619,6 +1762,7 @@ namespace SPCRSkirt.Core
             _initialChainAnglesValid = valid;
         }
 
+        /// <summary>指定チェーンに、つかめる可動ポイントが 1 つでもあるか。範囲外のチェーン番号では false。</summary>
         public bool HasMovableGrabPointOnChain(int chainIndex)
         {
             if (_grabChains == null || chainIndex < 0 || chainIndex >= _grabChains.Length ||
@@ -1655,6 +1799,7 @@ namespace SPCRSkirt.Core
             return roots;
         }
 
+        /// <summary>チェーン番号と深さの比率から、つかむポイントの番号を求める。範囲外や、固定ポイントに当たる場合は -1。</summary>
         public int ResolveGrabPointIndexForChain(int chainIndex, float depthRatio)
         {
             // R05/C1: 構築鎖数（_grabChains.Length）および保存上限（0..63）で厳密検証し、丸め（Clamp）を行わない。
@@ -1673,6 +1818,7 @@ namespace SPCRSkirt.Core
             return IsValidGrabPoint(pointIndex) ? pointIndex : -1;
         }
 
+        /// <summary>ポイント番号から、所属チェーンとその中での深さの比率を逆引きする。</summary>
         public bool TryGetGrabChainAndDepthForPoint(int pointIndex, out int chainIndex, out float depthRatio)
         {
             chainIndex = -1;
@@ -1694,6 +1840,9 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>目標位置に最も近い可動ポイントの番号を返す。見つからない場合は -1。</summary>
+        /// <param name="worldTarget">目標のワールド位置。</param>
+        /// <param name="distanceSq">見つかったポイントまでの距離の 2 乗。見つからない場合は <c>float.MaxValue</c>。</param>
         public int FindNearestGrabPointIndex(Vector3 worldTarget, out float distanceSq)
         {
             distanceSq = float.MaxValue;
@@ -1713,6 +1862,7 @@ namespace SPCRSkirt.Core
             return best;
         }
 
+        /// <summary>つかめるポイントか（番号が範囲内で、固定点ではない）。</summary>
         public bool IsValidGrabPoint(int pointIndex)
         {
             if (Controller == null || Controller.PointTbl == null) return false;
@@ -1754,6 +1904,7 @@ namespace SPCRSkirt.Core
             _grabAutoLockedPoint[slot] = pointIndex;
         }
 
+        /// <summary>指定スロットの Auto ロックだけを解除する。適用済みのピンはそのまま残る。</summary>
         public void ClearGrabMapping(int slot)
         {
             _grabAutoLocked[slot] = false;
@@ -1795,11 +1946,22 @@ namespace SPCRSkirt.Core
             ClearGrabSlot(slot);
         }
 
+        /// <summary>Grab 全体の最大到達倍率と、横方向の伝播ホップ数を設定する。</summary>
         public void SetGrabGlobalTuning(float maxReachScale, int spreadHops)
         {
             if (!_tornDown && Controller != null) Controller.SetGrabGlobalTuning(maxReachScale, spreadHops);
         }
 
+        /// <summary>Grab スロットのピンを L1 へ設定し、L2 へ渡す割り当てを記録する。つかむ対象が変わった場合は、先に以前のピンを解除する。</summary>
+        /// <param name="slot">スロット番号。</param>
+        /// <param name="pointIndex">つかむポイントの番号。</param>
+        /// <param name="targetPosition">目標のワールド位置。</param>
+        /// <param name="weight">固定の強さ。</param>
+        /// <param name="pinchSharpness">L2 の尖り具合。</param>
+        /// <param name="releaseHardnessScale">Grab の影響範囲で、元の姿勢へ戻す硬さに掛ける倍率。</param>
+        /// <param name="explicitChain">チェーンを明示指定したか。</param>
+        /// <param name="selfHand">つかんでいる自キャラの手を表すビット。</param>
+        /// <param name="targetId">目標の識別番号。</param>
         public void SetGrabSlot(int slot, int pointIndex, Vector3 targetPosition, float weight,
             float pinchSharpness, float releaseHardnessScale, bool explicitChain, int selfHand, int targetId)
         {
@@ -1816,6 +1978,7 @@ namespace SPCRSkirt.Core
             _grabSlotApplied[slot] = true;
         }
 
+        /// <summary>L1 で解決した Grab の目標位置を L2 デフォーマへ渡す。新しい計算結果がない場合は無効な入力として渡し、一時停止中に保持された Grab は最後の入力を維持する。</summary>
         public void SyncResolvedGrabs()
         {
             if (_tornDown || Controller == null || _deformers.Count == 0) return;
@@ -1826,7 +1989,7 @@ namespace SPCRSkirt.Core
                 var binding = _bindings[s];
                 bool completed = Controller.TryGetGrabPinDebugInfo(s, out _, out Vector3 target, out bool valid);
                 bool usable = IsValidGrabPoint(binding.Point) && Controller.IsJobInitialized;
-                // A paused frame has no new sample. Keep the last resolved input for this binding.
+                // 一時停止中のフレームには新しい計算結果がない。この割り当てで最後に解決した入力を維持する。
                 if (usable && generation == _lastGrabGeneration && Controller.HasHeldGrab(s)) continue;
                 valid &= completed && usable && generation != _lastGrabGeneration;
                 Transform bone = valid ? Controller.PointTbl[binding.Point].transform : null;
@@ -1841,6 +2004,7 @@ namespace SPCRSkirt.Core
             _lastGrabGeneration = generation;
         }
 
+        /// <summary>指定スロットのピンを、L1 と L2 の両方から解除する。未適用なら何もしない。</summary>
         public void ClearGrabSlot(int slot)
         {
             if (slot < 0 || slot >= _grabSlotApplied.Length) return;
@@ -1855,6 +2019,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>全スロットのピンを L1 と L2 から解除する。Auto ロックは残る。</summary>
         public void ClearAllGrabSlots()
         {
             for (int i = 0; i < _grabSlotApplied.Length; i++)
@@ -1863,6 +2028,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>風の力を設定値を書き換えずに変更する。</summary>
         public void SetRuntimeWind(Vector3 wind)
         {
             if (_tornDown || Controller == null) return;
@@ -1897,6 +2063,7 @@ namespace SPCRSkirt.Core
             return false;
         }
 
+        /// <summary>ランタイムの風・重力の実値を取得する。対応しないパラメータでは false。</summary>
         public bool TryGetRuntimeVector(string paramId, out Vector3 value)
         {
             value = Vector3.zero;
@@ -1916,6 +2083,7 @@ namespace SPCRSkirt.Core
             return !float.IsNaN(v) && !float.IsInfinity(v);
         }
 
+        /// <summary>重力を設定値を書き換えずに変更する。非有限値は無視する。</summary>
         public void SetRuntimeGravity(Vector3 gravity)
         {
             if (_tornDown || Controller == null) return;
@@ -1930,12 +2098,14 @@ namespace SPCRSkirt.Core
             Controller.SetGravityInPlace(gravity);
         }
 
+        /// <summary>物理のブレンド率を変更する。0..1 に制限する。</summary>
         public void SetRuntimeBlendRatio(float blendRatio)
         {
             if (_tornDown || Controller == null) return;
             Controller._BlendRatio = Mathf.Clamp01(blendRatio);
         }
 
+        /// <summary>横方向の伸び剛性を、再初期化せずに変更する。0..1 に制限し、非有限値は 0.65 とする。</summary>
         public void SetHorizontalTensionInPlace(float horizontalTension)
         {
             if (_tornDown || Controller == null) return;
@@ -1944,6 +2114,7 @@ namespace SPCRSkirt.Core
             Controller.SetHorizontalTensionInPlace(horizontalTension);
         }
 
+        /// <summary>横方向の縮み剛性を、再初期化せずに変更する。0..1 に制限し、非有限値は 0.45 とする。</summary>
         public void SetHorizontalCompressionInPlace(float horizontalCompression)
         {
             if (_tornDown || Controller == null) return;
@@ -1952,18 +2123,21 @@ namespace SPCRSkirt.Core
             Controller.SetHorizontalCompressionInPlace(horizontalCompression);
         }
 
+        /// <summary>疑似的な波の強さを変更する。</summary>
         public void SetFakeWavePowerInPlace(float power)
         {
             if (_tornDown || Controller == null) return;
             Controller._FakeWavePower = power;
         }
 
+        /// <summary>疑似的な波の速さを変更する。</summary>
         public void SetFakeWaveSpeedInPlace(float speed)
         {
             if (_tornDown || Controller == null) return;
             Controller._FakeWaveSpeed = speed;
         }
 
+        /// <summary>L2 の余白を、デフォーマを再構築せずに変更する。0..0.015 に制限する。</summary>
         public void SetSurfaceDeformMarginInPlace(float value)
         {
             if (_tornDown || _effectiveConfig == null) return;
@@ -1975,6 +2149,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>L2 の最大押し出し量を、デフォーマを再構築せずに変更する。0.005..0.08 に制限する。</summary>
         public void SetSurfaceDeformMaxOffsetInPlace(float value)
         {
             if (_tornDown || _effectiveConfig == null) return;
@@ -1986,11 +2161,14 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>実際に稼働できる L2 デフォーマが 1 件以上あるか。</summary>
         public bool HasAnyOperationalDeformer()
         {
             return ResolveEffectiveOuterPusher(_effectiveConfig).HasOperationalDeformer;
         }
 
+        /// <summary>手・前腕の押し込みを L1 と L2 のどちらが担当するかを、適用済みの設定とデフォーマの稼働数から決める。</summary>
+        /// <param name="config">実効設定がまだない場合に参照する設定。</param>
         public OuterPusherResolution ResolveEffectiveOuterPusher(SPCRSkirtConfig config = null)
         {
             // P3-1: 再構築待機窓（最大 2s）でも旧登録の registration.Config（_effectiveConfig）と
@@ -2039,19 +2217,22 @@ namespace SPCRSkirt.Core
                 operationalCount);
         }
 
+        /// <summary>グループのコライダー設定と、L1 / L2 の担当を同期する。所要時間は CharaColliderSync として記録する。</summary>
         public void SyncColliders(SPCRSkirtConfig config)
         {
             SyncColliders(config, true);
         }
 
+        /// <summary>グループのコライダー設定と、L1 / L2 の担当を同期する。L2 の利用者がいない場合は、表面コライダーの構築を省く。</summary>
+        /// <param name="config">実効設定がまだない場合に使う設定。</param>
         /// <param name="recordCharaTiming">
-        /// false only for the resync issued inside the manager tick: that time already belongs to the
-        /// "Manager" interval, and L2Total = CharaColliderSync + Manager must stay non-overlapping (N11).
+        /// マネージャの Tick 内から再同期する場合だけ false にする。その時間はすでに "Manager" 区間に含まれるため、
+        /// L2Total = CharaColliderSync + Manager を重複なく保つ必要がある（N11）。
         /// </param>
         internal void SyncColliders(SPCRSkirtConfig config, bool recordCharaTiming)
         {
             if (_tornDown || Controller == null) return;
-            // L2 diagnostics: this is the single choke point of every collider sync (shared contract with offline tests).
+            // L2 診断: すべてのコライダー同期はここを通る（オフラインテストと共有する契約）。
             int l2Session;
             long start;
             bool record = SkirtLayer2Diagnostics.BeginCharaColliderSyncTiming(
@@ -2070,12 +2251,14 @@ namespace SPCRSkirt.Core
             SkirtLayer2Diagnostics.EndCharaColliderSyncTiming(record, l2Session, start, ref timing);
         }
 
+        /// <summary>互換用の入口。共有プール側で毎フレーム更新するため何も行わず、常に false を返す。</summary>
         public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
         {
             // プールは共有のため、個別リフィットはここで行わない（プール側の TickGeometry が毎フレーム更新する）。
             return false;
         }
 
+        /// <summary>次の計算の前に、拘束の基準長を更新するよう予約する。</summary>
         public void RequestRefreshConstraintLengths()
         {
             if (_tornDown || Controller == null) return;
@@ -2098,6 +2281,9 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>変化を監視するボーンとして、基準ボーン、チェーンの根、根から最大 6 階層上までの親を収集する。基準ボーンに達したらそこで止める。</summary>
+        /// <param name="target">収集先。</param>
+        /// <param name="seen">重複を防ぐための収集済み集合。複数インスタンスで共有できる。</param>
         public void CollectWatchedParentBones(List<Transform> target, HashSet<Transform> seen)
         {
             if (_tornDown || Controller == null || target == null || seen == null) return;
@@ -2123,11 +2309,13 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>コライダーの状態を診断ダンプへ追記する。</summary>
         public void AppendColliderDiagnostics(StringBuilder sb, SPCRSkirtConfig config)
         {
             _colliderBridge.AppendDiagnostics(sb, _effectiveConfig ?? config);
         }
 
+        /// <summary>L2 の稼働状況、デフォーマごとの状態、スキップ理由、マネージャの集計を診断ダンプへ追記する。</summary>
         public void AppendSurfaceDeformDiagnostics(StringBuilder sb)
         {
             if (sb == null) return;
@@ -2192,6 +2380,10 @@ namespace SPCRSkirt.Core
                           $" settleSkips={counters.SettleSkips} restSkips={counters.RestSkips} skippedSmrs={counters.SkippedSmrs}");
         }
 
+        /// <summary>グループの実効設定を解決し直して Controller へ反映する。1 本鎖の横拘束などは強制的に OFF にする。</summary>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="resolvedCfg">解決した実効設定。</param>
+        /// <param name="topologyChanged">拘束の有無や環状設定が変わり、接続の再構築が必要か。</param>
         private void ApplyConfigToControllerCore(
             SPCRSkirtConfig config,
             out SPCRSkirtConfig resolvedCfg,
@@ -2242,6 +2434,7 @@ namespace SPCRSkirt.Core
                 : SPCRJointDynamicsController.eExecutionOrder.Default;
         }
 
+        /// <summary>インスタンスを作り直さずに設定を反映する。接続が変わる場合だけ再初期化し、FK による一時停止中は復帰まで保留する。</summary>
         public void ApplyConfigInPlace(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null || config == null) return;
@@ -2266,6 +2459,7 @@ namespace SPCRSkirt.Core
             SyncColliders(config);
         }
 
+        /// <summary>Studio の FK 用に一時停止する。L2 と L1 を止め、クローン分離したボーンの割り当てを一時的に元へ戻す。</summary>
         internal void EnterFkPause()
         {
             if (_tornDown) return;
@@ -2278,6 +2472,7 @@ namespace SPCRSkirt.Core
             _detachedHandle?.SetTemporarilyRestored(true);
         }
 
+        /// <summary>FK 用の一時停止状態を保証する。すでに停止中でも、再開してしまった部分を安全に止め直す。</summary>
         internal void RefreshFkPauseIdempotent()
         {
             if (_tornDown) return;
@@ -2294,12 +2489,16 @@ namespace SPCRSkirt.Core
             _detachedHandle?.SetTemporarilyRestored(true);
         }
 
+        /// <summary>FK からの復帰に備え、一時的に元へ戻していたクローンボーンの割り当てを再接続する。</summary>
         internal void ReconnectDetachedBonesForFkResume()
         {
             if (_tornDown) return;
             _detachedHandle?.SetTemporarilyRestored(false);
         }
 
+        /// <summary>FK 中に保留した設定を、ジョブを初期化せずに反映する。</summary>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="forceRefreshConfig">保留がなくても反映するか。</param>
         internal void ApplyConfigWithoutInitBeforeFkResume(SPCRSkirtConfig config, bool forceRefreshConfig)
         {
             if (_tornDown || Controller == null || config == null) return;
@@ -2315,11 +2514,12 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>所有する DynamicBone を休止状態へ戻す。</summary>
         internal void ReapplyOwnedDynamicBonesDisable()
         {
             if (_tornDown) return;
-            // Keep owned vanilla DynamicBones disabled so Studio's ActiveFK(false) doesn't re-enable them
-            // (never touch B2 protected DBs that this instance does not own).
+            // Studio の ActiveFK(false) に再有効化されないよう、所有するバニラの DynamicBone を休止状態に保つ
+            // （このインスタンスが所有しない B2 の保護対象 DB には決して触れない）。
             if (_dbLeaseRegistry != null)
             {
                 for (int i = 0; i < _leasedDynamicBones.Count; i++)
@@ -2350,6 +2550,8 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>FK 停止から Controller を再開する。成功した場合だけ一時停止状態を解除し、コライダーを同期する。</summary>
+        /// <returns>ジョブが初期化され、稼働を再開できた場合は true。</returns>
         internal bool TryActivateControllerForFkResume(SPCRSkirtConfig config)
         {
             if (_tornDown || Controller == null || !Controller.HasValidPoints() || Controller._RootTransform == null)
@@ -2370,6 +2572,9 @@ namespace SPCRSkirt.Core
             return true;
         }
 
+        /// <summary>FK からの復帰後に L2 を再開または再構築し、コライダーを同期する。実効 OFF ならデフォーマを破棄する。</summary>
+        /// <param name="config">キャラ共通の設定。</param>
+        /// <param name="forceRebuildDeformers">既存のデフォーマを再利用せず、必ず作り直すか。</param>
         internal void CompleteDeformersAfterFkResume(SPCRSkirtConfig config, bool forceRebuildDeformers)
         {
             if (_tornDown) return;
@@ -2397,6 +2602,7 @@ namespace SPCRSkirt.Core
             SyncColliders(config ?? cfg);
         }
 
+        /// <summary>Studio の FK 状態に合わせて一時停止または復帰する。復帰に失敗した場合は <see cref="Teardown"/> で元の状態へ戻す。</summary>
         public void SetPausedForFk(bool fkActive)
         {
             if (_tornDown) return;
@@ -2424,6 +2630,7 @@ namespace SPCRSkirt.Core
             CompleteDeformersAfterFkResume(_effectiveConfig, forceRebuildDeformers: false);
         }
 
+        /// <summary>次の計算でのワープを要求し、L2 の残留変形をリセットする。FK による一時停止中は何もしない。</summary>
         public void Warp()
         {
             if (!_tornDown && !_pausedForFk && Controller != null)
@@ -2433,6 +2640,8 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>現在の姿勢に合わせて布を即座に落ち着かせ、L2 の残留変形をリセットする。FK による一時停止中は何もしない。</summary>
+        /// <param name="config">事前にコライダーを同期するための設定。null の場合は同期を省く。</param>
         public void SettlePhysics(SPCRSkirtConfig config)
         {
             if (!_tornDown && !_pausedForFk && Controller != null)
@@ -2443,6 +2652,7 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>物理をリセットする。設定で AutoSettleOnInit が有効なら Settle を行い、それ以外は再初期化を伴うリセットを行う。</summary>
         public void ResetPhysics(SPCRSkirtConfig config = null)
         {
             if (!_tornDown && !_pausedForFk && Controller != null)
@@ -2459,6 +2669,11 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// インスタンスを解体し、L2、Weight Cleanup、L1、追加したコンポーネント、クローンボーンをすべて解放する。繰り返し呼んでも安全。
+        /// クローン分離も FK 停止もしていない場合は、可動ボーンを初期ローカル姿勢へ戻す。
+        /// </summary>
+        /// <param name="restoreDynamicBones">休止させた DynamicBone の enabled を元に戻すか。</param>
         public void Teardown(bool restoreDynamicBones)
         {
             if (_tornDown) return;
