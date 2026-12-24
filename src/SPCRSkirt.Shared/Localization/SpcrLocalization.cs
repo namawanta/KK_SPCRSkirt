@@ -8,6 +8,10 @@ using UnityEngine;
 
 namespace SPCRSkirt.Localization
 {
+    /// <summary>
+    /// UI の翻訳カタログを管理するクラス。
+    /// 埋め込みリソース、DLL と同じ場所の <c>lang</c>、設定フォルダの <c>lang</c> の順に重ね、後のものを優先する。
+    /// </summary>
     public static class SpcrLocalization
     {
         private const string ResourcePrefix = "SPCRSkirt.lang.";
@@ -20,18 +24,24 @@ namespace SPCRSkirt.Localization
         private static string _configLangDir;
         private static Dictionary<string, string> _catalog = new Dictionary<string, string>(StringComparer.Ordinal);
 
+        /// <summary>言語の切り替えや再読込によって、カタログを作り直した後に発生する。</summary>
         public static event Action Changed;
 
+        /// <summary>設定で指定された言語コード（自動選択なら <c>auto</c>）。</summary>
         public static string ConfiguredLanguage
         {
             get { return _configuredLanguage; }
         }
 
+        /// <summary>実際に使用している言語コード。</summary>
         public static string ActiveLanguage
         {
             get { return _activeLanguage; }
         }
 
+        /// <summary>外部言語ファイルのフォルダと言語を設定し、カタログを作る。<see cref="Changed"/> は発生しない。</summary>
+        /// <param name="configuredLanguage">設定で指定された言語コード。</param>
+        /// <param name="configLangDir">ユーザーが言語ファイルを置くフォルダ。</param>
         public static void Initialize(string configuredLanguage, string configLangDir)
         {
             _dllLangDir = ResolveDllLangDir();
@@ -41,6 +51,7 @@ namespace SPCRSkirt.Localization
             RebuildCatalog();
         }
 
+        /// <summary>言語を切り替えてカタログを作り直す。初期化済みで言語が変わらない場合は何もしない。</summary>
         public static void SetLanguage(string configuredLanguage)
         {
             string normalized = SpcrLocalizationCore.NormalizeConfiguredLanguage(configuredLanguage);
@@ -55,6 +66,7 @@ namespace SPCRSkirt.Localization
             FireChanged();
         }
 
+        /// <summary>外部言語ファイルを読み直してカタログを作り直す。</summary>
         public static void Reload()
         {
             _initialized = true;
@@ -62,6 +74,7 @@ namespace SPCRSkirt.Localization
             FireChanged();
         }
 
+        /// <summary>キーに対応する翻訳を返す。翻訳がなければ <paramref name="fallback"/>、それも null ならキー自体を返す。</summary>
         public static string GetString(string key, string fallback)
         {
             if (string.IsNullOrEmpty(key)) return fallback ?? string.Empty;
@@ -75,6 +88,7 @@ namespace SPCRSkirt.Localization
             return fallback ?? key;
         }
 
+        /// <summary>利用できる言語コードの一覧を返す。<c>en</c>、<c>ja</c>、その他（コード順）の順に並べる。</summary>
         public static List<string> GetAvailableLanguages()
         {
             var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -104,7 +118,7 @@ namespace SPCRSkirt.Localization
             }
             catch
             {
-                // Ignore resource enumeration failures.
+                // リソースの列挙に失敗しても無視する。
             }
 
             CollectExternalCodes(_dllLangDir, seen, extras);
@@ -128,6 +142,7 @@ namespace SPCRSkirt.Localization
             return ordered;
         }
 
+        /// <summary>設定画面の選択肢を返す。先頭は自動選択、以降は利用できる言語。</summary>
         public static string[] GetConfigChoices()
         {
             List<string> langs = GetAvailableLanguages();
@@ -140,16 +155,18 @@ namespace SPCRSkirt.Localization
             return choices;
         }
 
+        /// <summary>OS の言語から、使用する言語を自動で決める。</summary>
         public static string ResolveAutoLanguage()
         {
             return ResolveAutoLanguage(GetAvailableLanguages());
         }
 
+        /// <summary>OS の言語から、<paramref name="available"/> の中で使用する言語を決める。該当がなければ既定の言語を返す。</summary>
         public static string ResolveAutoLanguage(ICollection<string> available)
         {
-            // Priority 1: Unity Application.systemLanguage.
-            // IllusionFixes' CultureFix overwrites .NET CurrentCulture/CurrentUICulture to ja-JP,
-            // so .NET culture must ONLY be used when Application.systemLanguage is Unknown.
+            // 優先順位 1: Unity の Application.systemLanguage。
+            // IllusionFixes の CultureFix は .NET の CurrentCulture / CurrentUICulture を ja-JP に書き換えるため、
+            // .NET のカルチャは Application.systemLanguage が Unknown の場合にだけ使うこと。
             string mapped = SpcrLocalizationCore.MapLanguageName(Application.systemLanguage.ToString());
             if (string.IsNullOrEmpty(mapped))
             {
@@ -173,6 +190,7 @@ namespace SPCRSkirt.Localization
                 SpcrLocalizationCore.DefaultLanguageCode);
         }
 
+        /// <summary>言語選択に表示する名前を返す。自動選択の場合は、検出した言語も併記する。</summary>
         public static string GetLanguageOptionLabel(string code)
         {
             string norm = SpcrLocalizationCore.NormalizeConfiguredLanguage(code);
@@ -185,6 +203,7 @@ namespace SPCRSkirt.Localization
             return GetLanguageShortDisplay(norm);
         }
 
+        /// <summary>言語コードの短い表示名を返す。表示名のない言語はコードをそのまま返す。</summary>
         public static string GetLanguageShortDisplay(string code)
         {
             string norm = SpcrLocalizationCore.NormalizeCode(code);
@@ -196,16 +215,20 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary>
+        /// 英語を土台とし、使用する言語の翻訳を重ねてカタログを作り直す。
+        /// 翻訳が欠けているキーは、英語のまま残る。
+        /// </summary>
         private static void RebuildCatalog()
         {
             var merged = new Dictionary<string, string>(StringComparer.Ordinal);
 
-            // 1. Baseline English (embedded -> DLL-adjacent -> config)
+            // 1. 土台となる英語（埋め込み → DLL と同じ場所 → 設定フォルダ）
             LoadEmbeddedInto(merged, SpcrLocalizationCore.DefaultLanguageCode);
             LoadExternalInto(merged, _dllLangDir, SpcrLocalizationCore.DefaultLanguageCode);
             LoadExternalInto(merged, _configLangDir, SpcrLocalizationCore.DefaultLanguageCode);
 
-            // 2. Resolve active target language
+            // 2. 実際に使用する言語を決める
             List<string> available = GetAvailableLanguages();
             string resolved = string.Equals(_configuredLanguage, SpcrLocalizationCore.AutoCode, StringComparison.Ordinal)
                 ? ResolveAutoLanguage(available)
@@ -216,7 +239,7 @@ namespace SPCRSkirt.Localization
 
             _activeLanguage = resolved;
 
-            // 3. Target language overlay (general -> specific, skipping 'en')
+            // 3. 使用する言語を重ねる（汎用 → 詳細の順。'en' は除く）
             if (!string.Equals(resolved, SpcrLocalizationCore.DefaultLanguageCode, StringComparison.Ordinal))
             {
                 string sourceForCandidates = string.Equals(_configuredLanguage, SpcrLocalizationCore.AutoCode, StringComparison.Ordinal)
@@ -244,6 +267,7 @@ namespace SPCRSkirt.Localization
             _catalog = merged;
         }
 
+        /// <summary>埋め込みリソースの翻訳を <paramref name="target"/> に重ねる。リソースがなければ何もせず、解析に失敗した場合は警告を出す。</summary>
         private static void LoadEmbeddedInto(IDictionary<string, string> target, string code)
         {
             if (string.IsNullOrEmpty(code)) return;
@@ -278,6 +302,7 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary>外部 JSON の翻訳を <paramref name="target"/> に重ねる。ファイルがなければ何もせず、解析に失敗した場合は警告を出す。</summary>
         private static void LoadExternalInto(IDictionary<string, string> target, string dir, string code)
         {
             if (string.IsNullOrEmpty(dir) || string.IsNullOrEmpty(code)) return;
@@ -304,6 +329,7 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary>フォルダ内の JSON ファイル名から言語コードを集める。</summary>
         private static void CollectExternalCodes(string dir, HashSet<string> seen, List<string> extras)
         {
             if (string.IsNullOrEmpty(dir)) return;
@@ -320,10 +346,11 @@ namespace SPCRSkirt.Localization
             }
             catch
             {
-                // Ignore directory scan failures.
+                // フォルダの走査に失敗しても無視する。
             }
         }
 
+        /// <summary>言語コードを正規化し、重複を除いて追加する。<c>en</c> と <c>ja</c> は別に並べるため、<paramref name="extras"/> には入れない。</summary>
         private static void AddAvailableCode(string rawCode, HashSet<string> seen, List<string> extras)
         {
             string norm = SpcrLocalizationCore.NormalizeCode(rawCode);
@@ -339,6 +366,7 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary>DLL と同じ場所にある <c>lang</c> フォルダのパスを返す。取得できなければ null。</summary>
         private static string ResolveDllLangDir()
         {
             try
@@ -355,6 +383,7 @@ namespace SPCRSkirt.Localization
             }
         }
 
+        /// <summary><see cref="Changed"/> を発生させる。購読側の例外は警告に留める。</summary>
         private static void FireChanged()
         {
             Action handler = Changed;
@@ -372,13 +401,16 @@ namespace SPCRSkirt.Localization
         }
     }
 
+    /// <summary>UI コードから翻訳を短く呼び出すためのヘルパー。</summary>
     public static class Loc
     {
+        /// <summary>キーに対応する翻訳を返す。翻訳がなければ <paramref name="fallback"/> を使う。</summary>
         public static string T(string key, string fallback)
         {
             return SpcrLocalization.GetString(key, fallback);
         }
 
+        /// <summary>キーに対応する翻訳を書式として、引数を埋め込んだ文字列を返す。</summary>
         public static string F(string key, string fallback, params object[] args)
         {
             return SpcrLocalizationCore.Format(SpcrLocalization.GetString(key, fallback), args);

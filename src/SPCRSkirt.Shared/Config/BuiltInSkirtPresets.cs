@@ -1,13 +1,15 @@
 namespace SPCRSkirt.Config
 {
+    /// <summary>内蔵プリセットの設定値を定義するクラス。</summary>
     internal static class BuiltInSkirtPresets
     {
+        /// <summary>名前に対応する内蔵プリセットの設定を新しく作る。該当する名前がなければ null を返す。</summary>
         internal static SPCRSkirtConfig Create(string name)
         {
             switch (name)
             {
                 case "MMDD_PleatedSkirt":
-                    // 1. MMDD_PleatedSkirt: balanced SubSteps=2, lower-body colliders only, auto-settle for seated starts
+                    // 1. MMDD_PleatedSkirt: SubSteps=2 のバランス型。コライダーは下半身のみ。座りポーズからの開始に備えて自動 Settle を行う
                     return new SPCRSkirtConfig
                     {
                         SchemaVersion = SPCRSkirtConfig.CurrentSchemaVersion,
@@ -38,7 +40,7 @@ namespace SPCRSkirt.Config
                         AutoSettleOnPoseSnap = true
                     };
                 case "MMDD_FlareSkirt":
-                    // 2. MMDD_FlareSkirt: lighter resistance & softer hem for wide flowing skirts
+                    // 2. MMDD_FlareSkirt: 抵抗を軽く、裾を柔らかくした、大きく広がって流れるスカート向け
                     return new SPCRSkirtConfig
                     {
                         SchemaVersion = SPCRSkirtConfig.CurrentSchemaVersion,
@@ -69,7 +71,7 @@ namespace SPCRSkirt.Config
                         AutoSettleOnPoseSnap = true
                     };
                 case "TightSkirt":
-                    // 3. TightSkirt: firmer horizontal & bending constraints
+                    // 3. TightSkirt: 横方向と曲げの拘束を強めにする
                     return new SPCRSkirtConfig
                     {
                         SchemaVersion = SPCRSkirtConfig.CurrentSchemaVersion,
@@ -100,7 +102,7 @@ namespace SPCRSkirt.Config
                         AutoSettleOnPoseSnap = true
                     };
                 case "SoftCloth":
-                    // 4. SoftCloth: silky, low hardness & smooth damping
+                    // 4. SoftCloth: 絹のような質感。硬さを抑え、減衰を滑らかにする
                     return new SPCRSkirtConfig
                     {
                         SchemaVersion = SPCRSkirtConfig.CurrentSchemaVersion,

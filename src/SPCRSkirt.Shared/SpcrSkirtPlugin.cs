@@ -18,6 +18,10 @@ using UnityEngine;
 
 namespace SPCRSkirt
 {
+    /// <summary>
+    /// SPCRSkirt の BepInEx プラグイン本体。
+    /// 設定項目の登録、各機能の初期化と終了処理、設定画面の開閉、デバッグ描画の制御を行う。
+    /// </summary>
     [BepInDependency(KoikatuAPI.GUID, "1.45")]
     [BepInDependency(ExtensibleSaveFormat.ExtendedSave.GUID)]
 #if KK
@@ -33,28 +37,45 @@ namespace SPCRSkirt
     [BepInPlugin(GUID, PluginName, Version)]
     public class SpcrSkirtPlugin : BaseUnityPlugin
     {
+        /// <summary>プラグインの GUID。ExtData の ID や Harmony の ID にも使う中立的な識別子。</summary>
         public const string GUID = "spcr.skirt";
 #if KK
+        /// <summary>プラグインの表示名（KK 版）。</summary>
         public const string PluginName = "KK SPCR Skirt";
 #elif KKS
+        /// <summary>プラグインの表示名（KKS 版）。</summary>
         public const string PluginName = "KKS SPCR Skirt";
 #else
+        /// <summary>プラグインの表示名（KK / KKS のどちらも定義されていない場合）。</summary>
         public const string PluginName = "SPCR Skirt";
 #endif
+        /// <summary>プラグインのバージョン。</summary>
         public const string Version = "0.2.0";
 
+        /// <summary>プラグイン共通のログ出力先。起動前は null。</summary>
         internal static ManualLogSource Log { get; private set; }
+        /// <summary>UI の表示言語。<c>auto</c> なら OS の言語に従う。</summary>
         public static ConfigEntry<string> UiLanguage { get; private set; }
+        /// <summary>XUnity.AutoTranslator による UI ウィンドウの翻訳を防ぐか。</summary>
         public static ConfigEntry<bool> BlockAutoTranslator { get; private set; }
+        /// <summary>設定ウィンドウを開閉するショートカットキー。</summary>
         public static ConfigEntry<KeyboardShortcut> ToggleWindowKey { get; private set; }
+        /// <summary>UI に明るいテーマを使うか。</summary>
         public static ConfigEntry<bool> UseLightTheme { get; private set; }
+        /// <summary>XML の書き出しと取り込みに使う既定フォルダ。</summary>
         public static ConfigEntry<string> ExportDirectory { get; private set; }
+        /// <summary>選択中のキャラの拘束とコライダーを線で描画するか。</summary>
         public static ConfigEntry<bool> ShowDebugLines { get; private set; }
+        /// <summary>P-2a: 回復処理後の <c>RefreshBroadphase</c> と重複する、最初のブロードフェーズを省略するか。</summary>
         public static ConfigEntry<bool> SkipInitialBroadphaseConfig { get; private set; }
+        /// <summary>P-2b: 有効なコライダーだけを事前に列挙して走査するか。</summary>
         public static ConfigEntry<bool> CompactActiveCollidersConfig { get; private set; }
+        /// <summary>P-3a: L2 の消費者がいないグループで、Surface 用コライダーの構築と複写を省略するか。</summary>
         public static ConfigEntry<bool> SkipUnusedSurfaceBuildConfig { get; private set; }
+        /// <summary>P-3b: 実効コライダー設定が同じグループ間で、Surface 用コライダーの構築結果を共有するか。</summary>
         public static ConfigEntry<bool> ShareSurfaceColliderCacheConfig { get; private set; }
 
+        /// <summary>XML の書き出し先の初期値（<c>BepInEx/config/SPCRSkirt/Exports</c>）。</summary>
         public static string DefaultExportDirectory =>
             Path.Combine(Path.Combine(Paths.ConfigPath, "SPCRSkirt"), "Exports");
 
@@ -62,6 +83,10 @@ namespace SPCRSkirt
         private DebugDrawer _debugDrawer;
         private bool _shutdownDone;
 
+        /// <summary>
+        /// 言語、設定項目、プリセット、キャラとシーンのコントローラ、Harmony フック、UI、常駐ランナーの順に初期化する。
+        /// F1 メニューの項目名も翻訳するため、設定項目の登録より前に設定ファイルから言語を先読みする。
+        /// </summary>
         private void Awake()
         {
             Log = Logger;
@@ -255,6 +280,7 @@ namespace SPCRSkirt
             Log.LogInfo($"{PluginName} v{Version} loaded.");
         }
 
+        /// <summary>言語設定の変更を UI の翻訳へ反映する。</summary>
         private void OnUiLanguageSettingChanged(object sender, EventArgs e)
         {
             if (UiLanguage != null)
@@ -263,17 +289,20 @@ namespace SPCRSkirt
             }
         }
 
+        /// <summary>他プラグインの読み込みを待って、Timeline 連携と診断用の Seek フックを登録する。</summary>
         private void Start()
         {
             SpcrSkirtTimeline.Initialize();
             SkirtPipelineDiagnostics.TryHookSeek();
         }
 
+        /// <summary>KKAPI が通知するゲーム終了に合わせてリソースを解放する。</summary>
         private void OnGameQuitting(object sender, EventArgs e)
         {
             ShutdownResources("KoikatuAPI.Quitting");
         }
 
+        /// <summary>アプリケーション終了時にリソースを解放する。終了が確定していない場合は何もしない。</summary>
         private void OnApplicationQuit()
         {
             // CharaStudio の ExitDialog.GameEnd(isCheck: true) は終了確認ダイアログ表示のために
@@ -283,11 +312,14 @@ namespace SPCRSkirt
             ShutdownResources("OnApplicationQuit");
         }
 
+        /// <summary>プラグインの破棄時にリソースを解放する。</summary>
         private void OnDestroy()
         {
             ShutdownResources("OnDestroy");
         }
 
+        /// <summary>常駐オブジェクト、メッシュの複製、ワーカースレッドを解放する。複数の終了通知から呼ばれても 1 回だけ実行する。</summary>
+        /// <param name="reason">ログに残す終了の契機。</param>
         private void ShutdownResources(string reason)
         {
             if (_shutdownDone) return;
@@ -301,6 +333,10 @@ namespace SPCRSkirt
             SkirtDeformParallel.Shutdown();
         }
 
+        /// <summary>
+        /// 不要になったメッシュ複製の破棄、パイプラインランナーの復旧、設定ウィンドウの開閉を行う。
+        /// さらに、UI とデバッグ描画の対象キャラを更新し、不要な場合は描画を無効にする。
+        /// </summary>
         private void Update()
         {
             SkirtMeshCloneLease.PurgeRetiredClonesIfSafe();
