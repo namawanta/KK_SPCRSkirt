@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text;
 using SPCRSkirt.Core;
 
@@ -515,6 +516,245 @@ namespace SPCRSkirt.Deform
             }
             _totals = default(Layer2Breakdown);
             _counters.Reset();
+        }
+    }
+
+    /// <summary>
+    /// Allocation-free float to int reinterpretation for net35 / net46 (no <c>BitConverter.GetBytes</c>).
+    /// Every bit is significant: +0 / -0 and 1 ULP neighbours stay distinct.
+    /// </summary>
+    [StructLayout(LayoutKind.Explicit)]
+    public struct FloatIntUnion
+    {
+        [FieldOffset(0)] public float FloatValue;
+        [FieldOffset(0)] public int IntValue;
+
+        public static int FloatToInt32Bits(float value)
+        {
+            var union = default(FloatIntUnion);
+            union.FloatValue = value;
+            return union.IntValue;
+        }
+    }
+
+    /// <summary>
+    /// P-3b: every effective input of the surface collider build other than the pool geometry itself.
+    /// Sharing is decided by comparing all fields; the hash code alone never authorizes sharing.
+    /// </summary>
+    public struct SurfaceColliderCacheKey : IEquatable<SurfaceColliderCacheKey>
+    {
+        public readonly ulong EffectiveMask;
+        public readonly ulong DisabledParts;
+        public readonly bool GlobalL2;
+        public readonly bool GroupL2;
+        public readonly bool UseOuterPusher;
+        public readonly int CollisionScaleBits;
+
+        public SurfaceColliderCacheKey(
+            ulong effectiveMask, ulong disabledParts,
+            bool globalL2, bool groupL2, bool useOuterPusher, int collisionScaleBits)
+        {
+            EffectiveMask = effectiveMask;
+            DisabledParts = disabledParts;
+            GlobalL2 = globalL2;
+            GroupL2 = groupL2;
+            UseOuterPusher = useOuterPusher;
+            CollisionScaleBits = collisionScaleBits;
+        }
+
+        public bool Equals(SurfaceColliderCacheKey other)
+        {
+            return EffectiveMask == other.EffectiveMask
+                && DisabledParts == other.DisabledParts
+                && GlobalL2 == other.GlobalL2
+                && GroupL2 == other.GroupL2
+                && UseOuterPusher == other.UseOuterPusher
+                && CollisionScaleBits == other.CollisionScaleBits;
+        }
+
+        public override bool Equals(object obj)
+        {
+            return obj is SurfaceColliderCacheKey && Equals((SurfaceColliderCacheKey)obj);
+        }
+
+        public override int GetHashCode()
+        {
+            unchecked
+            {
+                int hash = (int)(EffectiveMask ^ (EffectiveMask >> 32));
+                hash = (hash * 397) ^ (int)(DisabledParts ^ (DisabledParts >> 32));
+                hash = (hash * 397) ^ ((GlobalL2 ? 1 : 0) | (GroupL2 ? 2 : 0) | (UseOuterPusher ? 4 : 0));
+                hash = (hash * 397) ^ CollisionScaleBits;
+                return hash;
+            }
+        }
+
+        public static bool operator ==(SurfaceColliderCacheKey a, SurfaceColliderCacheKey b) { return a.Equals(b); }
+        public static bool operator !=(SurfaceColliderCacheKey a, SurfaceColliderCacheKey b) { return !a.Equals(b); }
+    }
+
+    public enum SurfaceCacheLookup
+    {
+        /// <summary>No completed geometry generation exists: nothing may be published.</summary>
+        GeometryIncomplete = 0,
+        Hit = 1,
+        /// <summary>A free slot was reserved; it becomes visible only after <c>Commit</c>.</summary>
+        AllocatedNew = 2,
+        /// <summary>All slots are taken by other keys: the caller must use its private buffer.</summary>
+        Overflow = 3
+    }
+
+    /// <summary>Metadata of one shared slot. The collider arrays live in the owning pool.</summary>
+    public struct SurfaceColliderCacheSlot
+    {
+        public SurfaceColliderCacheKey Key;
+        public int InitGeneration;
+        public long CompletedGeometryGeneration;
+        public long SlotRevision;
+        public int Count;
+        public bool Occupied;
+    }
+
+    /// <summary>What a reader has to present to prove that its published reference is still current.</summary>
+    public struct SurfacePublicationToken
+    {
+        public bool IsPublished;
+        public bool IsShared;
+        public int InitGeneration;
+        public long CompletedGeometryGeneration;
+        public int SlotIndex;
+        public long SlotRevision;
+    }
+
+    /// <summary>
+    /// P-3b / N09: completed-geometry generation plus shared slot bookkeeping of one collider pool.
+    /// Geometry is publishable only between <see cref="CompleteGeometry"/> and the next
+    /// <see cref="Invalidate"/>. Sequences only ever grow, so a stale token can never match again.
+    /// </summary>
+    public sealed class SurfaceColliderCacheState
+    {
+        public const int DefaultSharedSurfaceCacheSlots = 4;
+
+        private readonly SurfaceColliderCacheSlot[] _slots =
+            new SurfaceColliderCacheSlot[DefaultSharedSurfaceCacheSlots];
+        private long _completedGeometrySequence;
+
+        public bool GeometryCompleted { get; private set; }
+
+        /// <summary>0 while no completed geometry exists.</summary>
+        public long CompletedGeometryGeneration { get; private set; }
+
+        public int SlotCount { get { return _slots.Length; } }
+
+        public int OccupiedSlotCount
+        {
+            get
+            {
+                int n = 0;
+                for (int i = 0; i < _slots.Length; i++) if (_slots[i].Occupied) n++;
+                return n;
+            }
+        }
+
+        public SurfaceColliderCacheSlot GetSlot(int index) { return _slots[index]; }
+
+        /// <summary>Initialize / refit / dispose / start of a geometry pass: revokes every publication.</summary>
+        public void Invalidate()
+        {
+            GeometryCompleted = false;
+            CompletedGeometryGeneration = 0;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                _slots[i].Occupied = false;
+                _slots[i].Count = 0;
+                _slots[i].SlotRevision++;
+            }
+        }
+
+        /// <summary>Call only after every entry of the geometry pass has been resolved.</summary>
+        public void CompleteGeometry()
+        {
+            Invalidate();
+            CompletedGeometryGeneration = ++_completedGeometrySequence;
+            GeometryCompleted = true;
+        }
+
+        public SurfaceCacheLookup Acquire(SurfaceColliderCacheKey key, int initGeneration, out int slotIndex)
+        {
+            slotIndex = -1;
+            if (!GeometryCompleted) return SurfaceCacheLookup.GeometryIncomplete;
+
+            int free = -1;
+            for (int i = 0; i < _slots.Length; i++)
+            {
+                if (!_slots[i].Occupied)
+                {
+                    if (free < 0) free = i;
+                    continue;
+                }
+                if (_slots[i].InitGeneration == initGeneration &&
+                    _slots[i].CompletedGeometryGeneration == CompletedGeometryGeneration &&
+                    _slots[i].Key.Equals(key))
+                {
+                    slotIndex = i;
+                    return SurfaceCacheLookup.Hit;
+                }
+            }
+            if (free < 0) return SurfaceCacheLookup.Overflow;
+
+            _slots[free].Key = key;
+            _slots[free].InitGeneration = initGeneration;
+            _slots[free].CompletedGeometryGeneration = CompletedGeometryGeneration;
+            _slots[free].Count = 0;
+            _slots[free].SlotRevision++;
+            slotIndex = free;
+            return SurfaceCacheLookup.AllocatedNew;
+        }
+
+        /// <summary>Publishes a slot returned as <see cref="SurfaceCacheLookup.AllocatedNew"/> once it is fully built.</summary>
+        public void Commit(int slotIndex, int count)
+        {
+            _slots[slotIndex].Count = count;
+            _slots[slotIndex].Occupied = true;
+        }
+
+        public SurfacePublicationToken CreateSharedToken(int slotIndex)
+        {
+            return new SurfacePublicationToken
+            {
+                IsPublished = _slots[slotIndex].Occupied,
+                IsShared = true,
+                InitGeneration = _slots[slotIndex].InitGeneration,
+                CompletedGeometryGeneration = _slots[slotIndex].CompletedGeometryGeneration,
+                SlotIndex = slotIndex,
+                SlotRevision = _slots[slotIndex].SlotRevision
+            };
+        }
+
+        public SurfacePublicationToken CreatePrivateToken(int initGeneration)
+        {
+            return new SurfacePublicationToken
+            {
+                IsPublished = GeometryCompleted,
+                IsShared = false,
+                InitGeneration = initGeneration,
+                CompletedGeometryGeneration = CompletedGeometryGeneration,
+                SlotIndex = -1
+            };
+        }
+
+        public bool IsPublicationValid(SurfacePublicationToken token, bool poolInitialized, int poolInitGeneration)
+        {
+            if (!token.IsPublished || !poolInitialized || !GeometryCompleted) return false;
+            if (token.InitGeneration != poolInitGeneration ||
+                token.CompletedGeometryGeneration != CompletedGeometryGeneration)
+            {
+                return false;
+            }
+            if (!token.IsShared) return true;
+            return token.SlotIndex >= 0 && token.SlotIndex < _slots.Length
+                && _slots[token.SlotIndex].Occupied
+                && _slots[token.SlotIndex].SlotRevision == token.SlotRevision;
         }
     }
 

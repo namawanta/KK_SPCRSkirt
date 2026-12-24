@@ -22,6 +22,8 @@
   "cfg.debug.p2b.desc": "Pre-enumerate active colliders into compact point/edge-surface lists per execution (P-2b).",
   "cfg.debug.p3a.name": "Skip Unused Surface Build (P-3a)",
   "cfg.debug.p3a.desc": "Skip building and copying Layer 2 surface colliders for groups that have no operational Layer 2 consumer (P-3a).",
+  "cfg.debug.p3b.name": "Share Surface Collider Cache (P-3b)",
+  "cfg.debug.p3b.desc": "Share one Layer 2 surface collider build among groups of the same character whose effective collider settings are identical (P-3b).",
   "cfg.debug.drawLines.name": "Draw Debug Lines",
   "cfg.debug.drawLines.desc": "Draw constraint and collider wireframes for the selected character.",
 
@@ -397,6 +399,7 @@
   "debug.deform.restActive": "Rest / Active",
   "debug.deform.settledSusp": "Settled / Susp",
   "debug.deform.p3a": "Skip Unused Surface Build (P-3a)",
+  "debug.deform.p3b": "Share Surface Collider Cache (P-3b)",
   "debug.log.title": "Debug Draw & Log",
   "debug.log.dumpBtn": "Dump Skirt & Collider Info to Log",
   "debug.groups.title": "Active Groups on Target",

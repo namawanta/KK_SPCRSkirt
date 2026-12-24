@@ -19,9 +19,16 @@ namespace SPCRSkirt.Collider
     public class ColliderBridge
     {
         private CharacterColliderPool _pool;
-        private SurfaceColliderInfo[] _surfaceColliders = new SurfaceColliderInfo[0];
-        private bool[] _surfaceColliderIsLimb = new bool[0];
-        private int _surfaceColliderCount;
+
+        // 私有バッファ: このインスタンスだけが書き込む（P-3b OFF / 共有スロット溢れ）。
+        private SurfaceColliderInfo[] _privateSurfaceColliders = new SurfaceColliderInfo[0];
+        private bool[] _privateSurfaceColliderIsLimb = new bool[0];
+
+        // 公開読取参照: 私有バッファまたはプールの確定済み共有スロットを指す。ここを経由した書き込みは禁止。
+        private SurfaceColliderInfo[] _publishedSurfaceColliders;
+        private bool[] _publishedSurfaceColliderIsLimb;
+        private int _publishedSurfaceColliderCount;
+        private SurfacePublicationToken _publishedToken;
 
         // Only the owning character's pool may supply these bits. External hands stay unmarked.
         internal static int SelfHandBit(BodyColliderPartMask part)
@@ -37,14 +44,27 @@ namespace SPCRSkirt.Collider
         public int BridgedCount => _pool != null ? _pool.EntryCount : 0;
         public string LastFitSummary => _pool != null ? _pool.LastFitSummary : string.Empty;
 
-        /// <summary>第 2 層（メッシュ変形）用コライダー配列（自グループ有効部位のみ）。</summary>
-        public SurfaceColliderInfo[] SurfaceColliders => _surfaceColliders;
-
-        /// <summary>各 SurfaceCollider が肢体（OuterPusher or 脚部）か。</summary>
-        public bool[] SurfaceColliderIsLimb => _surfaceColliderIsLimb;
-
-        /// <summary>現在有効な第 2 層コライダーの数。</summary>
-        public int SurfaceColliderCount => _surfaceColliderCount;
+        /// <summary>
+        /// 第 2 層（メッシュ変形）用コライダー（自グループ有効部位のみ）を同一スナップショットとして一括取得する。
+        /// プール破棄・再初期化・再フィット・次の姿勢更新・共有スロット再利用のいずれかで失効していれば
+        /// false を返し、旧値を一切見せない。true かつ 0 件は「有効部位なし」の正常な公開結果。
+        /// 返した配列は読み取り専用で、次の同期・姿勢更新を越えて保持してはならない。
+        /// </summary>
+        public bool TryGetPublishedSurfaceColliders(
+            out SurfaceColliderInfo[] colliders, out bool[] isLimb, out int count)
+        {
+            if (_pool != null && _pool.IsPublicationValid(_publishedToken))
+            {
+                colliders = _publishedSurfaceColliders;
+                isLimb = _publishedSurfaceColliderIsLimb;
+                count = _publishedSurfaceColliderCount;
+                return true;
+            }
+            colliders = null;
+            isLimb = null;
+            count = 0;
+            return false;
+        }
 
         /// <summary>
         /// 共有プールへの参照を設定する。プロキシ配列はプール側（全インスタンス共通）。
@@ -52,7 +72,8 @@ namespace SPCRSkirt.Collider
         public void AttachPool(CharacterColliderPool pool)
         {
             _pool = pool;
-            EnsureSurfaceCapacity();
+            ClearPublication();
+            EnsurePrivateCapacity();
         }
 
         /// <summary>
@@ -73,32 +94,32 @@ namespace SPCRSkirt.Collider
             // P-3a: without a consumer, publish an empty set before anything is searched or built.
             bool buildSurface = SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(
                 SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild, hasSurfaceConsumer);
-            if (!buildSurface) _surfaceColliderCount = 0;
-            EnsureSurfaceCapacity();
+            ClearPublication();
 
             float collisionScale = controller.CurrentCollisionScale;
+            SurfaceColliderSyncResult result;
             _pool.SyncToInstance(
                 controller, config, groupMask,
                 groupEnableSurfaceDeform, useHandArmOuterPusher,
-                collisionScale, buildSurface, ref timing, out int surfaceCount);
-            if (!buildSurface) return;
+                collisionScale, buildSurface, SkirtPipelineDiagnostics.ShareSurfaceColliderCache,
+                ref timing, out result);
+            // 未公開 = 消費者なし（P-3a）またはジオメトリ未完了（N09）。公開参照は空のまま残す。
+            if (!result.Token.IsPublished) return;
+
+            if (result.Token.IsShared)
+            {
+                Publish(result.Colliders, result.IsLimb, result.Count, result.Token);
+                return;
+            }
 
             bool record = SkirtPipelineDiagnostics.Enabled;
             long mark = record ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
 
-            // 自グループ有効部位（第 2 層）だけをローカル配列へ複製する。
-            var poolSurface = _pool.SurfaceColliders;
-            var poolLimb = _pool.SurfaceColliderIsLimb;
-            int copy = surfaceCount;
-            if (copy > poolSurface.Length) copy = poolSurface.Length;
-            if (copy > _surfaceColliders.Length) copy = _surfaceColliders.Length;
-
-            for (int i = 0; i < copy; i++)
-            {
-                _surfaceColliders[i] = poolSurface[i];
-                _surfaceColliderIsLimb[i] = poolLimb != null && i < poolLimb.Length && poolLimb[i];
-            }
-            _surfaceColliderCount = copy;
+            // プールの作業配列は次のグループの構築で上書きされるため、私有バッファへ複写してから公開する。
+            EnsurePrivateCapacity();
+            System.Array.Copy(result.Colliders, _privateSurfaceColliders, result.Count);
+            System.Array.Copy(result.IsLimb, _privateSurfaceColliderIsLimb, result.Count);
+            Publish(_privateSurfaceColliders, _privateSurfaceColliderIsLimb, result.Count, result.Token);
 
             if (record)
             {
@@ -107,13 +128,27 @@ namespace SPCRSkirt.Collider
             }
         }
 
-        private void EnsureSurfaceCapacity()
+        private void Publish(
+            SurfaceColliderInfo[] colliders, bool[] isLimb, int count, SurfacePublicationToken token)
+        {
+            _publishedSurfaceColliders = colliders;
+            _publishedSurfaceColliderIsLimb = isLimb;
+            _publishedSurfaceColliderCount = count;
+            _publishedToken = token;
+        }
+
+        private void ClearPublication()
+        {
+            Publish(null, null, 0, default(SurfacePublicationToken));
+        }
+
+        private void EnsurePrivateCapacity()
         {
             int needed = _pool != null ? _pool.EntryCount : 0;
-            if (_surfaceColliders.Length != needed)
+            if (_privateSurfaceColliders.Length != needed)
             {
-                _surfaceColliders = new SurfaceColliderInfo[needed];
-                _surfaceColliderIsLimb = new bool[needed];
+                _privateSurfaceColliders = new SurfaceColliderInfo[needed];
+                _privateSurfaceColliderIsLimb = new bool[needed];
             }
         }
 
@@ -288,9 +323,9 @@ namespace SPCRSkirt.Collider
         {
             // プールは SpcrSkirtCharaController が所有するため、ここでは破棄しない。
             _pool = null;
-            _surfaceColliderCount = 0;
-            _surfaceColliders = new SurfaceColliderInfo[0];
-            _surfaceColliderIsLimb = new bool[0];
+            ClearPublication();
+            _privateSurfaceColliders = new SurfaceColliderInfo[0];
+            _privateSurfaceColliderIsLimb = new bool[0];
         }
     }
 }

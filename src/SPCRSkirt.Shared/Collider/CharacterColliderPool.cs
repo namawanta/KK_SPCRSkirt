@@ -10,6 +10,19 @@ using UnityEngine;
 namespace SPCRSkirt.Collider
 {
     /// <summary>
+    /// 1 回の <see cref="CharacterColliderPool.SyncToInstance"/> が返す第 2 層コライダーの構築結果。
+    /// 共有トークンなら確定済みスロット配列をそのまま公開参照にできる。
+    /// 私有トークンならプールの作業配列なので、呼び出し側は必ず自分の私有バッファへ複写する。
+    /// </summary>
+    internal struct SurfaceColliderSyncResult
+    {
+        public SurfaceColliderInfo[] Colliders;
+        public bool[] IsLimb;
+        public int Count;
+        public SurfacePublicationToken Token;
+    }
+
+    /// <summary>
     /// キャラ単位の共有コライダープール。
     ///
     /// 契約（全登録 + Enabled 切替）:
@@ -96,17 +109,32 @@ namespace SPCRSkirt.Collider
         public int SharedLimbOuterPusherCount => _sharedLimbOuterPusherCount;
         public bool IsSharedLimbBuilt => _sharedLimbBuiltKey.FrameCount >= 0 && _sharedLimbColliders.Length > 0;
 
-        private SurfaceColliderInfo[] _surfaceColliders = new SurfaceColliderInfo[0];
-        private bool[] _surfaceColliderIsLimb = new bool[0];
+        private static readonly bool[] EmptySurfaceColliderIsLimb = new bool[0];
 
-        /// <summary>第 2 層（メッシュ変形）用コライダー配列（全部位分・未使用はゼロ）。</summary>
-        public SurfaceColliderInfo[] SurfaceColliders => _surfaceColliders;
+        // 私有経路（P-3b OFF / 溢れ）の作業配列。次の構築で上書きされるため公開参照にはしない。
+        private SurfaceColliderInfo[] _surfaceColliders = EmptySurfaceColliders;
+        private bool[] _surfaceColliderIsLimb = EmptySurfaceColliderIsLimb;
 
-        /// <summary>各 SurfaceCollider が肢体（OuterPusher or Thigh 系）か。</summary>
-        public bool[] SurfaceColliderIsLimb => _surfaceColliderIsLimb;
+        // P-3b: 確定専用の共有スロット配列（初期化時に事前確保）。世代・スロット版は _surfaceCache が管理する。
+        private readonly SurfaceColliderCacheState _surfaceCache = new SurfaceColliderCacheState();
+        private readonly SurfaceColliderInfo[][] _sharedSurfaceColliders =
+            new SurfaceColliderInfo[SurfaceColliderCacheState.DefaultSharedSurfaceCacheSlots][];
+        private readonly bool[][] _sharedSurfaceColliderIsLimb =
+            new bool[SurfaceColliderCacheState.DefaultSharedSurfaceCacheSlots][];
 
-        /// <summary>現在有効な第 2 層コライダーの数。</summary>
+        /// <summary>直近に構築した第 2 層コライダーの数（診断表示用）。</summary>
         public int SurfaceColliderCount { get; private set; }
+
+        /// <summary>現在の形状仕様で <see cref="TickGeometry(ChaControl, SPCRSkirtConfig)"/> が全件完走済みか。</summary>
+        public bool GeometryCompleted => _surfaceCache.GeometryCompleted;
+
+        /// <summary>完了済みジオメトリ世代（単調増加、0 = 無効）。</summary>
+        public long CompletedGeometryGeneration => _surfaceCache.CompletedGeometryGeneration;
+
+        internal bool IsPublicationValid(SurfacePublicationToken token)
+        {
+            return _surfaceCache.IsPublicationValid(token, IsInitialized, InitGeneration);
+        }
 
         /// <summary>
         /// プールを初期化する。静的インデックス順で最大 23 部位のプロキシを生成する。
@@ -178,6 +206,9 @@ namespace SPCRSkirt.Collider
         {
             if (!IsInitialized || chaControl == null) return;
 
+            // N09: 形状仕様だけが新しく座標・半径は旧値のままになるため、次の TickGeometry 完走まで公開を失効させる。
+            _surfaceCache.Invalidate();
+
             var specs = BodyMeshColliderFitter.FitFromBodyMesh(chaControl, config, out string summary);
             LastFitSummary = summary ?? string.Empty;
 
@@ -223,6 +254,9 @@ namespace SPCRSkirt.Collider
         internal void TickGeometry(ChaControl chaControl, SPCRSkirtConfig config, int frameCount)
         {
             if (!IsInitialized || config == null) return;
+
+            // N09: 途中で例外が出た場合に、混在した座標を完了済みとして公開しない。
+            _surfaceCache.Invalidate();
 
             var colliderConfig = config.Colliders;
             for (int i = 0; i < _entries.Count; i++)
@@ -271,6 +305,7 @@ namespace SPCRSkirt.Collider
             LastTickFrame = frameCount;
             _lastTickKey = new PoolGeometryFreshnessKey(frameCount, InitGeneration, FitGeneration);
             InvalidateSharedLimbSlice();
+            _surfaceCache.CompleteGeometry();
         }
 
         public void InvalidateSharedLimbSlice()
@@ -385,8 +420,10 @@ namespace SPCRSkirt.Collider
         /// 解決済みジオメトリを各インスタンスの <c>Controller</c> へ配布するだけ。
         /// <paramref name="buildSurface"/> が false（P-3a：消費者なし）の場合も L1 配布は行い、
         /// 第 2 層の構築だけを省略する（プール側の配列・件数は書き換えない）。
+        /// ジオメトリ未完了時も L1 配布は行うが、<paramref name="result"/> は未公開のまま返す。
+        /// <paramref name="shareSurfaceCache"/> が true（P-3b）なら同一キーの結果を共有スロットから返す。
         /// </summary>
-        public void SyncToInstance(
+        internal void SyncToInstance(
             SPCRJointDynamicsController controller,
             SPCRSkirtConfig config,
             BodyColliderPartMask groupMask,
@@ -394,10 +431,11 @@ namespace SPCRSkirt.Collider
             bool useHandArmOuterPusher,
             float collisionScale,
             bool buildSurface,
+            bool shareSurfaceCache,
             ref Layer2ColliderSyncTiming timing,
-            out int surfaceColliderCount)
+            out SurfaceColliderSyncResult result)
         {
-            surfaceColliderCount = 0;
+            result = default(SurfaceColliderSyncResult);
             if (controller == null || config == null) return;
 
             bool record = SkirtPipelineDiagnostics.Enabled;
@@ -444,25 +482,58 @@ namespace SPCRSkirt.Collider
                 mark = now;
             }
 
-            if (!buildSurface) return;
+            if (!buildSurface || !_surfaceCache.GeometryCompleted) return;
 
-            surfaceColliderCount = BuildSurfaceColliders(
-                groupMask, disabledParts, globalL2, groupEnableSurfaceDeform,
-                useHandArmOuterPusher, collisionScale);
-            SurfaceColliderCount = surfaceColliderCount;
-
-            if (record)
+            int slot = -1;
+            var lookup = SurfaceCacheLookup.Overflow;
+            if (shareSurfaceCache)
             {
-                timing.SurfaceBuild += System.Diagnostics.Stopwatch.GetTimestamp() - mark;
-                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceBuildCount);
+                var key = new SurfaceColliderCacheKey(
+                    (ulong)groupMask, (ulong)disabledParts,
+                    globalL2, groupEnableSurfaceDeform, useHandArmOuterPusher,
+                    FloatIntUnion.FloatToInt32Bits(collisionScale));
+                lookup = _surfaceCache.Acquire(key, InitGeneration, out slot);
+                if (record && lookup == SurfaceCacheLookup.Overflow)
+                {
+                    SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SharedCacheOverflows);
+                }
             }
+
+            if (lookup == SurfaceCacheLookup.Hit)
+            {
+                result.Colliders = _sharedSurfaceColliders[slot];
+                result.IsLimb = _sharedSurfaceColliderIsLimb[slot];
+                result.Count = _surfaceCache.GetSlot(slot).Count;
+                result.Token = _surfaceCache.CreateSharedToken(slot);
+                if (record) SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SharedCacheHits);
+            }
+            else
+            {
+                bool shared = lookup == SurfaceCacheLookup.AllocatedNew;
+                result.Colliders = shared ? _sharedSurfaceColliders[slot] : _surfaceColliders;
+                result.IsLimb = shared ? _sharedSurfaceColliderIsLimb[slot] : _surfaceColliderIsLimb;
+                result.Count = BuildSurfaceCollidersInto(
+                    result.Colliders, result.IsLimb,
+                    groupMask, disabledParts, globalL2, groupEnableSurfaceDeform,
+                    useHandArmOuterPusher, collisionScale);
+                if (shared) _surfaceCache.Commit(slot, result.Count);
+                result.Token = shared
+                    ? _surfaceCache.CreateSharedToken(slot)
+                    : _surfaceCache.CreatePrivateToken(InitGeneration);
+                if (record) SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceBuildCount);
+            }
+            SurfaceColliderCount = result.Count;
+
+            if (record) timing.SurfaceBuild += System.Diagnostics.Stopwatch.GetTimestamp() - mark;
         }
 
         /// <summary>
-        /// 第 2 層用コライダー配列を自グループ有効部位のみで再構築する。
+        /// 第 2 層用コライダーを自グループ有効部位のみで <paramref name="colliders"/> へ構築する。
         /// 床（Floor）部位は第 2 層には使わないため除外する。
         /// </summary>
-        private int BuildSurfaceColliders(
+        private int BuildSurfaceCollidersInto(
+            SurfaceColliderInfo[] colliders,
+            bool[] isLimb,
             BodyColliderPartMask groupMask,
             BodyColliderPartMask disabledParts,
             bool globalL2,
@@ -470,7 +541,6 @@ namespace SPCRSkirt.Collider
             bool useHandArmOuterPusher,
             float collisionScale)
         {
-            EnsureSurfaceCapacity();
             int count = 0;
 
             for (int i = 0; i < _entries.Count; i++)
@@ -491,7 +561,7 @@ namespace SPCRSkirt.Collider
                 bool activeInLayer2 = state.Layer2OuterPusherEnabled || state.Layer1Enabled;
                 if (!activeInLayer2) continue;
 
-                WriteSurfaceCollider(entry, state.TreatAsOuterPusher, collisionScale, ref count);
+                WriteSurfaceCollider(colliders, isLimb, entry, state.TreatAsOuterPusher, collisionScale, ref count);
             }
 
             return count;
@@ -528,12 +598,14 @@ namespace SPCRSkirt.Collider
             return info;
         }
 
-        private void WriteSurfaceCollider(Entry entry, bool treatAsOuterPusher, float collisionScale, ref int writeIndex)
+        private static void WriteSurfaceCollider(
+            SurfaceColliderInfo[] colliders, bool[] isLimb,
+            Entry entry, bool treatAsOuterPusher, float collisionScale, ref int writeIndex)
         {
-            if (writeIndex >= _surfaceColliders.Length) return;
+            if (writeIndex >= colliders.Length) return;
 
-            _surfaceColliders[writeIndex] = BuildSurfaceColliderInfo(entry, treatAsOuterPusher, collisionScale);
-            _surfaceColliderIsLimb[writeIndex] =
+            colliders[writeIndex] = BuildSurfaceColliderInfo(entry, treatAsOuterPusher, collisionScale);
+            isLimb[writeIndex] =
                 treatAsOuterPusher ||
                 entry.Part == BodyColliderPartMask.ThighL ||
                 entry.Part == BodyColliderPartMask.ThighR ||
@@ -550,13 +622,19 @@ namespace SPCRSkirt.Collider
                 _surfaceColliders = new SurfaceColliderInfo[needed];
                 _surfaceColliderIsLimb = new bool[needed];
             }
+            for (int i = 0; i < _sharedSurfaceColliders.Length; i++)
+            {
+                if (_sharedSurfaceColliders[i] != null && _sharedSurfaceColliders[i].Length == needed) continue;
+                _sharedSurfaceColliders[i] = new SurfaceColliderInfo[needed];
+                _sharedSurfaceColliderIsLimb[i] = new bool[needed];
+            }
         }
 
         /// <summary>診断情報を追記する。</summary>
         public void AppendDiagnostics(StringBuilder sb, SPCRSkirtConfig config)
         {
             if (sb == null) return;
-            sb.AppendLine($"    CharacterColliderPool: Entries={_entries.Count} SurfaceCount={SurfaceColliderCount} Summary=\"{LastFitSummary}\"");
+            sb.AppendLine($"    CharacterColliderPool: Entries={_entries.Count} SurfaceCount={SurfaceColliderCount} GeometryGen={CompletedGeometryGeneration} SharedSlots={_surfaceCache.OccupiedSlotCount}/{_surfaceCache.SlotCount} Summary=\"{LastFitSummary}\"");
             for (int i = 0; i < _entries.Count; i++)
             {
                 var e = _entries[i];
@@ -572,11 +650,17 @@ namespace SPCRSkirt.Collider
 
         private void DisposeCore(bool notifyManager)
         {
+            _surfaceCache.Invalidate();
             _entries.Clear();
             AllProxies = new SPCRJointDynamicsCollider[0];
             SurfaceColliderCount = 0;
-            _surfaceColliders = new SurfaceColliderInfo[0];
-            _surfaceColliderIsLimb = new bool[0];
+            _surfaceColliders = EmptySurfaceColliders;
+            _surfaceColliderIsLimb = EmptySurfaceColliderIsLimb;
+            for (int i = 0; i < _sharedSurfaceColliders.Length; i++)
+            {
+                _sharedSurfaceColliders[i] = EmptySurfaceColliders;
+                _sharedSurfaceColliderIsLimb[i] = EmptySurfaceColliderIsLimb;
+            }
             _sharedLimbColliders = EmptySurfaceColliders;
             InvalidateSharedLimbSlice();
             LastTickFrame = -1;

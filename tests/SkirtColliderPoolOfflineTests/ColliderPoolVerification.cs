@@ -1,0 +1,677 @@
+using System;
+using System.Collections.Generic;
+using SPCR;
+using SPCRSkirt.Collider;
+using SPCRSkirt.Core;
+using SPCRSkirt.Deform;
+using UnityEngine;
+
+namespace SPCRSkirt.ColliderPoolOfflineTests
+{
+    public sealed class PoolCheckResult
+    {
+        public string Name;
+        public bool Passed;
+        public string Detail;
+    }
+
+    /// <summary>
+    /// Wave 2B-B2 (P-3b / N09): drives the real CharacterColliderPool, ColliderBridge and
+    /// SkirtSurfaceDeformManager. Configurations are named "P3aP3b" (00 / 10 / 01 / 11).
+    /// </summary>
+    public static class ColliderPoolVerification
+    {
+        public const int ExpectedCheckCount = 14;
+
+        private static readonly string[] Configurations = { "00", "10", "01", "11" };
+
+        public static PoolCheckResult[] RunAll()
+        {
+            var results = new List<PoolCheckResult>();
+            Run(results, "ae5-p3b-real-shared-slot-reuse", SharedSlotReuse);
+            Run(results, "ae5-p3b-real-one-ulp-and-signed-zero-not-shared", OneBitScaleNotShared);
+            Run(results, "ae5-p3b-real-overflow-keeps-existing-readers", OverflowKeepsReaders);
+            Run(results, "ae5-p3b-real-slot-recycling-revokes-old-readers", SlotRecyclingRevokesReaders);
+            Run(results, "ae5-p3b-real-refit-blocks-publication", RefitBlocksPublication);
+            Run(results, "ae5-p3b-real-partial-tick-blocks-publication", PartialTickBlocksPublication);
+            Run(results, "ae5-p3b-real-reinit-dispose-attach-revoke", LifecycleRevokes);
+            Run(results, "ae5-p3b-real-manager-resync-before-consumption", ManagerResync);
+            Run(results, "ae5-p3b-real-manager-resync-not-double-timed", ManagerResyncTiming);
+            Run(results, "ae5-p3b-real-manager-resync-guards", ManagerResyncGuards);
+            Run(results, "ae5-p3b-real-four-config-equivalence-forward", delegate { return FourConfigurations(false); });
+            Run(results, "ae5-p3b-real-four-config-equivalence-reverse", delegate { return FourConfigurations(true); });
+            Run(results, "ae5-p3b-real-mid-frame-toggle-all-transitions", MidFrameToggles);
+            Run(results, "ae5-p3b-real-four-config-steady-256f-zero-gc", SteadyZeroGc);
+            return results.ToArray();
+        }
+
+        private static void Run(List<PoolCheckResult> results, string name, Func<string> body)
+        {
+            string failure;
+            try
+            {
+                Reset();
+                failure = body();
+            }
+            catch (Exception ex)
+            {
+                failure = ex.ToString();
+            }
+            finally
+            {
+                Reset();
+            }
+            results.Add(new PoolCheckResult { Name = name, Passed = failure == null, Detail = failure ?? "real pool/bridge/manager" });
+        }
+
+        private static void Reset()
+        {
+            SkirtSurfaceDeformManager.DestroyInstance();
+            for (int i = SpcrSkirtCharaController.AllControllers.Count - 1; i >= 0; i--)
+                SkirtSurfaceDeformManager.UnregisterCharacterSupplier(SpcrSkirtCharaController.AllControllers[i]);
+            SpcrSkirtCharaController.AllControllers.Clear();
+            BodyMeshColliderFitter.FitScale = 1f;
+            BodyMeshColliderFitter.Pose = Vector3.zero;
+            BodyMeshColliderFitter.ThrowAtIndex = -1;
+            SkirtPipelineDiagnostics.Enabled = false;
+            Configure("00");
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+
+        private static void Configure(string name)
+        {
+            SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild = name[0] == '1';
+            SkirtPipelineDiagnostics.ShareSurfaceColliderCache = name[1] == '1';
+        }
+
+        private static void StartRecording(int session)
+        {
+            SkirtPipelineDiagnostics.Enabled = true;
+            SkirtPipelineDiagnostics.Session = session;
+            SkirtLayer2Diagnostics.Recorder.ResetForSession(session, 0, 0, 0);
+        }
+
+        private static string Counters()
+        {
+            Layer2Counters c = SkirtLayer2Diagnostics.Recorder.Counters;
+            return c.SurfaceBuildCount + "/" + c.SurfaceCopyCount + "/" + c.SharedCacheHits + "/" + c.SharedCacheOverflows;
+        }
+
+        // ---------------------------------------------------------------- scene helpers
+
+        private static SpcrSkirtCharaController NewCharacter()
+        {
+            var controller = new SpcrSkirtCharaController();
+            controller.ColliderPool.Initialize(controller.ChaControl, controller.Config);
+            SpcrSkirtCharaController.AllControllers.Add(controller);
+            return controller;
+        }
+
+        private static SkirtSpcrInstance AddInstance(
+            SpcrSkirtCharaController c, float scale = 1f,
+            BodyColliderPartMask mask = BodyColliderPartMask.FullBodyPreset, bool outer = true, bool operational = true)
+        {
+            var inst = new SkirtSpcrInstance { Mask = mask, Outer = outer, Deformer = new SkirtMeshDeformer { Operational = operational } };
+            inst.Controller.CurrentCollisionScale = scale;
+            inst.Bridge.AttachPool(c.ColliderPool);
+            inst.Registration = SkirtSurfaceDeformManager.Register(
+                inst, inst.Deformer, inst.Bridge, inst.Controller, c.Config, c.ChaControl, 1);
+            c.Instances.Add(inst);
+            return inst;
+        }
+
+        private static void TickCharacter(SpcrSkirtCharaController c, bool reverse = false)
+        {
+            c.ColliderPool.TickGeometry(c.ChaControl, c.Config);
+            int n = c.Instances.Count;
+            for (int i = 0; i < n; i++) c.Instances[reverse ? n - 1 - i : i].SyncColliders(c.Config);
+        }
+
+        private static bool TryGet(SkirtSpcrInstance inst, out SurfaceColliderInfo[] colliders, out int count)
+        {
+            bool[] limb;
+            bool ok = inst.Bridge.TryGetPublishedSurfaceColliders(out colliders, out limb, out count);
+            if (ok ? colliders == null || limb == null || limb.Length != colliders.Length || count > colliders.Length
+                   : colliders != null || limb != null || count != 0)
+            {
+                throw new InvalidOperationException("inconsistent published snapshot");
+            }
+            return ok;
+        }
+
+        private static SurfaceColliderInfo[] Published(SkirtSpcrInstance inst)
+        {
+            SurfaceColliderInfo[] colliders;
+            int count;
+            return TryGet(inst, out colliders, out count) ? colliders : null;
+        }
+
+        private static SurfaceColliderInfo[] Copy(SurfaceColliderInfo[] source, int count)
+        {
+            var copy = new SurfaceColliderInfo[count];
+            Array.Copy(source, copy, count);
+            return copy;
+        }
+
+        private static SurfaceColliderInfo[] PublishedCopy(SkirtSpcrInstance inst)
+        {
+            SurfaceColliderInfo[] colliders;
+            int count;
+            return TryGet(inst, out colliders, out count) ? Copy(colliders, count) : new SurfaceColliderInfo[0];
+        }
+
+        private static bool Same(Vector3 a, Vector3 b)
+        {
+            return a.x == b.x && a.y == b.y && a.z == b.z; // exact: the stub's == is approximate like Unity's
+        }
+
+        private static bool Same(SurfaceColliderInfo[] a, SurfaceColliderInfo[] b)
+        {
+            if (a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++)
+            {
+                if (!Same(a[i].Head, b[i].Head) || !Same(a[i].Tail, b[i].Tail) || !Same(a[i].AxisDir, b[i].AxisDir) ||
+                    !Same(a[i].AabbMin, b[i].AabbMin) || !Same(a[i].AabbMax, b[i].AabbMax) ||
+                    a[i].LengthSq != b[i].LengthSq || a[i].RadiusHead != b[i].RadiusHead ||
+                    a[i].RadiusTail != b[i].RadiusTail || a[i].IsOuterPusher != b[i].IsOuterPusher)
+                {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        private static float NextUp(float value) { return BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(value) + 1); }
+
+        // ---------------------------------------------------------------- pool / bridge
+
+        private static string SharedSlotReuse()
+        {
+            Configure("11");
+            for (int groups = 2; groups <= 4; groups++)
+            {
+                var c = NewCharacter();
+                for (int i = 0; i < groups; i++) AddInstance(c);
+                StartRecording(groups);
+                TickCharacter(c);
+                if (Counters() != "1/0/" + (groups - 1) + "/0") return groups + " groups: " + Counters();
+                var first = Published(c.Instances[0]);
+                if (first == null) return "not published";
+                for (int i = 0; i < groups; i++)
+                {
+                    if (!ReferenceEquals(first, Published(c.Instances[i]))) return "array not shared";
+                    if (c.Instances[i].Controller.UpdateCalls != SkirtGroupLogic.BodyPartCount) return "L1 distribution skipped on a hit";
+                }
+                // Same-frame resync of an unchanged group is a hit and revokes nobody.
+                c.Instances[0].SyncColliders(c.Config);
+                if (Counters() != "1/0/" + groups + "/0" || !ReferenceEquals(first, Published(c.Instances[1]))) return "resync: " + Counters();
+            }
+            return null;
+        }
+
+        private static string OneBitScaleNotShared()
+        {
+            Configure("01");
+            var c = NewCharacter();
+            AddInstance(c, 1f);
+            AddInstance(c, NextUp(1f));
+            AddInstance(c, 0f);
+            AddInstance(c, -0f);
+            StartRecording(1);
+            TickCharacter(c);
+            if (Counters() != "4/0/0/0") return Counters();
+            for (int i = 0; i < 4; i++)
+                for (int k = i + 1; k < 4; k++)
+                    if (ReferenceEquals(Published(c.Instances[i]), Published(c.Instances[k]))) return "shared " + i + "," + k;
+            return null;
+        }
+
+        private static string OverflowKeepsReaders()
+        {
+            Configure("01");
+            var c = NewCharacter();
+            for (int i = 0; i < 6; i++) AddInstance(c, 1f - i * 0.1f);
+            c.ColliderPool.TickGeometry(c.ChaControl, c.Config);
+            StartRecording(1);
+            var before = new SurfaceColliderInfo[4][];
+            for (int i = 0; i < 4; i++)
+            {
+                c.Instances[i].SyncColliders(c.Config);
+                before[i] = PublishedCopy(c.Instances[i]);
+            }
+            c.Instances[4].SyncColliders(c.Config);
+            var fifth = PublishedCopy(c.Instances[4]);
+            c.Instances[5].SyncColliders(c.Config);
+            if (Counters() != "6/2/0/2") return Counters();
+            for (int i = 0; i < 4; i++)
+                if (!Same(before[i], PublishedCopy(c.Instances[i]))) return "slot reader " + i + " changed";
+            if (fifth.Length == 0 || !Same(fifth, PublishedCopy(c.Instances[4]))) return "fifth reader changed by the sixth";
+            for (int i = 0; i < 6; i++)
+                for (int k = i + 1; k < 6; k++)
+                    if (ReferenceEquals(Published(c.Instances[i]), Published(c.Instances[k]))) return "aliased " + i + "," + k;
+
+            // The overflow result equals what the unshared path builds.
+            Configure("00");
+            c.Instances[4].SyncColliders(c.Config);
+            return Same(fifth, PublishedCopy(c.Instances[4])) ? null : "overflow differs from the unshared build";
+        }
+
+        private static string SlotRecyclingRevokesReaders()
+        {
+            Configure("01");
+            var c = NewCharacter();
+            var old = AddInstance(c, 1f);
+            var other = AddInstance(c, 0.5f);
+            c.ColliderPool.TickGeometry(c.ChaControl, c.Config);
+            old.SyncColliders(c.Config);
+            var oldArray = Published(old);
+            if (oldArray == null) return "not published";
+
+            // Same-frame resync with another key takes a new slot; the first reader keeps its own.
+            var before = PublishedCopy(old);
+            other.SyncColliders(c.Config);
+            if (ReferenceEquals(Published(other), oldArray) || !Same(before, PublishedCopy(old))) return "same-frame resync";
+
+            // Next tick: the same physical slot is reused by the other key while "old" was not resynced.
+            c.ColliderPool.TickGeometry(c.ChaControl, c.Config);
+            if (Published(old) != null || Published(other) != null) return "tick did not revoke";
+            other.SyncColliders(c.Config);
+            if (!ReferenceEquals(Published(other), oldArray)) return "slot was not reused (test premise)";
+            if (Published(old) != null) return "stale reader sees the recycled slot";
+
+            // The unshared path is revoked by the same generation check.
+            Configure("00");
+            old.SyncColliders(c.Config);
+            if (Published(old) == null) return "private not published";
+            c.ColliderPool.TickGeometry(c.ChaControl, c.Config);
+            return Published(old) == null ? null : "private publication survived a tick";
+        }
+
+        private static string RefitBlocksPublication()
+        {
+            for (int n = 0; n < Configurations.Length; n++)
+            {
+                Configure(Configurations[n]);
+                BodyMeshColliderFitter.FitScale = 1f;
+                var c = NewCharacter();
+                var inst = AddInstance(c);
+                if (c.ColliderPool.GeometryCompleted) return "completed before the first tick";
+                inst.SyncColliders(c.Config);
+                if (Published(inst) != null) return "published before the first tick";
+                TickCharacter(c);
+                var before = PublishedCopy(inst);
+                long generation = c.ColliderPool.CompletedGeometryGeneration;
+                if (before.Length == 0 || generation <= 0) return "not published";
+
+                BodyMeshColliderFitter.FitScale = 2f;
+                c.ColliderPool.RefitInPlace(c.ChaControl, c.Config);
+                if (Published(inst) != null || c.ColliderPool.CompletedGeometryGeneration != 0) return "refit did not revoke";
+                int l1 = inst.Controller.UpdateCalls;
+                inst.SyncColliders(c.Config);
+                if (Published(inst) != null) return "old coordinates published after refit";
+                if (inst.Controller.UpdateCalls != l1 + SkirtGroupLogic.BodyPartCount) return "L1 distribution skipped";
+
+                TickCharacter(c);
+                var after = PublishedCopy(inst);
+                if (c.ColliderPool.CompletedGeometryGeneration <= generation) return "generation not increasing";
+                if (after.Length != before.Length || !(after[0].RadiusHead > before[0].RadiusHead * 1.9f)) return "new shape not published";
+            }
+            return null;
+        }
+
+        private static string PartialTickBlocksPublication()
+        {
+            Configure("11");
+            var c = NewCharacter();
+            var inst = AddInstance(c);
+            TickCharacter(c);
+            BodyMeshColliderFitter.ThrowAtIndex = 10;
+            bool threw = false;
+            try { c.ColliderPool.TickGeometry(c.ChaControl, c.Config); }
+            catch (InvalidOperationException) { threw = true; }
+            if (!threw || c.ColliderPool.GeometryCompleted || Published(inst) != null) return "partial tick stayed published";
+            inst.SyncColliders(c.Config);
+            if (Published(inst) != null) return "mixed geometry published";
+            BodyMeshColliderFitter.ThrowAtIndex = -1;
+            TickCharacter(c);
+            return Published(inst) != null ? null : "did not recover";
+        }
+
+        private static string LifecycleRevokes()
+        {
+            for (int n = 0; n < Configurations.Length; n++)
+            {
+                Configure(Configurations[n]);
+                var c = NewCharacter();
+                var inst = AddInstance(c);
+                TickCharacter(c);
+                if (Published(inst) == null) return "not published";
+                c.ColliderPool.Initialize(c.ChaControl, c.Config);
+                if (Published(inst) != null) return "re-initialize";
+                TickCharacter(c);
+                if (Published(inst) == null) return "not republished";
+                inst.Bridge.AttachPool(c.ColliderPool);
+                if (Published(inst) != null) return "attach";
+                TickCharacter(c);
+                c.ColliderPool.Dispose();
+                if (Published(inst) != null) return "pool dispose";
+                c.ColliderPool.Initialize(c.ChaControl, c.Config);
+                TickCharacter(c);
+                inst.Bridge.Dispose();
+                if (Published(inst) != null) return "bridge dispose";
+            }
+            return null;
+        }
+
+        // ---------------------------------------------------------------- manager
+
+        private static string ManagerResync()
+        {
+            for (int n = 0; n < Configurations.Length; n++)
+            {
+                Reset();
+                Configure(Configurations[n]);
+                var c = NewCharacter();
+                for (int i = 0; i < 3; i++) AddInstance(c, i == 2 ? 0.9f : 1f);
+                TickCharacter(c);
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                var stale = Copy(c.Instances[0].Deformer.SteppedColliders, c.Instances[0].Deformer.SteppedCount);
+
+                // The refit lands between the character sync and the manager tick.
+                BodyMeshColliderFitter.FitScale = 1.5f;
+                BodyMeshColliderFitter.Pose = new Vector3(3f, 0f, 0f);
+                TickCharacter(c);
+                c.ColliderPool.RefitInPlace(c.ChaControl, c.Config);
+                int calls = BodyMeshColliderFitter.GeometryCalls;
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                if (BodyMeshColliderFitter.GeometryCalls != calls + SkirtGroupLogic.BodyPartCount) return "geometry was not completed exactly once";
+
+                var resynced = new SurfaceColliderInfo[3][];
+                for (int i = 0; i < 3; i++)
+                {
+                    if (c.Instances[i].ResyncCalls != 1) return "resync calls " + c.Instances[i].ResyncCalls;
+                    resynced[i] = Copy(c.Instances[i].Deformer.SteppedColliders, c.Instances[i].Deformer.SteppedCount);
+                }
+                TickCharacter(c);
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                for (int i = 0; i < 3; i++)
+                {
+                    var expected = Copy(c.Instances[i].Deformer.SteppedColliders, c.Instances[i].Deformer.SteppedCount);
+                    if (expected.Length == 0 || !Same(expected, resynced[i])) return Configurations[n] + ": group " + i + " consumed stale data";
+                    if (c.Instances[i].ResyncCalls != 1) return "resync on the regular path";
+                }
+                if (Same(stale, resynced[0])) return "geometry did not change (test premise)";
+            }
+            return null;
+        }
+
+        private static string ManagerResyncTiming()
+        {
+            Configure("11");
+            var c = NewCharacter();
+            AddInstance(c);
+            AddInstance(c, 0.9f);
+            var r = SkirtLayer2Diagnostics.Recorder;
+            StartRecording(5);
+
+            // Control frame: the regular path is timed as chara sync.
+            r.BeginFrame(5);
+            TickCharacter(c);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            r.CommitFrame(5);
+            if (r.Summarize(Layer2Series.CharaColliderSync).MaxTicks <= 0) return "control frame not timed";
+
+            StartRecording(6);
+            r.BeginFrame(6);
+            c.ColliderPool.RefitInPlace(c.ChaControl, c.Config);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            r.CommitFrame(6);
+            long chara = r.Summarize(Layer2Series.CharaColliderSync).MaxTicks;
+            long manager = r.Summarize(Layer2Series.Manager).MaxTicks;
+            long total = r.Summarize(Layer2Series.L2Total).MaxTicks;
+            Layer2Breakdown b = r.Breakdown;
+            if (c.Instances[0].ResyncCalls != 1 || Counters() != "2/0/0/0") return "resync did not run: " + Counters();
+            if (chara != 0 || b.L1Distribute != 0 || b.SurfaceBuild != 0 || b.SurfaceCopy != 0) return "resync added to CharaColliderSync";
+            if (manager <= 0 || total != manager || b.BuildCache <= 0 || b.BuildCache > manager) return "manager interval does not own the resync";
+            return null;
+        }
+
+        private static string ManagerResyncGuards()
+        {
+            Configure("11");
+            var c = NewCharacter();
+            var paused = AddInstance(c, 1f, BodyColliderPartMask.FullBodyPreset, true, false);
+            c.ColliderPool.RefitInPlace(c.ChaControl, c.Config);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            if (paused.ResyncCalls != 0 || paused.Deformer.SteppedCount != 0) return "non-operational registration was resynced";
+
+            var active = AddInstance(c);
+            c.ChaControl.visibleAll = false;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            if (active.ResyncCalls != 0 || active.Deformer.SteppedCount != 0) return "hidden character was resynced";
+            c.ChaControl.visibleAll = true;
+
+            // Operational, but every body part is masked: an empty publication is valid and must not loop.
+            var masked = AddInstance(c, 1f, BodyColliderPartMask.None, false);
+            TickCharacter(c);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            SurfaceColliderInfo[] colliders;
+            int count;
+            if (!TryGet(masked, out colliders, out count) || count != 0 || masked.ResyncCalls != 0) return "empty publication treated as stale";
+
+            c.ColliderPool.Dispose();
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            return active.ResyncCalls == 0 && active.Deformer.SteppedCount == 0 ? null : "disposed pool still supplied colliders";
+        }
+
+        // ---------------------------------------------------------------- 00 / 10 / 01 / 11
+
+        private sealed class World
+        {
+            public SpcrSkirtCharaController A, B;
+            public readonly List<SkirtSpcrInstance> All = new List<SkirtSpcrInstance>();
+
+            public World()
+            {
+                A = NewCharacter();
+                AddInstance(A);                                                      // 0: K0
+                AddInstance(A);                                                      // 1: K0
+                AddInstance(A, 1f, BodyColliderPartMask.FullBodyPreset, true, false); // 2: no consumer, falls back to the outer=OFF key
+                AddInstance(A, NextUp(1f));                                          // 3: K0 + 1 bit
+                AddInstance(A, 1f, BodyColliderPartMask.LowerBodyPreset);            // 4: other mask
+                AddInstance(A, 1f, BodyColliderPartMask.FullBodyPreset, false);      // 5: outer OFF
+                AddInstance(A, 0.9f);                                                // 6
+                AddInstance(A, 0.8f);                                                // 7
+                AddInstance(A);                                                      // 8: K0 again
+                B = NewCharacter();
+                AddInstance(B);
+                AddInstance(B);
+                All.AddRange(A.Instances);
+                All.AddRange(B.Instances);
+            }
+
+            public void TickCharacters(bool reverse)
+            {
+                Pose(Vector3.zero);
+                TickCharacter(A, reverse);
+                Pose(new Vector3(10f, 0f, 0f));
+                TickCharacter(B, reverse);
+            }
+
+            private static void Pose(Vector3 p) { BodyMeshColliderFitter.Pose = p + new Vector3(0f, Time.frameCount * 0.01f, 0f); }
+        }
+
+        private sealed class Snapshot
+        {
+            public string Counters;
+            public int[] PublishedCount;
+            public SPCRJointDynamicsController.RuntimeParams[][] L1;
+            public int[] L1Calls;
+            public SurfaceColliderInfo[][] Stepped;
+            public int[] SteppedOuter;
+            public SurfaceColliderInfo[] LimbsA, LimbsB;
+            public int Resyncs;
+        }
+
+        private static Snapshot Capture(World w)
+        {
+            int n = w.All.Count;
+            var s = new Snapshot
+            {
+                PublishedCount = new int[n], L1 = new SPCRJointDynamicsController.RuntimeParams[n][], L1Calls = new int[n],
+                Stepped = new SurfaceColliderInfo[n][], SteppedOuter = new int[n],
+                LimbsA = Copy(w.A.ColliderPool.SharedLimbColliders, w.A.ColliderPool.SharedLimbColliderCount),
+                LimbsB = Copy(w.B.ColliderPool.SharedLimbColliders, w.B.ColliderPool.SharedLimbColliderCount)
+            };
+            for (int i = 0; i < n; i++)
+            {
+                var inst = w.All[i];
+                s.PublishedCount[i] = PublishedCopy(inst).Length;
+                s.L1[i] = (SPCRJointDynamicsController.RuntimeParams[])inst.Controller.Runtime.Clone();
+                s.L1Calls[i] = inst.Controller.UpdateCalls;
+                s.Resyncs += inst.ResyncCalls;
+                if (!inst.Deformer.Operational) continue;
+                s.Stepped[i] = Copy(inst.Deformer.SteppedColliders, inst.Deformer.SteppedCount);
+                s.SteppedOuter[i] = inst.Deformer.SteppedOuterCount;
+            }
+            return s;
+        }
+
+        private static string Compare(Snapshot expected, Snapshot actual)
+        {
+            if (!Same(expected.LimbsA, actual.LimbsA) || !Same(expected.LimbsB, actual.LimbsB) || expected.LimbsB.Length == 0) return "other-character limbs";
+            for (int i = 0; i < expected.L1.Length; i++)
+            {
+                if (expected.L1Calls[i] != actual.L1Calls[i]) return "L1 calls of group " + i;
+                for (int p = 0; p < expected.L1[i].Length; p++)
+                    if (!expected.L1[i][p].Equals(actual.L1[i][p]) || expected.L1[i][p].Radius <= 0f) return "L1 params of group " + i;
+                if ((expected.Stepped[i] == null) != (actual.Stepped[i] == null)) return "operational set";
+                if (expected.Stepped[i] == null) continue;
+                if (expected.Stepped[i].Length == 0 || !Same(expected.Stepped[i], actual.Stepped[i])) return "consumed colliders of group " + i;
+                if (expected.SteppedOuter[i] != actual.SteppedOuter[i]) return "outer boundary of group " + i;
+            }
+            return actual.Resyncs == 0 ? null : "unexpected resync on the regular path";
+        }
+
+        private static Snapshot RunWorld(string start, bool reverse, string midFrame)
+        {
+            Reset();
+            Time.frameCount = 100;
+            var w = new World();
+            Configure(start);
+            w.TickCharacters(reverse);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+
+            Time.frameCount++;
+            StartRecording(1);
+            w.TickCharacters(reverse);
+            string counters = Counters();
+            int idle = PublishedCopy(w.All[2]).Length;
+
+            // Consumer transitions inside the frame, each followed by the product's resync.
+            if (midFrame != null) Configure(midFrame);
+            var gained = w.All[2];
+            var lost = w.All[1];
+            if (reverse)
+            {
+                lost.Deformer.Operational = false;
+                lost.SyncColliders(w.A.Config);
+            }
+            gained.Deformer.Operational = true;
+            gained.SyncColliders(w.A.Config);
+            if (!reverse)
+            {
+                lost.Deformer.Operational = false;
+                lost.SyncColliders(w.A.Config);
+            }
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+
+            var s = Capture(w);
+            s.Counters = counters;
+            if (midFrame == null)
+            {
+                bool skip = start[0] == '1';
+                if ((idle > 0) == skip) throw new InvalidOperationException("idle group published " + idle);
+                if ((s.PublishedCount[1] > 0) == skip) throw new InvalidOperationException("lost consumer published " + s.PublishedCount[1]);
+            }
+            return s;
+        }
+
+        private static string FourConfigurations(bool reverse)
+        {
+            // build / copy / hit / overflow of the regular part of the frame (A: 9 groups, B: 2 groups).
+            string[] expectedCounters = { "11/11/0/0", "10/10/0/0", "7/2/4/2", "7/2/3/2" };
+            Snapshot baseline = null;
+            for (int n = 0; n < Configurations.Length; n++)
+            {
+                var s = RunWorld(Configurations[n], reverse, null);
+                if (s.Counters != expectedCounters[n]) return Configurations[n] + " counters " + s.Counters;
+                if (baseline == null) baseline = s;
+                string difference = Compare(baseline, s);
+                if (difference != null) return Configurations[n] + ": " + difference;
+            }
+            return null;
+        }
+
+        private static string MidFrameToggles()
+        {
+            var baseline = RunWorld("00", false, null);
+            for (int from = 0; from < Configurations.Length; from++)
+                for (int to = 0; to < Configurations.Length; to++)
+                {
+                    if (from == to) continue;
+                    string difference = Compare(baseline, RunWorld(Configurations[from], false, Configurations[to]));
+                    if (difference != null) return Configurations[from] + "->" + Configurations[to] + ": " + difference;
+                }
+            return null;
+        }
+
+        private static string SteadyZeroGc()
+        {
+            string[] expected = { "2816/2816/0/0", "2560/2560/0/0", "1792/512/1024/512", "1792/512/768/512" }; // 256 x per-frame
+            for (int n = 0; n < Configurations.Length; n++)
+            {
+                Reset();
+                Time.frameCount = 1000;
+                Configure(Configurations[n]);
+                var w = new World();
+                StartRecording(7);
+                var r = SkirtLayer2Diagnostics.Recorder;
+                for (int f = 0; f < 4; f++) Frame(w, r);
+                r.ResetForSession(7, 0, 0, 0);
+
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int f = 0; f < 256; f++) Frame(w, r);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+                if (allocated != 0) return Configurations[n] + " allocated " + allocated;
+                if (Counters() != expected[n]) return Configurations[n] + " counters " + Counters();
+            }
+
+            // The resync path must not allocate either.
+            Reset();
+            Configure("11");
+            var world = new World();
+            Frame(world, SkirtLayer2Diagnostics.Recorder);
+            Frame(world, SkirtLayer2Diagnostics.Recorder);
+            long resyncBytes = 0;
+            for (int f = 0; f < 16; f++)
+            {
+                world.A.ColliderPool.RefitInPlace(world.A.ChaControl, world.A.Config); // allocates in the body fit
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                if (f > 0) resyncBytes += GC.GetAllocatedBytesForCurrentThread() - before;
+            }
+            if (world.All[0].ResyncCalls != 16) return "resync calls " + world.All[0].ResyncCalls;
+            return resyncBytes == 0 ? null : "resync allocated " + resyncBytes;
+        }
+
+        private static void Frame(World w, Layer2DiagnosticsRecorder r)
+        {
+            Time.frameCount++;
+            r.BeginFrame(7);
+            w.TickCharacters(false);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            r.CommitFrame(7);
+        }
+    }
+}

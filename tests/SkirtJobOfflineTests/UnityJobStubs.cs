@@ -4,7 +4,7 @@ using Q = System.Numerics.Quaternion;
 
 namespace UnityEngine
 {
-    public class Transform
+    public partial class Transform
     {
         public string name = "offline_test";
         public Vector3 position, localPosition, localScale = Vector3.one;
@@ -20,6 +20,7 @@ namespace UnityEngine
     {
         public static int frameCount = 1;
         public static int captureFramerate;
+        public static float deltaTime = 1f / 60f;
         public static float unscaledTime => frameCount / 60f;
     }
 
@@ -185,7 +186,7 @@ namespace SPCR
 {
     using UnityEngine;
 
-    public class SPCRJointDynamicsCollider
+    public partial class SPCRJointDynamicsCollider
     {
         public enum ColliderForce { Off, Push, Pull }
         public bool isActiveAndEnabled = true;
@@ -213,7 +214,7 @@ namespace SPCR
         public int _Index;
     }
 
-    public class SPCRJointDynamicsController
+    public partial class SPCRJointDynamicsController
     {
         public enum ConstraintType
         {

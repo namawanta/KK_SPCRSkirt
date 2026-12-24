@@ -1,3 +1,5 @@
+extern alias PoolOffline;
+
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -385,6 +387,9 @@ internal static partial class Program
         public int SharedLimbBuildCalls;
         public int SurfaceBuildCalls;
         public Vector3 PoseOffset;
+        public readonly SurfaceColliderCacheState SurfaceCache = new SurfaceColliderCacheState(); // product core
+        private readonly SurfaceColliderInfo[][] _sharedSurface =
+            new SurfaceColliderInfo[SurfaceColliderCacheState.DefaultSharedSurfaceCacheSlots][];
 
         public Ae5RecordingPool()
         {
@@ -400,6 +405,7 @@ internal static partial class Program
                     BaseHeight = 0.16f
                 };
             }
+            for (int i = 0; i < _sharedSurface.Length; i++) _sharedSurface[i] = new SurfaceColliderInfo[ordered.Length];
         }
 
         public void Initialize(Ae5SceneManager manager, Ae5Character owner, SPCRSkirtConfig cfg)
@@ -417,6 +423,7 @@ internal static partial class Program
         public void RefitInPlace(float newBaseRadiusScale)
         {
             if (!IsInitialized) return;
+            SurfaceCache.Invalidate();
             for (int i = 0; i < Entries.Length; i++)
             {
                 Entries[i].BaseRadius = (0.04f + (i * 0.001f)) * newBaseRadiusScale;
@@ -429,6 +436,7 @@ internal static partial class Program
         {
             if (!IsInitialized || cfg == null) return;
             TickGeometryCalls++;
+            SurfaceCache.Invalidate();
             float globalRadiusScale = cfg.Colliders != null ? cfg.Colliders.GlobalRadiusScale : 1.0f;
             float globalRadiusOffset = cfg.Colliders != null ? cfg.Colliders.GlobalRadiusOffset : 0.0f;
             float globalLengthScale = cfg.Colliders != null ? cfg.Colliders.GlobalLengthScale : 1.0f;
@@ -452,6 +460,7 @@ internal static partial class Program
             LastTickFrame = frameCount;
             _lastTickKey = new PoolGeometryFreshnessKey(frameCount, InitGeneration, FitGeneration);
             InvalidateSharedLimbSlice();
+            SurfaceCache.CompleteGeometry();
         }
 
         public void InvalidateSharedLimbSlice()
@@ -549,17 +558,37 @@ internal static partial class Program
             bool effectiveUseOuter,
             float collisionScale,
             bool buildSurface,
+            bool shareSurfaceCache,
             bool[] l1EnabledOut,
             float[] l1RadiusOut,
             float[] l1HeightOut,
-            SurfaceColliderInfo[] bridgeSurfaceOut,
-            out int surfaceCount)
+            SurfaceColliderInfo[] privateSurface,
+            out SurfaceColliderInfo[] published,
+            out int surfaceCount,
+            out SurfacePublicationToken token)
         {
+            published = null;
+            surfaceCount = 0;
+            token = default(SurfacePublicationToken);
             BodyColliderPartMask disabled = cfg.Colliders != null
                 ? cfg.Colliders.DisabledParts
                 : BodyColliderPartMask.None;
             bool globalL2 = cfg.EnableSurfaceDeform;
             int sc = 0;
+
+            buildSurface &= SurfaceCache.GeometryCompleted;
+            int slot = -1;
+            var lookup = SurfaceCacheLookup.Overflow;
+            if (buildSurface && shareSurfaceCache)
+            {
+                lookup = SurfaceCache.Acquire(new SurfaceColliderCacheKey(
+                    (ulong)groupMask, (ulong)disabled, globalL2, effectiveGroupL2, effectiveUseOuter,
+                    FloatIntUnion.FloatToInt32Bits(collisionScale)), InitGeneration, out slot);
+                if (lookup == SurfaceCacheLookup.Overflow)
+                    SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SharedCacheOverflows);
+            }
+            bool build = buildSurface && lookup != SurfaceCacheLookup.Hit;
+            SurfaceColliderInfo[] target = slot >= 0 ? _sharedSurface[slot] : privateSurface;
 
             for (int i = 0; i < Entries.Length; i++)
             {
@@ -572,18 +601,27 @@ internal static partial class Program
                 l1RadiusOut[i] = e.WorldRadius;
                 l1HeightOut[i] = e.WorldHeight;
 
-                if (!buildSurface) continue;
+                if (!build) continue;
                 if (e.Part == BodyColliderPartMask.Floor) continue;
                 if (!usable) continue;
                 if (!st.Layer1Enabled && !st.Layer2OuterPusherEnabled) continue;
-                bridgeSurfaceOut[sc++] = BuildInfo(e, st.TreatAsOuterPusher, collisionScale);
+                target[sc++] = BuildInfo(e, st.TreatAsOuterPusher, collisionScale);
             }
-            surfaceCount = sc;
-            if (buildSurface)
+            if (!buildSurface) return;
+            if (build)
             {
                 SurfaceBuildCalls++;
                 SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceBuildCount);
+                if (slot >= 0) SurfaceCache.Commit(slot, sc);
             }
+            else
+            {
+                sc = SurfaceCache.GetSlot(slot).Count;
+                SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SharedCacheHits);
+            }
+            published = target;
+            surfaceCount = sc;
+            token = slot >= 0 ? SurfaceCache.CreateSharedToken(slot) : SurfaceCache.CreatePrivateToken(InitGeneration);
         }
 
         public void Dispose(Ae5SceneManager manager)
@@ -593,6 +631,7 @@ internal static partial class Program
 
         private void DisposeCore(Ae5SceneManager manager, bool notify)
         {
+            SurfaceCache.Invalidate();
             IsInitialized = false;
             _sharedLimbs = Empty;
             InvalidateSharedLimbSlice();
@@ -606,7 +645,6 @@ internal static partial class Program
     {
         public Ae5Instance Owner;
         public SkirtMeshDeformer Deformer;
-        public SurfaceColliderInfo[] OwnBridgeColliders;
         public SPCRSkirtConfig Config;
         public Ae5Character Character;
         public bool ForceResetResidual;
@@ -663,9 +701,13 @@ internal static partial class Program
         public readonly bool[] L1PartEnabled;
         public readonly float[] L1PartRadius;
         public readonly float[] L1PartHeight;
-        public readonly SurfaceColliderInfo[] BridgeSurface;
-        public int BridgeSurfaceCount;
+        private readonly SurfaceColliderInfo[] _privateSurface;
+        private SurfaceColliderInfo[] _publishedSurface;
+        private int _publishedSurfaceCount;
+        private SurfacePublicationToken _publishedToken;
         public bool SkipUnusedSurfaceBuild; // P-3a toggle (false = "00" baseline)
+        public bool ShareSurfaceCache; // P-3b toggle
+        public int ManagerResyncCalls;
         public int SurfaceCopyCalls;
 
         public readonly List<SkirtMeshDeformer> Deformers = new List<SkirtMeshDeformer>();
@@ -685,7 +727,28 @@ internal static partial class Program
             L1PartEnabled = new bool[partCount];
             L1PartRadius = new float[partCount];
             L1PartHeight = new float[partCount];
-            BridgeSurface = new SurfaceColliderInfo[partCount];
+            _privateSurface = new SurfaceColliderInfo[partCount];
+        }
+
+        // Mirrors ColliderBridge.TryGetPublishedSurfaceColliders.
+        public bool TryGetPublished(out SurfaceColliderInfo[] colliders, out int count)
+        {
+            bool ok = Pool != null &&
+                Pool.SurfaceCache.IsPublicationValid(_publishedToken, Pool.IsInitialized, Pool.InitGeneration);
+            colliders = ok ? _publishedSurface : null;
+            count = ok ? _publishedSurfaceCount : 0;
+            return ok;
+        }
+
+        public int BridgeSurfaceCount
+        {
+            get
+            {
+                SurfaceColliderInfo[] colliders;
+                int count;
+                TryGetPublished(out colliders, out count);
+                return count;
+            }
         }
 
         private int FindPartIndex(BodyColliderPartMask part)
@@ -706,9 +769,12 @@ internal static partial class Program
         public int CountBridgeOuterPushers()
         {
             int n = 0;
-            for (int i = 0; i < BridgeSurfaceCount; i++)
+            SurfaceColliderInfo[] colliders;
+            int count;
+            TryGetPublished(out colliders, out count);
+            for (int i = 0; i < count; i++)
             {
-                if (BridgeSurface[i].IsOuterPusher) n++;
+                if (colliders[i].IsOuterPusher) n++;
             }
             return n;
         }
@@ -1006,8 +1072,6 @@ internal static partial class Program
             // Mirrors ColliderBridge.SyncEveryFrame: clear the published set, distribute L1, then build/copy.
             bool buildSurface = SkirtLayer2Diagnostics.ShouldBuildSurfaceColliders(
                 SkipUnusedSurfaceBuild, SkirtLayer2Diagnostics.HasSurfaceColliderConsumer(res));
-            if (!buildSurface) BridgeSurfaceCount = 0;
-            int surfaceCount;
             Pool.SyncToInstance(
                 cfg ?? BaseConfig,
                 mask,
@@ -1015,14 +1079,16 @@ internal static partial class Program
                 res.EffectiveUseHandArmOuterPusher,
                 CollisionScale,
                 buildSurface,
+                ShareSurfaceCache,
                 L1PartEnabled,
                 L1PartRadius,
                 L1PartHeight,
-                BridgeSurface,
-                out surfaceCount);
-            if (buildSurface)
+                _privateSurface,
+                out _publishedSurface,
+                out _publishedSurfaceCount,
+                out _publishedToken);
+            if (_publishedToken.IsPublished && !_publishedToken.IsShared)
             {
-                BridgeSurfaceCount = surfaceCount;
                 SurfaceCopyCalls++;
                 SkirtLayer2Diagnostics.Recorder.Count(Layer2Counter.SurfaceCopyCount);
             }
@@ -1377,7 +1443,6 @@ internal static partial class Program
             {
                 Owner = owner,
                 Deformer = deformer,
-                OwnBridgeColliders = owner.BridgeSurface,
                 Config = owner.BaseConfig,
                 Character = cha,
                 Priority = priority,
@@ -1529,8 +1594,11 @@ internal static partial class Program
             return false;
         }
 
+        private int _frame;
+
         public void TickLateUpdate(int frameCount)
         {
+            _frame = frameCount;
             if (Registrations.Count == 0) return;
 
             for (int i = 0; i < Suppliers.Count; i++)
@@ -1673,10 +1741,19 @@ internal static partial class Program
         private void BuildRegistrationColliders(Ae5Registration reg)
         {
             Ae5Character ownCha = reg.Character;
-            SurfaceColliderInfo[] ownArr = reg.OwnBridgeColliders;
-            int ownCount = (ownArr != null && reg.Owner != null && IsCharacterVisible(ownCha))
-                ? reg.Owner.BridgeSurfaceCount
-                : 0;
+            SurfaceColliderInfo[] ownArr = null;
+            int ownCount = 0;
+            if (reg.Owner != null && IsCharacterVisible(ownCha) &&
+                !reg.Owner.TryGetPublished(out ownArr, out ownCount) &&
+                reg.IsActiveRegistration && reg.Deformer != null && reg.Config != null &&
+                reg.Owner.Pool != null && reg.Owner.Pool.IsInitialized &&
+                reg.Deformer.IsOperationalFor(reg.Config.EnableSurfaceDeform))
+            {
+                if (!reg.Owner.Pool.SurfaceCache.GeometryCompleted) reg.Owner.Pool.TickGeometry(reg.Config, _frame);
+                reg.Owner.ManagerResyncCalls++;
+                reg.Owner.SyncColliders(reg.Config);
+                reg.Owner.TryGetPublished(out ownArr, out ownCount);
+            }
 
             int needed = ownCount;
             for (int i = 0; i < Suppliers.Count; i++)
@@ -2821,6 +2898,7 @@ internal static partial class Program
         public Ae5CharaController CtrlB;
         public Ae5Instance Steady, Up, Down, Off, Unbuilt, QueueFull, Supplier;
         public Ae5Instance[] All;
+        public Ae5Instance[] ExtraKeys = new Ae5Instance[0]; // P-3b: consumers with pairwise different keys
         public SkinnedMeshRenderer SmrUp, SmrDown;
         private readonly List<SkinnedMeshRenderer> _smrs = new List<SkinnedMeshRenderer>();
         private readonly List<SkinnedMeshRenderer> _fillers = new List<SkinnedMeshRenderer>();
@@ -2834,7 +2912,16 @@ internal static partial class Program
             return inst;
         }
 
-        public void Build(bool skip)
+        public void SetToggles(bool skip, bool share)
+        {
+            for (int i = 0; i < All.Length; i++)
+            {
+                All[i].SkipUnusedSurfaceBuild = skip;
+                All[i].ShareSurfaceCache = share;
+            }
+        }
+
+        public void Build(bool skip, bool share = false, bool extraKeys = false)
         {
             CfgA = NewAe5Config("gSteady", true, true, true);
             string[] extra = { "gUp", "gDown", "gOff", "gUnbuilt", "gQueue" };
@@ -2858,7 +2945,25 @@ internal static partial class Program
             Up = NewInstance("gUp", 2, out SmrUp);
             Down = NewInstance("gDown", 2, out SmrDown);
             Off = NewInstance("gOff", 1, out smr);
-            CtrlA.RebuildNowDeferred(new[] { Steady, Up, Down, Off }, 800);
+            var initial = new List<Ae5Instance> { Steady, Up, Down, Off };
+            if (extraKeys)
+            {
+                float[] scales = { Ae5NextUp(1f), 0.9f, 0.8f, 0.7f };
+                ExtraKeys = new Ae5Instance[scales.Length];
+                for (int i = 0; i < scales.Length; i++)
+                {
+                    string id = "gKey" + i;
+                    CfgA.Groups.Add(new PhysicsGroupConfig
+                    {
+                        GroupId = id, EnableSurfaceDeform = true, UseHandArmOuterPusher = true,
+                        ColliderMask = BodyColliderPartMask.FullBodyPreset
+                    });
+                    ExtraKeys[i] = NewInstance(id, 2, out smr);
+                    ExtraKeys[i].CollisionScale = scales[i];
+                }
+                initial.AddRange(ExtraKeys);
+            }
+            CtrlA.RebuildNowDeferred(initial.ToArray(), 800);
 
             Unbuilt = NewInstance("gUnbuilt", 1, out smr);
             CtrlA.Instances.Add(Unbuilt);
@@ -2879,8 +2984,10 @@ internal static partial class Program
             CtrlB.RebuildNowDeferred(new[] { Supplier }, 800);
             CtrlB.ColliderPool.PoseOffset = new Vector3(40f, 0f, 0f);
 
-            All = new[] { Steady, Up, Down, Off, Unbuilt, QueueFull, Supplier };
-            for (int i = 0; i < All.Length; i++) All[i].SkipUnusedSurfaceBuild = skip;
+            var all = new List<Ae5Instance> { Steady, Up, Down, Off, Unbuilt, QueueFull, Supplier };
+            all.AddRange(ExtraKeys);
+            All = all.ToArray();
+            SetToggles(skip, share);
         }
 
         public void Tick(int frame)
@@ -2915,6 +3022,11 @@ internal static partial class Program
         public SurfaceColliderInfo[] SharedLimbs;
         public int SharedOuter;
         public bool StateShape;
+        public string Counters;
+        public SurfaceColliderInfo[][] ConsumerScene; // Steady, Up, then the extra keys
+        public int[] ConsumerOuter;
+        public Vector3[][] DeformedVertices;
+        public bool Deformed;
     }
 
     private static SurfaceColliderInfo[] Ae5P3aCopy(SurfaceColliderInfo[] source, int count)
@@ -2924,12 +3036,13 @@ internal static partial class Program
         return copy;
     }
 
-    private static Ae5P3aSnapshot Ae5P3aRun(bool skip, bool reverseOrder)
+    private static Ae5P3aSnapshot Ae5P3aRun(
+        bool skip, bool reverseOrder, bool share = false, bool extraKeys = false, string midFrame = null)
     {
         var world = new Ae5P3aWorld();
         try
         {
-            world.Build(skip);
+            world.Build(skip, share, extraKeys);
             world.SmrUp.enabled = false; // Up starts non-operational, Down operational
             world.Tick(801);
             world.Manager.TickLateUpdate(801);
@@ -2944,6 +3057,7 @@ internal static partial class Program
             world.Tick(802);
             for (int i = 0; i < all.Length; i++) snap.BridgeBeforeFlip[i] = all[i].BridgeSurfaceCount;
 
+            if (midFrame != null) world.SetToggles(midFrame[0] == '1', midFrame[1] == '1');
             // Mid-frame 0->1 and 1->0 transitions, each followed by the product's resync.
             if (reverseOrder)
             {
@@ -2961,7 +3075,28 @@ internal static partial class Program
             }
             snap.BuildCounter = SkirtLayer2Diagnostics.Recorder.Counters.SurfaceBuildCount;
             snap.CopyCounter = SkirtLayer2Diagnostics.Recorder.Counters.SurfaceCopyCount;
+            Layer2Counters counters = SkirtLayer2Diagnostics.Recorder.Counters;
+            snap.Counters = counters.SurfaceBuildCount + "/" + counters.SurfaceCopyCount + "/" +
+                counters.SharedCacheHits + "/" + counters.SharedCacheOverflows;
             world.Manager.TickLateUpdate(802);
+
+            var consumers = new List<Ae5Instance> { world.Steady, world.Up };
+            consumers.AddRange(world.ExtraKeys);
+            snap.ConsumerScene = new SurfaceColliderInfo[consumers.Count][];
+            snap.ConsumerOuter = new int[consumers.Count];
+            snap.DeformedVertices = new Vector3[consumers.Count][];
+            snap.Deformed = true;
+            for (int i = 0; i < consumers.Count; i++)
+            {
+                Ae5Registration reg = consumers[i].Registrations[0];
+                snap.ConsumerScene[i] = Ae5P3aCopy(reg.SceneColliders, reg.SceneColliderCount);
+                snap.ConsumerOuter[i] = reg.SceneOuterPusherCount;
+                snap.DeformedVertices[i] = (Vector3[])reg.Deformer.Renderer.sharedMesh.vertices.Clone();
+                Vector3[] rest = new Mesh().vertices;
+                bool moved = false;
+                for (int v = 0; v < rest.Length; v++) moved |= !rest[v].Equals(snap.DeformedVertices[i][v]);
+                snap.Deformed &= moved;
+            }
 
             snap.L1Enabled = new bool[all.Length][];
             snap.L1Radius = new float[all.Length][];
@@ -3145,5 +3280,281 @@ internal static partial class Program
         }
 
         Ae("ae5-p3a-steady-256f-zero-gc", ok);
+    }
+
+    // -------------------------------------------------------------------------
+    // Wave 2B-B2 (Task 2B-2b, P-3b / N09). Three layers of evidence:
+    //  1) the product key / slot / token core, directly;
+    //  2) the real CharacterColliderPool, ColliderBridge and SkirtSurfaceDeformManager, linked into
+    //     SkirtColliderPoolOfflineTests with recording Unity stubs;
+    //  3) the recording adapters above with real SkirtMeshDeformer.Step output in all four configurations.
+    // -------------------------------------------------------------------------
+    private static void TestLayer2SurfaceCacheAndFourConfigAe5Part4()
+    {
+        try
+        {
+            TestAe5P3bKeyBits();
+            TestAe5P3bSlotAndTokenCore();
+            TestAe5P3bRealPoolBridgeManager();
+            TestAe5P3bFourConfigurations(false);
+            TestAe5P3bFourConfigurations(true);
+            TestAe5P3bMidFrameToggle();
+            TestAe5P3bHeaderAndSessionSplit();
+            TestAe5P3bSteadyZeroGc(true);
+            TestAe5P3bSteadyZeroGc(false);
+        }
+        finally
+        {
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+    }
+
+    private static float Ae5NextUp(float value)
+    {
+        return BitConverter.Int32BitsToSingle(BitConverter.SingleToInt32Bits(value) + 1);
+    }
+
+    private static SurfaceColliderCacheKey Ae5Key(
+        ulong mask = 1UL, ulong disabled = 0UL, bool global = true, bool group = true, bool outer = true, float scale = 1f)
+    {
+        return new SurfaceColliderCacheKey(mask, disabled, global, group, outer, FloatIntUnion.FloatToInt32Bits(scale));
+    }
+
+    private static void TestAe5P3bKeyBits()
+    {
+        float[] samples = { 0f, -0f, 1f, Ae5NextUp(1f), -1f, float.Epsilon, float.MaxValue, float.NaN, float.PositiveInfinity };
+        bool bits = true;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            bits &= FloatIntUnion.FloatToInt32Bits(samples[i]) == BitConverter.SingleToInt32Bits(samples[i]);
+            for (int k = i + 1; k < samples.Length; k++)
+                bits &= FloatIntUnion.FloatToInt32Bits(samples[i]) != FloatIntUnion.FloatToInt32Bits(samples[k]);
+        }
+        Ae("ae5-p3b-float-bits-distinguish-ulp-and-signed-zero", bits);
+
+        SurfaceColliderCacheKey baseline = Ae5Key();
+        SurfaceColliderCacheKey[] different =
+        {
+            Ae5Key(mask: 2UL), Ae5Key(disabled: 1UL), Ae5Key(global: false), Ae5Key(group: false),
+            Ae5Key(outer: false), Ae5Key(scale: Ae5NextUp(1f))
+        };
+        bool fields = baseline == Ae5Key() && !(baseline != Ae5Key()) && baseline.Equals((object)Ae5Key()) &&
+            baseline.GetHashCode() == Ae5Key().GetHashCode() && Ae5Key(scale: 0f) != Ae5Key(scale: -0f);
+        for (int i = 0; i < different.Length; i++)
+            fields &= baseline != different[i] && !baseline.Equals(different[i]) && !baseline.Equals((object)different[i]);
+        Ae("ae5-p3b-key-compares-every-field", fields);
+
+        // The 64-bit mask is folded into 32 bits, so these two keys collide by construction.
+        SurfaceColliderCacheKey low = Ae5Key(mask: 1UL), high = Ae5Key(mask: 1UL << 32);
+        var cache = new SurfaceColliderCacheState();
+        cache.CompleteGeometry();
+        int a, b, again;
+        SurfaceCacheLookup first = cache.Acquire(low, 1, out a);
+        cache.Commit(a, 3);
+        SurfaceCacheLookup second = cache.Acquire(high, 1, out b);
+        cache.Commit(b, 5);
+        Ae("ae5-p3b-same-hash-different-key-not-shared",
+            low.GetHashCode() == high.GetHashCode() && low != high &&
+            first == SurfaceCacheLookup.AllocatedNew && second == SurfaceCacheLookup.AllocatedNew && a != b &&
+            cache.Acquire(low, 1, out again) == SurfaceCacheLookup.Hit && again == a && cache.GetSlot(again).Count == 3);
+    }
+
+    private static void TestAe5P3bSlotAndTokenCore()
+    {
+        var cache = new SurfaceColliderCacheState();
+        int slot;
+        bool incomplete = SurfaceColliderCacheState.DefaultSharedSurfaceCacheSlots == 4 && cache.SlotCount == 4 &&
+            cache.CompletedGeometryGeneration == 0 &&
+            cache.Acquire(Ae5Key(), 1, out slot) == SurfaceCacheLookup.GeometryIncomplete && slot == -1 &&
+            !cache.IsPublicationValid(cache.CreatePrivateToken(1), true, 1) &&
+            !cache.IsPublicationValid(default(SurfacePublicationToken), true, 0);
+
+        cache.CompleteGeometry();
+        long generation = cache.CompletedGeometryGeneration;
+        SurfacePublicationToken privateToken = cache.CreatePrivateToken(1);
+        cache.Acquire(Ae5Key(), 1, out slot);
+        // Reserved but not committed: neither published nor visible to another lookup.
+        int retry;
+        bool reserve = !cache.CreateSharedToken(slot).IsPublished && cache.OccupiedSlotCount == 0 &&
+            cache.Acquire(Ae5Key(), 1, out retry) == SurfaceCacheLookup.AllocatedNew && retry == slot;
+        cache.Commit(slot, 7);
+        SurfacePublicationToken shared = cache.CreateSharedToken(slot);
+        bool valid = cache.IsPublicationValid(shared, true, 1) && cache.IsPublicationValid(privateToken, true, 1) &&
+            !cache.IsPublicationValid(shared, false, 1) && !cache.IsPublicationValid(shared, true, 2) &&
+            !cache.IsPublicationValid(privateToken, false, 1) && !cache.IsPublicationValid(privateToken, true, 2);
+        SurfacePublicationToken wrongRevision = shared, wrongSlot = shared;
+        wrongRevision.SlotRevision--;
+        wrongSlot.SlotIndex = 4;
+        valid &= !cache.IsPublicationValid(wrongRevision, true, 1) && !cache.IsPublicationValid(wrongSlot, true, 1);
+
+        // Another init generation never hits; the fifth key overflows without touching the slots.
+        int other;
+        bool overflow = cache.Acquire(Ae5Key(), 2, out other) == SurfaceCacheLookup.AllocatedNew && other != slot;
+        cache.Commit(other, 1);
+        for (int i = 0; i < 2; i++)
+        {
+            overflow &= cache.Acquire(Ae5Key(mask: 10UL + (ulong)i), 1, out other) == SurfaceCacheLookup.AllocatedNew;
+            cache.Commit(other, 1);
+        }
+        long revision = cache.GetSlot(slot).SlotRevision;
+        overflow &= cache.Acquire(Ae5Key(mask: 99UL), 1, out other) == SurfaceCacheLookup.Overflow && other == -1 &&
+            cache.OccupiedSlotCount == 4 && cache.GetSlot(slot).SlotRevision == revision &&
+            cache.IsPublicationValid(shared, true, 1) &&
+            cache.Acquire(Ae5Key(), 1, out other) == SurfaceCacheLookup.Hit && other == slot;
+
+        cache.Invalidate();
+        bool revoked = !cache.GeometryCompleted && cache.CompletedGeometryGeneration == 0 && cache.OccupiedSlotCount == 0 &&
+            !cache.IsPublicationValid(shared, true, 1) && !cache.IsPublicationValid(privateToken, true, 1);
+        cache.CompleteGeometry();
+        cache.Acquire(Ae5Key(mask: 2UL), 1, out other);
+        cache.Commit(other, 1);
+        revoked &= other == slot && cache.CompletedGeometryGeneration > generation &&
+            cache.GetSlot(slot).SlotRevision > revision &&
+            !cache.IsPublicationValid(shared, true, 1) && !cache.IsPublicationValid(privateToken, true, 1);
+        Ae("ae5-p3b-slot-and-token-core", incomplete && reserve && valid && overflow && revoked);
+    }
+
+    private static void TestAe5P3bRealPoolBridgeManager()
+    {
+        var checks = PoolOffline::SPCRSkirt.ColliderPoolOfflineTests.ColliderPoolVerification.RunAll();
+        Ae("ae5-p3b-real-assembly-contract",
+            checks.Length == PoolOffline::SPCRSkirt.ColliderPoolOfflineTests.ColliderPoolVerification.ExpectedCheckCount);
+        for (int i = 0; i < checks.Length; i++)
+        {
+            _aeChecks++;
+            Check(checks[i].Name, checks[i].Passed, checks[i].Detail);
+        }
+    }
+
+    private static string Ae5P3bDifference(Ae5P3aSnapshot expected, Ae5P3aSnapshot actual)
+    {
+        if (!expected.StateShape || !actual.StateShape) return "scene premise";
+        if (!expected.Deformed) return "baseline did not deform";
+        for (int i = 0; i < expected.L1Enabled.Length; i++)
+            for (int p = 0; p < expected.L1Enabled[i].Length; p++)
+                if (expected.L1Enabled[i][p] != actual.L1Enabled[i][p] || expected.L1Radius[i][p] != actual.L1Radius[i][p] ||
+                    expected.L1Height[i][p] != actual.L1Height[i][p])
+                    return "L1 of instance " + i;
+        for (int i = 0; i < expected.ConsumerScene.Length; i++)
+        {
+            if (expected.ConsumerScene[i].Length == 0 || expected.ConsumerOuter[i] != actual.ConsumerOuter[i] ||
+                !Ae5P3aSameColliders(expected.ConsumerScene[i], actual.ConsumerScene[i]))
+                return "colliders of consumer " + i;
+            for (int v = 0; v < expected.DeformedVertices[i].Length; v++)
+                if (!expected.DeformedVertices[i][v].Equals(actual.DeformedVertices[i][v]))
+                    return "deformed vertex of consumer " + i;
+        }
+        if (expected.SharedLimbs.Length == 0 || expected.SharedOuter != actual.SharedOuter ||
+            !Ae5P3aSameColliders(expected.SharedLimbs, actual.SharedLimbs))
+            return "other-character limbs";
+        return null;
+    }
+
+    private static readonly string[] Ae5Configurations = { "00", "10", "01", "11" };
+
+    private static void TestAe5P3bFourConfigurations(bool reverseOrder)
+    {
+        // build / copy / hit / overflow: 11 instances plus the two mid-frame resyncs.
+        string[] expected = { "13/13/0/0", "7/7/0/0", "8/3/5/3", "5/1/2/1" };
+        string detail = null;
+        Ae5P3aSnapshot baseline = null;
+        for (int n = 0; n < Ae5Configurations.Length && detail == null; n++)
+        {
+            string cfg = Ae5Configurations[n];
+            Ae5P3aSnapshot run = Ae5P3aRun(cfg[0] == '1', reverseOrder, cfg[1] == '1', true);
+            if (baseline == null) baseline = run;
+            detail = run.Counters != expected[n] ? "counters " + run.Counters : Ae5P3bDifference(baseline, run);
+            // Unused instances (Down after 1->0, Off, Unbuilt, QueueFull, Supplier) publish only without P-3a.
+            for (int i = 2; i < 7 && detail == null; i++)
+                if ((run.BridgeCount[i] > 0) == (cfg[0] == '1')) detail = "unused instance " + i;
+            if (detail != null) detail = cfg + ": " + detail;
+        }
+        _aeChecks++;
+        Check(reverseOrder ? "ae5-p3b-four-config-real-deform-down-then-up" : "ae5-p3b-four-config-real-deform-up-then-down",
+            detail == null, detail ?? "real SkirtMeshDeformer.Step output identical in 00/10/01/11");
+    }
+
+    private static void TestAe5P3bMidFrameToggle()
+    {
+        Ae5P3aSnapshot baseline = Ae5P3aRun(false, false, false, true);
+        string detail = null;
+        for (int from = 0; from < Ae5Configurations.Length; from++)
+        {
+            for (int to = 0; to < Ae5Configurations.Length && detail == null; to++)
+            {
+                string f = Ae5Configurations[from];
+                if (from == to) continue;
+                detail = Ae5P3bDifference(baseline, Ae5P3aRun(f[0] == '1', false, f[1] == '1', true, Ae5Configurations[to]));
+                if (detail != null) detail = f + "->" + Ae5Configurations[to] + ": " + detail;
+            }
+        }
+        _aeChecks++;
+        Check("ae5-p3b-mid-frame-toggle-real-deform", detail == null, detail ?? "12 transitions");
+    }
+
+    private static void TestAe5P3bHeaderAndSessionSplit()
+    {
+        bool header = true;
+        for (int n = 0; n < Ae5Configurations.Length; n++)
+        {
+            string cfg = Ae5Configurations[n];
+            bool skip = cfg[0] == '1', share = cfg[1] == '1';
+            header &= SkirtLayer2Diagnostics.FormatL2Header(true, n, "11", skip, share) ==
+                "L2 recording=True session=" + n + " opt_l1=11 opt_l2=" + cfg + " (P3a=" + skip + " P3b=" + share + ")";
+        }
+
+        var world = new Ae5P3aWorld();
+        bool split = false;
+        try
+        {
+            world.Build(true, false, true);
+            Layer2DiagnosticsRecorder r = SkirtLayer2Diagnostics.Recorder;
+            r.ResetForSession(50, 0, 0, 0);
+            world.Tick(830);
+            bool before = r.Counters.SharedCacheHits == 0 && r.Counters.SurfaceCopyCount > 0;
+            world.SetToggles(true, true);
+            r.ResetForSession(51, 0, 0, 0); // what NotifyOptimizationFlagsChanged does through Configure
+            bool cleared = r.Session == 51 && Ae5DiagCountersAre(r.Counters, 0);
+            world.Tick(831);
+            split = before && cleared && r.Counters.SharedCacheHits > 0 && r.Counters.SharedCacheOverflows > 0;
+        }
+        finally
+        {
+            world.Destroy();
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+        Ae("ae5-p3b-header-and-session-split", header && split);
+    }
+
+    private static void TestAe5P3bSteadyZeroGc(bool skip)
+    {
+        var world = new Ae5P3aWorld();
+        bool ok = false;
+        try
+        {
+            world.Build(skip, true, true);
+            for (int f = 840; f < 842; f++)
+            {
+                world.Tick(f);
+                world.Manager.TickLateUpdate(f);
+            }
+            SkirtLayer2Diagnostics.Recorder.ResetForSession(60, 0, 0, 0);
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int f = 842; f < 842 + 256; f++)
+            {
+                world.Tick(f);
+                world.Manager.TickLateUpdate(f);
+            }
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Layer2Counters c = SkirtLayer2Diagnostics.Recorder.Counters;
+            ok = allocated == 0 && c.SharedCacheHits >= 256 && c.SharedCacheOverflows >= 256 &&
+                c.SurfaceCopyCount == c.SharedCacheOverflows && world.Steady.ManagerResyncCalls == 0;
+        }
+        finally
+        {
+            world.Destroy();
+            SkirtLayer2Diagnostics.Recorder.Disable();
+        }
+        Ae(skip ? "ae5-p3b-11-steady-256f-zero-gc" : "ae5-p3b-01-steady-256f-zero-gc", ok);
     }
 }

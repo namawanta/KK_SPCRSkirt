@@ -13,8 +13,7 @@ namespace SPCRSkirt.Core
     {
         private const int L2WarmupSeconds = 30;
         internal static L1Capture Capture;
-        // P-3a is read by ColliderBridge (synced from config / debug window).
-        // P-3b is header-only until Wave 2B-B2: no behavior depends on it yet.
+        // P-3a / P-3b are read by ColliderBridge (synced from config / debug window).
         internal static bool SkipUnusedSurfaceBuild { get; set; }
         internal static bool ShareSurfaceColliderCache { get; set; }
         internal static bool Enabled => Capture.Enabled;

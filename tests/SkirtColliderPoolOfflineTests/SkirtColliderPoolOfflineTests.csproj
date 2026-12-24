@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Links the real collider pool, bridge and Layer 2 manager against recording Unity stubs. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <IsTestProject>true</IsTestProject>
+    <AssemblyName>SkirtColliderPoolOfflineTests</AssemblyName>
+  </PropertyGroup>
+
+  <Target Name="AppendOfflinePoolDefines" BeforeTargets="CoreCompile">
+    <PropertyGroup>
+      <DefineConstants>$(DefineConstants);KK;SPCRSKIRT_OFFLINE_TEST</DefineConstants>
+    </PropertyGroup>
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="..\SkirtJobOfflineTests\UnityJobStubs.cs" />
+    <Compile Include="ColliderPoolStubs.cs" />
+    <Compile Include="ColliderPoolVerification.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Collider\CharacterColliderPool.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Collider\ColliderBridge.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SkirtSurfaceDeformManager.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Deform\SurfaceColliderInfo.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\SPCRSkirtConfig.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Config\CurveDto.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGroupLogic.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtChainSorter.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtSlotTopology.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtLayer2Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformDisplayState.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Config\SkirtPersistenceGuard.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Compat\Net35Compat.cs" />
+  </ItemGroup>
+</Project>

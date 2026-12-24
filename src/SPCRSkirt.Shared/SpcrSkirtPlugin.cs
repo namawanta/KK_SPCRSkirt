@@ -53,6 +53,7 @@ namespace SPCRSkirt
         public static ConfigEntry<bool> SkipInitialBroadphaseConfig { get; private set; }
         public static ConfigEntry<bool> CompactActiveCollidersConfig { get; private set; }
         public static ConfigEntry<bool> SkipUnusedSurfaceBuildConfig { get; private set; }
+        public static ConfigEntry<bool> ShareSurfaceColliderCacheConfig { get; private set; }
 
         public static string DefaultExportDirectory =>
             Path.Combine(Path.Combine(Paths.ConfigPath, "SPCRSkirt"), "Exports");
@@ -214,6 +215,21 @@ namespace SPCRSkirt
                 SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
             };
             SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild = SkipUnusedSurfaceBuildConfig.Value;
+
+            ShareSurfaceColliderCacheConfig = Config.Bind("Debug", "Share Surface Collider Cache (P-3b)", true,
+                new ConfigDescription(Loc.T("cfg.debug.p3b.desc", "Share one Layer 2 surface collider build among groups of the same character whose effective collider settings are identical (P-3b)."),
+                    null, new ConfigurationManagerAttributes
+                    {
+                        Category = catDebug,
+                        DispName = Loc.T("cfg.debug.p3b.name", "Share Surface Collider Cache (P-3b)"),
+                        Order = 50
+                    }));
+            ShareSurfaceColliderCacheConfig.SettingChanged += (sender, args) =>
+            {
+                SkirtPipelineDiagnostics.ShareSurfaceColliderCache = ShareSurfaceColliderCacheConfig.Value;
+                SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+            };
+            SkirtPipelineDiagnostics.ShareSurfaceColliderCache = ShareSurfaceColliderCacheConfig.Value;
 
             PresetManager.Initialize();
             var _ = SPCR.SPCRJointDynamicsJobManager.Instance;

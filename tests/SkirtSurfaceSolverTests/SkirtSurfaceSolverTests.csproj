@@ -20,6 +20,9 @@
     <ProjectReference Include="..\SkirtJobOfflineTests\SkirtJobOfflineTests.csproj">
       <Aliases>JobOffline</Aliases>
     </ProjectReference>
+    <ProjectReference Include="..\SkirtColliderPoolOfflineTests\SkirtColliderPoolOfflineTests.csproj">
+      <Aliases>PoolOffline</Aliases>
+    </ProjectReference>
   </ItemGroup>
 
   <ItemGroup>

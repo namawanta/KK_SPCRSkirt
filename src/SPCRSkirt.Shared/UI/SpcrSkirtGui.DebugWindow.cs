@@ -125,6 +125,17 @@ namespace SPCRSkirt.UI
                             SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
                         }
                     }
+                    bool shareSurface = _theme.DrawToggleSwitch(Loc.T("debug.deform.p3b", "Share Surface Collider Cache (P-3b)"), SkirtPipelineDiagnostics.ShareSurfaceColliderCache);
+                    if (shareSurface != SkirtPipelineDiagnostics.ShareSurfaceColliderCache)
+                    {
+                        var p3bConfig = SpcrSkirtPlugin.ShareSurfaceColliderCacheConfig;
+                        if (p3bConfig != null) p3bConfig.Value = shareSurface;
+                        if (SkirtPipelineDiagnostics.ShareSurfaceColliderCache != shareSurface)
+                        {
+                            SkirtPipelineDiagnostics.ShareSurfaceColliderCache = shareSurface;
+                            SkirtPipelineDiagnostics.NotifyOptimizationFlagsChanged();
+                        }
+                    }
                     GUILayout.EndVertical();
 
                     // Card 3: Debug Draw & Log (Dump button only; Debug Lines & 13-color legend live in Main bottom bar)

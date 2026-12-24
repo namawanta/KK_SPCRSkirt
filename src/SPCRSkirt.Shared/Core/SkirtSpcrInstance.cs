@@ -2022,9 +2022,18 @@ namespace SPCRSkirt.Core
 
         public void SyncColliders(SPCRSkirtConfig config)
         {
+            SyncColliders(config, true);
+        }
+
+        /// <param name="recordCharaTiming">
+        /// false only for the resync issued inside the manager tick: that time already belongs to the
+        /// "Manager" interval, and L2Total = CharaColliderSync + Manager must stay non-overlapping (N11).
+        /// </param>
+        internal void SyncColliders(SPCRSkirtConfig config, bool recordCharaTiming)
+        {
             if (_tornDown || Controller == null) return;
             // L2 diagnostics: this is the single choke point of every collider sync.
-            bool record = SkirtPipelineDiagnostics.Enabled;
+            bool record = recordCharaTiming && SkirtPipelineDiagnostics.Enabled;
             int l2Session = 0;
             long start = 0;
             var timing = default(Layer2ColliderSyncTiming);

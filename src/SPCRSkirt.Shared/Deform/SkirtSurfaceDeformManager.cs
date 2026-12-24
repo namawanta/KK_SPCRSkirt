@@ -736,12 +736,15 @@ namespace SPCRSkirt.Deform
         {
             ColliderBridge own = registration.Bridge;
             ChaControl ownCharacter = registration.Character;
+            // N09: 件数見積りと書込の双方に同じスナップショットを使い、失効した公開値は読まない。
+            SurfaceColliderInfo[] ownArray = null;
+            bool[] ownIsLimb;
             int ownCount = 0;
-            var ownArray = own != null ? own.SurfaceColliders : null;
-            if (ownArray != null && IsCharacterVisible(ownCharacter))
+            if (own != null && IsCharacterVisible(ownCharacter) &&
+                !own.TryGetPublishedSurfaceColliders(out ownArray, out ownIsLimb, out ownCount) &&
+                TryResyncBeforeConsumption(registration))
             {
-                ownCount = own.SurfaceColliderCount;
-                if (ownCount > ownArray.Length) ownCount = ownArray.Length;
+                own.TryGetPublishedSurfaceColliders(out ownArray, out ownIsLimb, out ownCount);
             }
 
             int needed = ownCount + _studioColliderCount;
@@ -823,6 +826,33 @@ namespace SPCRSkirt.Deform
             }
 
             registration.SceneColliderCount = count;
+        }
+
+        /// <summary>
+        /// N09: 稼働中の登録が失効した公開値のまま消費直前に達した場合だけ、姿勢を完走させて再同期する。
+        /// 計測は Manager 区間に含まれるため CharaColliderSync へは加算しない（N11）。
+        /// </summary>
+        private static bool TryResyncBeforeConsumption(Registration registration)
+        {
+            SkirtSpcrInstance owner = registration.Owner;
+            CharacterColliderPool pool = registration.Bridge.Pool;
+            if (owner == null || pool == null || !pool.IsInitialized) return false;
+            if (!registration.IsActiveRegistration || registration.Deformer == null || registration.Config == null) return false;
+            if (!registration.Deformer.IsOperationalFor(registration.Config.EnableSurfaceDeform)) return false;
+
+            // 通常経路の TickGeometry / SyncColliders と同じくキャラ側の Config を使う。
+            SPCRSkirtConfig config = registration.Config;
+            for (int i = 0; i < SupplierRegistry.Count; i++)
+            {
+                var controller = SupplierRegistry[i] != null ? SupplierRegistry[i].Controller : null;
+                if (ReferenceEquals(controller, null) || !ReferenceEquals(controller.ColliderPool, pool)) continue;
+                if (controller.Config != null) config = controller.Config;
+                break;
+            }
+
+            if (!pool.GeometryCompleted) pool.TickGeometry(registration.Character, config);
+            owner.SyncColliders(config, false);
+            return true;
         }
 
         private static void EnsureRegistrationCapacity(Registration registration, int needed)
