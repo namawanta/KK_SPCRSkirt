@@ -18,31 +18,49 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>
+    /// SPCRSkirt の設定 UI。メイン・コライダー・Grab・デバッグの 4 ウィンドウと、ドロップダウンのオーバーレイを統括する。
+    /// このファイルではウィンドウの管理、編集対象キャラの解決、外部ターゲットの選択、共通の入力部品を扱う。
+    /// </summary>
     public partial class SpcrSkirtGui : ImguiWindow<SpcrSkirtGui>
     {
+        /// <summary>メインウィンドウ右側のタブ。</summary>
         private enum MainTab
         {
+            /// <summary>基本的な物理設定。</summary>
             Basic,
+            /// <summary>詳細な物理設定。</summary>
             Advanced,
+            /// <summary>表示言語・プリセット・グループ・キャラ共通の設定。</summary>
             Settings
         }
 
+        /// <summary>メインウィンドウ左側のタブ。</summary>
         private enum LeftTab
         {
+            /// <summary>選択中グループの所属スロットを編集する。</summary>
             Edit,
+            /// <summary>未所属のスロットをグループへ割り当てる。</summary>
             Assign
         }
 
+        /// <summary>スライダーを含むスクロール領域の状態。スクロール操作のつもりのホイールで、スライダーの値が変わるのを防ぐ。</summary>
         private sealed class ScrollPaneGuard
         {
+            /// <summary>現在のスクロール位置。</summary>
             public Vector2 ScrollPos;
+            /// <summary>直近の Repaint で得た表示領域。</summary>
             public Rect ViewRect;
+            /// <summary>最後にスクロールした時刻（<c>Time.realtimeSinceStartup</c> 基準）。</summary>
             public float LastScrollTime = -10f;
+            /// <summary>マウスカーソルが表示領域内にあるか。</summary>
             public bool MouseInView = true;
         }
 
         private const float LeftPaneWidth = 340f;
+        // スクロール直後に、スライダーのホイール操作を受け付けない時間（秒）
         private const float PaneScrollCooldownSec = 0.45f;
+        // ホイール操作を受け付けるまでに、スライダー上へカーソルを置く必要がある時間（秒）
         private const float SliderHoverDwellSec = 0.20f;
         private const float HeaderDragHeight = 34f;
 
@@ -51,7 +69,7 @@ namespace SPCRSkirt.UI
         private int DebugWindowId => WindowId + 3;
         private int DropdownOverlayWindowId => WindowId + 10;
 
-        // Window visibility & rects
+        // ウィンドウの表示状態と位置
         private bool _showCollidersWindow;
         private bool _showGrabWindow;
         private bool _showDebugWindow;
@@ -61,22 +79,23 @@ namespace SPCRSkirt.UI
         private Rect _debugWindowRect;
         private int _bringToFrontWindowId = -1;
 
-        // Interactive window edge/corner resize state (0=none, 1=main, 2=colliders, 3=grab, 4=debug)
+        // 端・角のドラッグによるサイズ変更の状態（0=なし、1=メイン、2=コライダー、3=Grab、4=デバッグ）
         private int _resizingWindowKind;
+        // 変更中の辺のビット: 1=右、2=下、3=角
         private int _resizeEdges; // 1=right, 2=bottom, 3=corner
         private Vector2 _resizeStartMouse;
         private Rect _resizeStartRect;
         private float _resizeMinW;
         private float _resizeMinH;
 
-        // Main navigation & selection state
+        // メインの画面切り替えと選択状態
         private MainTab _currentTab = MainTab.Basic;
         private LeftTab _leftTab = LeftTab.Edit;
         private string _selectedGroupId = PhysicsGroupIds.Default;
         private string _selectedSlotKey = string.Empty;
         private bool _debugSelectedSlotOnly;
 
-        // Left pane search & foldouts
+        // 左ペインの検索と折りたたみ
         private string _editSlotFilter = string.Empty;
         private string _assignSlotFilter = string.Empty;
         private bool _showUnassignedOther = true;
@@ -87,7 +106,7 @@ namespace SPCRSkirt.UI
         private Rect _leftAssignScrollViewRect;
         private bool _mouseInLeftScrollView = true;
 
-        // Scroll guards for slider-bearing windows
+        // スライダーを含むウィンドウのスクロール保護
         private readonly ScrollPaneGuard _mainRightScrollGuard = new ScrollPaneGuard();
         private readonly ScrollPaneGuard _collidersScrollGuard = new ScrollPaneGuard();
         private readonly ScrollPaneGuard _grabScrollGuard = new ScrollPaneGuard();
@@ -95,7 +114,7 @@ namespace SPCRSkirt.UI
         private string _activeWindowTag = "main";
         private Vector2 _debugScrollPos;
 
-        // Slider hover / Win32 H-Wheel tracking
+        // スライダーのホバーと Win32 横ホイールの追跡
         private string _hoveredSliderKey = string.Empty;
         private float _hoveredSliderSince = -10f;
         private bool _anySliderHoveredThisRepaint;
@@ -103,7 +122,7 @@ namespace SPCRSkirt.UI
         private int _pendingWin32HWheelSteps;
         private int _hWheelQueuedFrame = -1;
 
-        // Target & preset state
+        // 対象キャラとプリセットの状態
         private int _selectedCharaFallbackIndex;
         private int _selectedPresetIndex;
         private string _newPresetName = "CustomSkirt";
@@ -113,6 +132,7 @@ namespace SPCRSkirt.UI
         private string _excludedBonesInput = string.Empty;
         private string _newGroupName = string.Empty;
 
+        // Weight Cleanup の強さを変更してから、反映するまでの待ち時間（秒）
         private const float WeightCleanupDebounceSec = 0.15f;
         private bool _weightCleanupApplyPending;
         private float _weightCleanupPendingTime;
@@ -132,11 +152,11 @@ namespace SPCRSkirt.UI
         private string _sectionClipboardId;
         private ColliderPartTuning _partTuningClipboard;
 
-        // Throwaway snapshot for groups whose CustomPhysics is still null
+        // CustomPhysics がまだ null のグループを表示・編集するための、使い捨てのスナップショット
         private SPCRSkirtConfig _scratchPhysics;
         private string _scratchPhysicsKey = string.Empty;
 
-        // Sub-window UI state
+        // サブウィンドウの UI 状態
         private bool _colGlobalExpanded = true;
         private readonly Dictionary<string, bool> _colPartExpanded = new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly bool[] _grabSlotExpanded = { true, false, false, false };
@@ -156,20 +176,25 @@ namespace SPCRSkirt.UI
         private TreeNodeObject _grabPickInitNode;
         private string _grabPickStatus = string.Empty;
 
-        // Shared UI helpers
+        // 共通の UI 部品
         private SpcrSkirtTheme _theme;
         private readonly GuiDropdown _dropdown = new GuiDropdown();
         private readonly ColliderPreviewTexture _colliderPreview = new ColliderPreviewTexture();
 
+        /// <summary>選択中の物理グループの ID。</summary>
         public string SelectedGroupId => _selectedGroupId;
+        /// <summary>選択中のスロットキー。未選択なら空文字列。</summary>
         public string SelectedSlotKey => _selectedSlotKey;
+        /// <summary>デバッグ線の描画を、選択中のグループまたはスロットに絞り込むか。</summary>
         public bool DebugSelectedSlotOnly => _debugSelectedSlotOnly;
 
+        /// <summary>言語変更の通知を購読する。</summary>
         private void Awake()
         {
             SpcrLocalization.Changed += OnLanguageChanged;
         }
 
+        /// <summary>言語の変更時に、入力欄・ドロップダウン・ステータス表示を初期化し、Timeline 側へも通知する。</summary>
         private void OnLanguageChanged()
         {
             _numericBuffers.Clear();
@@ -178,6 +203,7 @@ namespace SPCRSkirt.UI
             SpcrSkirtTimeline.NotifyLanguageChanged();
         }
 
+        /// <summary>ウィンドウの表示時に、操作の一時状態を初期化して横ホイールのフックを設置する。</summary>
         protected override void OnEnable()
         {
             _activeInstance = this;
@@ -193,6 +219,7 @@ namespace SPCRSkirt.UI
             base.OnEnable();
         }
 
+        /// <summary>ウィンドウを閉じるときに、待機中のオブジェクト選択を取り消し、保留中の Weight Cleanup を反映してフックを解除する。</summary>
         private void OnDisable()
         {
             _pendingWin32HWheelSteps = 0;
@@ -206,6 +233,10 @@ namespace SPCRSkirt.UI
             Win32HWheelHook.Uninstall();
         }
 
+        /// <summary>
+        /// 保留中の Weight Cleanup の変更を対象キャラへ反映する。
+        /// 保留後に衣装や設定が入れ替わっていた場合は、反映せずに破棄する。
+        /// </summary>
         private void FlushPendingWeightCleanupApply()
         {
             if (!_weightCleanupApplyPending) return;
@@ -220,6 +251,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>イベントの購読とフックを解除し、テーマとプレビュー用テクスチャを破棄する。</summary>
         private void OnDestroy()
         {
             SpcrLocalization.Changed -= OnLanguageChanged;
@@ -254,6 +286,10 @@ namespace SPCRSkirt.UI
             return false;
         }
 
+        /// <summary>
+        /// Esc による選択の取り消し、保留中の Weight Cleanup の反映、横ホイールの入力の受け取りを毎フレーム行う。
+        /// 横ホイールの入力は、いずれかのウィンドウ上にカーソルがある場合だけ受け付け、使われなければ次のフレームで破棄する。
+        /// </summary>
         private void Update()
         {
             if (_grabPickWaiting && !_dropdown.IsOpen && Input.GetKeyDown(KeyCode.Escape))
@@ -295,6 +331,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>メインウィンドウの初期位置とサイズを、画面内に収まるように決める。</summary>
         protected override Rect GetDefaultWindowRect(Rect screenRect)
         {
             float w = Mathf.Min(960f, screenRect.width - 20f);
@@ -304,6 +341,7 @@ namespace SPCRSkirt.UI
             return new Rect(x, y, w, h);
         }
 
+        /// <summary>サブウィンドウの初期位置とサイズを、メインウィンドウの位置を基準に一度だけ決める。</summary>
         private void EnsureSubWindowRects()
         {
             if (_subWindowRectsInitialized) return;
@@ -328,6 +366,7 @@ namespace SPCRSkirt.UI
             _debugWindowRect = new Rect(dbgX, Mathf.Clamp(WindowRect.y + 40f, 10f, Mathf.Max(10f, sh - dbgH - 10f)), dbgW, dbgH);
         }
 
+        /// <summary>ウィンドウを、最小サイズを保ちながら画面内に収める。画面が小さい場合は、画面に収めることを優先する。</summary>
         private static Rect ClampWindowRect(Rect rect, float minW, float minH)
         {
             float sw = Mathf.Max(320f, Screen.width);
@@ -339,6 +378,7 @@ namespace SPCRSkirt.UI
             return rect;
         }
 
+        /// <summary>ウィンドウの右端・下端・右下角のドラッグによるサイズ変更を処理する。ドロップダウンを開いている間は開始しない。</summary>
         private void UpdateWindowResize(Event ev)
         {
             if (ev == null || _dropdown.IsOpen)
@@ -401,6 +441,11 @@ namespace SPCRSkirt.UI
             ev.Use();
         }
 
+        /// <summary>
+        /// 指定した位置にあるウィンドウの種類・位置・最小サイズを返す。
+        /// 重なっている場合は、デバッグ・Grab・コライダー・メインの順に優先する。
+        /// </summary>
+        /// <returns>ウィンドウの種類（1=メイン、2=コライダー、3=Grab、4=デバッグ）。該当しなければ 0。</returns>
         private int HitTestTopmostResizableWindow(Vector2 pos, out Rect rect, out float minW, out float minH)
         {
             if (_showDebugWindow && _debugWindowRect.Contains(pos))
@@ -422,6 +467,8 @@ namespace SPCRSkirt.UI
             rect = default(Rect); minW = 0f; minH = 0f; return 0;
         }
 
+        /// <summary>指定した位置が、サイズ変更に使う端・角のどれに当たるかを調べる。</summary>
+        /// <returns>辺のビット（1=右、2=下、3=角）。該当しなければ 0。</returns>
         private static int DetectResizeEdges(Rect rect, Vector2 pos)
         {
             const float edgeBand = 10f;
@@ -438,6 +485,7 @@ namespace SPCRSkirt.UI
             return edges;
         }
 
+        /// <summary>設定に合うテーマを用意する。ライト・ダークが切り替わった場合は作り直す。</summary>
         private void EnsureTheme()
         {
             bool wantLight = SpcrSkirtPlugin.UseLightTheme != null && SpcrSkirtPlugin.UseLightTheme.Value;
@@ -448,6 +496,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>全ウィンドウを描画する。Esc とオブジェクト選択の処理を先に行い、最後にドロップダウンを最前面へ描画する。</summary>
         protected override void OnGUI()
         {
             EnsureTheme();
@@ -492,13 +541,13 @@ namespace SPCRSkirt.UI
                 _lastHoverRepaintFrame = Time.frameCount;
             }
 
-            // 1. Main Window
+            // 1. メインウィンドウ
             WindowRect = ClampWindowRect(WindowRect, MinimumSize.x, MinimumSize.y);
             WindowRect = GUILayout.Window(WindowId, WindowRect, DrawMainWindow, string.Empty, _theme.WindowStyle);
             WindowRect = ClampWindowRect(WindowRect, MinimumSize.x, MinimumSize.y);
             IMGUIUtils.EatInputInRect(WindowRect);
 
-            // 2. Colliders Sub-Window
+            // 2. コライダーのサブウィンドウ
             if (_showCollidersWindow)
             {
                 _collidersWindowRect = ClampWindowRect(_collidersWindowRect, 500f, 400f);
@@ -512,7 +561,7 @@ namespace SPCRSkirt.UI
                 IMGUIUtils.EatInputInRect(_collidersWindowRect);
             }
 
-            // 3. Grab Sub-Window
+            // 3. Grab のサブウィンドウ
             if (_showGrabWindow)
             {
                 _grabWindowRect = ClampWindowRect(_grabWindowRect, 440f, 380f);
@@ -526,7 +575,7 @@ namespace SPCRSkirt.UI
                 IMGUIUtils.EatInputInRect(_grabWindowRect);
             }
 
-            // 4. Debug & Info Sub-Window
+            // 4. デバッグと情報のサブウィンドウ
             if (_showDebugWindow)
             {
                 _debugWindowRect = ClampWindowRect(_debugWindowRect, 340f, 360f);
@@ -540,12 +589,13 @@ namespace SPCRSkirt.UI
                 IMGUIUtils.EatInputInRect(_debugWindowRect);
             }
 
-            // 5. Topmost Dropdown Overlay (renders above all windows and ScrollViews)
+            // 5. 最前面のドロップダウン（すべてのウィンドウと ScrollView の上に描画する）
             _dropdown.DrawOverlay(DropdownOverlayWindowId, _theme);
 
             GUI.skin = prevSkin;
         }
 
+        /// <summary>メインウィンドウの本体を描画する。描画中は XUA の自動翻訳を抑止する。</summary>
         private void DrawMainWindow(int id)
         {
             bool xuaBlocked = AutoTranslatorGuard.Begin();
@@ -573,6 +623,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>コライダーウィンドウの表示を切り替える。開いた場合は最前面へ出す。</summary>
         private void ToggleCollidersWindow()
         {
             _showCollidersWindow = !_showCollidersWindow;
@@ -580,6 +631,7 @@ namespace SPCRSkirt.UI
             _dropdown.Close();
         }
 
+        /// <summary>Grab ウィンドウの表示を切り替える。開いた場合は最前面へ出し、閉じた場合はオブジェクト選択を取り消す。</summary>
         private void ToggleGrabWindow()
         {
             _showGrabWindow = !_showGrabWindow;
@@ -588,6 +640,7 @@ namespace SPCRSkirt.UI
             _dropdown.Close();
         }
 
+        /// <summary>デバッグウィンドウの表示を切り替える。開いた場合は最前面へ出す。</summary>
         private void ToggleDebugWindow()
         {
             _showDebugWindow = !_showDebugWindow;
@@ -595,6 +648,11 @@ namespace SPCRSkirt.UI
             _dropdown.Close();
         }
 
+        /// <summary>
+        /// 編集対象のキャラを決める。
+        /// オブジェクト選択によるロックを最優先し、次に Studio の選択キャラ、Maker の編集中キャラ、それ以外では全キャラから順送りで選んだキャラを使う。
+        /// </summary>
+        /// <returns>編集対象のコントローラ。見つからなければ null。</returns>
         public SpcrSkirtCharaController ResolveTargetController()
         {
             // Phase 2: [Pick Object] 待機中ロック ＆ Pick 成立直後の UI 乗っ取り防止スティッキー（E3/G4）を最優先。
@@ -744,7 +802,7 @@ namespace SPCRSkirt.UI
         }
 
         /// <summary>
-        /// [Pick Object] 待機中の選択捕捉ステートマシン（OnGUI 限定・Grab ウィンドウから毎フレーム呼ぶ）。
+        /// [Pick Object] 待機中の選択捕捉ステートマシン（OnGUI 限定・<c>OnGUI</c> の Layout 先頭から 1 回だけ呼ぶ）。
         /// GuideObjectManager.selectObject / treeNodeCtrl.selectNode の getter は内部で GC を伴うため
         /// LateUpdate では絶対に呼ばず、GUI 表示中／Pick 待機中のここでだけ呼ぶ（E8）。
         /// </summary>
@@ -1018,6 +1076,10 @@ namespace SPCRSkirt.UI
         }
 
 
+        /// <summary>
+        /// 編集対象のキャラを解決し、対象が変わった場合は選択状態と入力欄を初期化する。
+        /// 対象がいる場合は、スロット情報の同期と、選択中のグループ・スロットの検証も行う。
+        /// </summary>
         private SpcrSkirtCharaController ResolveAndSyncTarget()
         {
             var target = ResolveTargetController();
@@ -1047,6 +1109,7 @@ namespace SPCRSkirt.UI
             return target;
         }
 
+        /// <summary>キャラの表示名を返す。フルネームが空の場合はオブジェクト名を使う。</summary>
         private static string GetCharaDisplayName(SpcrSkirtCharaController target)
         {
             if (target == null) return Loc.T("common.none", "None");
@@ -1054,6 +1117,7 @@ namespace SPCRSkirt.UI
             return CompatString.IsNullOrWhiteSpace(name) ? target.name : name;
         }
 
+        /// <summary>リセットの基準になる物理設定を返す。プリセットを使っている場合はその値、それ以外は既定値になる。</summary>
         private SPCRSkirtConfig GetPhysicsBaseline(SPCRSkirtConfig physics)
         {
             string name = physics != null ? physics.PresetName : null;
@@ -1067,6 +1131,7 @@ namespace SPCRSkirt.UI
             return cached ?? _defaultConfigBaseline;
         }
 
+        /// <summary>メインウィンドウの内容（ヘッダー・左右のペイン・デバッグバー・フッター）を描画する。対象キャラがいない場合は案内だけを表示する。</summary>
         protected override void DrawContents()
         {
             var target = ResolveAndSyncTarget();
@@ -1097,19 +1162,20 @@ namespace SPCRSkirt.UI
 
             DrawMainHeader(target);
 
-            // 2-pane main body (Left 340px + Right flexible)
+            // 2 ペイン構成の本体（左 340px + 右は可変幅）
             GUILayout.BeginHorizontal(GUILayout.ExpandHeight(true));
             DrawLeftPane(target, cfg, selectedSlotLabel);
             GUILayout.Space(6f);
             DrawRightPane(target, cfg);
             GUILayout.EndHorizontal();
 
-            // Bottom Debug Bar + Footer
+            // 下部のデバッグバーとフッター
             DrawBottomDebugBar();
             DrawMainFooter(selectedSlotLabel);
             _theme?.DrawResizeGrip(WindowRect);
         }
 
+        /// <summary>選択中のグループとスロットが現在も有効かを確認し、無効なら選び直す。</summary>
         private void EnsureSelectedGroupAndSlotValid(SpcrSkirtCharaController target, SPCRSkirtConfig cfg)
         {
             if (cfg == null) return;
@@ -1133,8 +1199,8 @@ namespace SPCRSkirt.UI
                 return;
             }
 
-            // Keep current _selectedSlotKey as long as it exists in DetectedSkirtSlots and is Include-permitted
-            // (so selecting an unassigned slot in the Assign tab does not snap back).
+            // 現在の _selectedSlotKey が DetectedSkirtSlots に存在し、Include 設定で許可されている限り維持する
+            // （Assign タブで未所属のスロットを選んでも、選択が元へ戻らないようにするため）。
             if (!string.IsNullOrEmpty(_selectedSlotKey))
             {
                 for (int i = 0; i < slots.Count; i++)
@@ -1147,7 +1213,7 @@ namespace SPCRSkirt.UI
                 }
             }
 
-            // Pick first slot belonging to _selectedGroupId, or empty if group currently has 0 slots
+            // _selectedGroupId に所属する最初のスロットを選ぶ。グループが空なら選択を解除する
             for (int i = 0; i < slots.Count; i++)
             {
                 if (!IsSlotSelectableInUi(cfg, slots[i])) continue;
@@ -1162,6 +1228,7 @@ namespace SPCRSkirt.UI
             _selectedSlotKey = string.Empty;
         }
 
+        /// <summary>選択中のスロットの表示名を返す。未選択なら空グループを示す文字列、見つからなければスロットキーを返す。</summary>
         private string ResolveSelectedSlotLabel(SpcrSkirtCharaController target)
         {
             if (target == null || string.IsNullOrEmpty(_selectedSlotKey))
@@ -1181,6 +1248,7 @@ namespace SPCRSkirt.UI
             return _selectedSlotKey;
         }
 
+        /// <summary>数値入力欄と使い捨ての物理設定を破棄し、除外ボーンの入力欄を対象キャラの設定に合わせる。</summary>
         private void SyncTextBuffers(SpcrSkirtCharaController target)
         {
             _numericBuffers.Clear();
@@ -1189,11 +1257,15 @@ namespace SPCRSkirt.UI
             _excludedBonesInput = string.Join(", ", target.Config.ExcludedBoneKeywords.ToArray());
         }
 
+        /// <summary>
+        /// メインウィンドウのヘッダーを描画する。
+        /// 有効・無効の切り替え、テーマ、対象キャラ、XML の入出力、閉じるボタンに加え、Studio のスカート FK が有効な間は警告も表示する。
+        /// </summary>
         private void DrawMainHeader(SpcrSkirtCharaController target)
         {
             GUILayout.BeginVertical(_theme.CompactHeaderStyle);
 
-            // Row 1: Single compact header bar
+            // 1 行目: 1 行にまとめたヘッダーバー
             GUILayout.BeginHorizontal();
 
             if (target != null)
@@ -1262,7 +1334,7 @@ namespace SPCRSkirt.UI
             }
             GUILayout.EndHorizontal();
 
-            // Conditional FK warning bar
+            // 条件付きの FK 警告バー
             if (target != null && target.IsStudioSkirtFkActive)
             {
                 GUILayout.Space(3f);
@@ -1272,6 +1344,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>保存先をダイアログで選び、対象キャラの設定を XML ファイルへ書き出す。</summary>
         private void ExportXmlViaNativeDialog(SpcrSkirtCharaController target)
         {
             if (target == null || target.Config == null) return;
@@ -1298,6 +1371,10 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>
+        /// ダイアログで選んだ XML ファイルを読み込み、対象キャラの設定へ適用する。
+        /// 対応していないスキーマの場合は、現在の設定を変更しない。
+        /// </summary>
         private void ImportXmlViaNativeDialog(SpcrSkirtCharaController target)
         {
             if (target == null) return;
@@ -1344,11 +1421,12 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>メインウィンドウ下部のデバッグバー（デバッグ線の切り替えと 13 色の凡例）を描画する。</summary>
         private void DrawBottomDebugBar()
         {
             GUILayout.BeginVertical(_theme.DebugBarStyle);
 
-            // Row 1: Debug Lines & Selected Only toggles + first half of 13-color wire legend
+            // 1 行目: Debug Lines と Selected Only の切り替え + 13 色のワイヤー凡例の前半
             GUILayout.BeginHorizontal();
             if (SpcrSkirtPlugin.ShowDebugLines != null)
             {
@@ -1373,6 +1451,7 @@ namespace SPCRSkirt.UI
             GUILayout.Space(4f);
 
             var entries = ColliderWireColors.LegendEntries;
+            // 最小幅の 820px でも切れないよう、1 行目に 7 項目、2 行目に 6 項目を並べる
             int splitIndex = 7; // 7 items on row 1, 6 items on row 2 so 820px min-width never clips
             for (int i = 0; i < splitIndex && i < entries.Length; i++)
             {
@@ -1383,7 +1462,7 @@ namespace SPCRSkirt.UI
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
 
-            // Row 2: Remaining wire legend entries
+            // 2 行目: ワイヤー凡例の残り
             if (entries.Length > splitIndex)
             {
                 GUILayout.BeginHorizontal();
@@ -1401,6 +1480,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>メインウィンドウのフッター（ステータス・選択状態・デバッグウィンドウのボタン）を描画する。</summary>
         private void DrawMainFooter(string selectedSlotLabel)
         {
             GUILayout.BeginHorizontal(_theme.FooterStyle);
@@ -1421,6 +1501,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
         }
 
+        /// <summary>サブウィンドウ共通のフッターに、ステータスを描画する。</summary>
         private void DrawSubWindowFooter()
         {
             GUILayout.BeginHorizontal(_theme.FooterStyle);
@@ -1431,6 +1512,11 @@ namespace SPCRSkirt.UI
 
         #region Scroll Pane Guard Helpers
 
+        /// <summary>
+        /// スライダーを含むスクロール領域を開始し、ホイール判定に使う保護状態を有効にする。
+        /// 必ず <c>EndSliderScrollPane</c> と対で呼び出す。
+        /// </summary>
+        /// <returns>開始前の縦スクロール位置。<c>EndSliderScrollPane</c> へそのまま渡す。</returns>
         private float BeginSliderScrollPane(ScrollPaneGuard guard, bool alwaysShowVertical)
         {
             _activeScrollGuard = guard;
@@ -1452,6 +1538,7 @@ namespace SPCRSkirt.UI
             return prevScrollY;
         }
 
+        /// <summary>スクロール領域を終了し、スクロールがあった場合は、その時刻をホイールの誤操作防止のために記録する。</summary>
         private void EndSliderScrollPane(ScrollPaneGuard guard, float prevScrollY)
         {
             GUILayout.EndScrollView();
@@ -1480,12 +1567,18 @@ namespace SPCRSkirt.UI
 
         #region Group Physics Scratch / Commit
 
+        /// <summary>使い捨ての物理設定を破棄する。次に表示するときに作り直される。</summary>
         private void InvalidateScratchPhysics()
         {
             _scratchPhysics = null;
             _scratchPhysicsKey = string.Empty;
         }
 
+        /// <summary>
+        /// グループの表示・編集に使う物理設定を返す。
+        /// 個別設定（CustomPhysics）があればそれを使い、なければプリセットまたはキャラ共通設定から使い捨ての複製を作る。
+        /// </summary>
+        /// <param name="isScratch">使い捨ての複製を返したか。true の場合、変更後に <c>CommitScratchPhysicsForGroup</c> で確定する必要がある。</param>
         private SPCRSkirtConfig GetDisplayPhysicsForGroup(SPCRSkirtConfig cfg, string groupId, out bool isScratch)
         {
             isScratch = false;
@@ -1508,6 +1601,7 @@ namespace SPCRSkirt.UI
             return _scratchPhysics;
         }
 
+        /// <summary>使い捨ての物理設定に加えた変更を、グループの個別設定として確定する。</summary>
         private void CommitScratchPhysicsForGroup(SPCRSkirtConfig cfg, string groupId)
         {
             if (cfg == null || _scratchPhysics == null) return;
@@ -1524,6 +1618,16 @@ namespace SPCRSkirt.UI
 
         #region Common Section Card / Slider / Toggle / Curve / Timeline Widgets
 
+        /// <summary>見出しに C/P/R ボタンを備えた、設定セクションのカードを描画する。</summary>
+        /// <param name="sectionId">コピー元と貼り付け先が同じ種類のセクションかを判定する ID。</param>
+        /// <param name="title">見出しに表示する文字列。</param>
+        /// <param name="targetCfg">編集対象の設定。</param>
+        /// <param name="baselineCfg">リセット時に使う基準の設定。</param>
+        /// <param name="copySection">セクションの項目を、第 1 引数から第 2 引数へ複製する処理。貼り付けとリセットの両方に使う。</param>
+        /// <param name="drawBody">セクションの中身を描画し、変更の有無を返す処理。</param>
+        /// <param name="changed">設定の確定が必要な変更があった場合に true になる。</param>
+        /// <param name="rebuildNeeded">物理の再構築が必要な変更があった場合に true になる。</param>
+        /// <param name="sectionRequiresRebuild">貼り付け・リセットの後に、物理の再構築が必要なセクションか。</param>
         private void DrawSectionCard(
             string sectionId,
             string title,
@@ -1592,6 +1696,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>対象キャラに対応する Studio の <c>OCIChar</c> を探す。見つかった結果は、対象が変わるまで使い回す。</summary>
         private OCIChar ResolveTimelineOci(SpcrSkirtCharaController target)
         {
             if (target == null || !StudioAPI.InsideStudio) return null;
@@ -1617,6 +1722,10 @@ namespace SPCRSkirt.UI
             return _timelineOci;
         }
 
+        /// <summary>
+        /// Timeline の対象を選ぶ「O」ボタンを描画する。選択中に押すと解除する。
+        /// Timeline を利用できない場合やパラメータ ID がない場合は、何も描画しない。
+        /// </summary>
         private void DrawTimelineButton(string paramId, int slotIndex, string displayName, Type valueType, string groupId = null)
         {
             if (!SpcrSkirtTimeline.IsAvailable || string.IsNullOrEmpty(paramId)) return;
@@ -1642,6 +1751,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>ベクトル値のパラメータを、まとめて Timeline の対象にする行を描画する。</summary>
         private void DrawTimelineVectorRow(string paramId, string displayName, int slotIndex = -1, string groupId = null)
         {
             if (!SpcrSkirtTimeline.IsAvailable) return;
@@ -1652,6 +1762,8 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
         }
 
+        /// <summary>ラベル・トグルスイッチ・リセットボタン・Timeline ボタンを並べた行を描画する。</summary>
+        /// <returns>値が変更されたか。</returns>
         private bool DrawToggle(string label, ref bool value, bool resetValue, string timelineParamId = null, int timelineSlotIndex = -1)
         {
             GUILayout.BeginHorizontal();
@@ -1671,6 +1783,12 @@ namespace SPCRSkirt.UI
             return changed;
         }
 
+        /// <summary>
+        /// スライダーまたは入力欄の上でのホイール操作を、値の増減方向に変換する。
+        /// 横ホイールは即座に受け付ける。縦ホイールは、Shift / Ctrl を押している場合を除き、
+        /// スクロール直後やカーソルを置いた直後には受け付けず、ペインのスクロールを優先する。
+        /// </summary>
+        /// <returns>増減の段数。正なら増加、負なら減少、操作がなければ 0。</returns>
         private int ResolveWheelDirection(string ctrlKey, Rect sliderRect, Rect textRect, bool isFocused, Event ev)
         {
             if (_dropdown.IsOpen) return 0;
@@ -1730,6 +1848,12 @@ namespace SPCRSkirt.UI
             return ev.delta.y < 0f ? 1 : -1;
         }
 
+        /// <summary>整数のスライダー行を描画する。数値入力・C/P/R・Timeline・ホイール操作に対応する。</summary>
+        /// <param name="resetValue">R ボタンで戻す値。</param>
+        /// <param name="uniqueKey">入力欄を識別するキー。同じ画面内で重複しないようにする。</param>
+        /// <param name="timelineParamId">Timeline のパラメータ ID。null なら Timeline ボタンを表示しない。</param>
+        /// <param name="timelineSlotIndex">Timeline に渡すスロット番号。スロットに属さない場合は -1。</param>
+        /// <returns>値が変更されたか。</returns>
         private bool DrawIntSlider(
             string label,
             ref int value,
@@ -1856,6 +1980,13 @@ namespace SPCRSkirt.UI
             return changed;
         }
 
+        /// <summary>小数のスライダー行を描画する。数値入力・C/P/R・Timeline・ホイール操作に対応する。</summary>
+        /// <param name="resetValue">R ボタンで戻す値。</param>
+        /// <param name="uniqueKey">入力欄を識別するキー。同じ画面内で重複しないようにする。</param>
+        /// <param name="timelineParamId">Timeline のパラメータ ID。null なら Timeline ボタンを表示しない。</param>
+        /// <param name="timelineSlotIndex">Timeline に渡すスロット番号。スロットに属さない場合は -1。</param>
+        /// <param name="timelineGroupId">Timeline に渡すグループ ID。グループに属さない場合は null。</param>
+        /// <returns>値が変更されたか。</returns>
         private bool DrawFloatSlider(
             string label,
             ref float value,
@@ -1973,6 +2104,11 @@ namespace SPCRSkirt.UI
             return changed;
         }
 
+        /// <summary>
+        /// カーブの始点（腰側）と終点（裾側）の値を編集するスライダーと、簡易プレビューを描画する。
+        /// キーが 2 つだけの場合は、変更後に接線を直線になるように更新する。
+        /// </summary>
+        /// <returns>値が変更されたか。</returns>
         private bool DrawCurveEndpoints(string label, CurveDto curve, CurveDto resetCurve, float min, float max, string uniqueKey)
         {
             if (curve == null || curve.Keys.Count == 0) return false;
@@ -2016,6 +2152,7 @@ namespace SPCRSkirt.UI
             return changed;
         }
 
+        /// <summary>項目名と値を縦に並べた統計タイルを描画する。</summary>
         private void DrawStatTile(string label, string value)
         {
             GUILayout.BeginVertical(_theme.StatTileStyle, GUILayout.ExpandWidth(true));
@@ -2024,6 +2161,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndVertical();
         }
 
+        /// <summary>文字列を整数として読み取る。言語に依存しない書式で失敗した場合は、現在のカルチャの書式でも試す。</summary>
         private static bool TryParseIntFlexible(string text, out int result)
         {
             result = 0;
@@ -2033,6 +2171,7 @@ namespace SPCRSkirt.UI
                    int.TryParse(s, NumberStyles.Integer, CultureInfo.CurrentCulture, out result);
         }
 
+        /// <summary>文字列を小数として読み取る。現在のカルチャの書式にも対応し、NaN と無限大は無効として扱う。</summary>
         private static bool TryParseFloatFlexible(string text, out float result)
         {
             result = 0f;
@@ -2043,6 +2182,7 @@ namespace SPCRSkirt.UI
             return ok && !float.IsNaN(result) && !float.IsInfinity(result);
         }
 
+        /// <summary>値の範囲が狭いほど小数点以下の桁数を増やして、数値を文字列にする。</summary>
         private static string FormatFloat(float v, float min, float max)
         {
             float range = max - min;
@@ -2051,6 +2191,7 @@ namespace SPCRSkirt.UI
             return v.ToString("F1", CultureInfo.InvariantCulture);
         }
 
+        /// <summary>値の範囲に応じたホイール 1 段分の変化量を求める。Shift で 0.1 倍、Ctrl で 5 倍にする。</summary>
         private static float ComputeFloatWheelStep(float min, float max, Event ev)
         {
             float range = max - min;
@@ -2067,6 +2208,7 @@ namespace SPCRSkirt.UI
             return step;
         }
 
+        /// <summary>カンマ区切りの文字列を分割する。前後の空白と空の項目は取り除く。</summary>
         private static List<string> ParseCsv(string input)
         {
             var list = new List<string>();
@@ -2079,6 +2221,7 @@ namespace SPCRSkirt.UI
             return list;
         }
 
+        /// <summary>掴みターゲットの種別を、短い表示名へ変換する。</summary>
         private static string GrabTargetLabel(SkirtGrabTargetType targetType)
         {
             switch (targetType)
@@ -2096,6 +2239,7 @@ namespace SPCRSkirt.UI
 
         #region Section Copy / Paste / Reset Helpers
 
+        /// <summary>Core Physics セクションの項目を複製する。重力は Y 成分だけを対象にする。</summary>
         private static void CopySection_CorePhysics(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.SubSteps = src.SubSteps;
@@ -2115,11 +2259,13 @@ namespace SPCRSkirt.UI
             dst.AutoSettleOnPoseSnap = src.AutoSettleOnPoseSnap;
         }
 
+        /// <summary>Wind セクションの項目を複製する。</summary>
         private static void CopySection_Wind(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.WindForce = src.WindForce != null ? new Vector3Dto(src.WindForce.X, src.WindForce.Y, src.WindForce.Z) : new Vector3Dto(0f, 0f, 0f);
         }
 
+        /// <summary>Solver &amp; Limits セクションの項目を複製する。重力は X・Z 成分だけを対象にする。</summary>
         private static void CopySection_SolverLimits(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.StabilizationFrameRate = src.StabilizationFrameRate;
@@ -2137,6 +2283,7 @@ namespace SPCRSkirt.UI
             dst.EnableWindForcePowerToAnimationBlendRatio = src.EnableWindForcePowerToAnimationBlendRatio;
         }
 
+        /// <summary>Curves セクションの項目を複製する。画面に表示しない質量のカーブも含む。</summary>
         private static void CopySection_Curves(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.MassScaleCurve = src.MassScaleCurve?.Clone() ?? CurveDto.Constant(1f);
@@ -2146,6 +2293,7 @@ namespace SPCRSkirt.UI
             dst.HorizontalSlackCurve = src.HorizontalSlackCurve?.Clone() ?? CurveDto.Linear(0f, 0.015f);
         }
 
+        /// <summary>Constraints セクションの項目を複製する。</summary>
         private static void CopySection_Constraints(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.IsComputeStructuralVertical = src.IsComputeStructuralVertical;
@@ -2159,6 +2307,7 @@ namespace SPCRSkirt.UI
             dst.VerticalStiffness = src.VerticalStiffness;
         }
 
+        /// <summary>Edge Collisions &amp; Angle Lock セクションの項目を複製する。</summary>
         private static void CopySection_EdgeCollisionAngle(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.IsCollideStructuralVertical = src.IsCollideStructuralVertical;
@@ -2172,6 +2321,7 @@ namespace SPCRSkirt.UI
             dst.LimitPowerCurve = src.LimitPowerCurve?.Clone() ?? CurveDto.Constant(1f);
         }
 
+        /// <summary>Settle / Unbury セクションの項目を複製する。</summary>
         private static void CopySection_Settle(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.AutoSettleOnInit = src.AutoSettleOnInit;
@@ -2184,6 +2334,7 @@ namespace SPCRSkirt.UI
             dst.PoseSnapColliderAngleDeg = src.PoseSnapColliderAngleDeg;
         }
 
+        /// <summary>Fake Wave セクションの項目を複製する。</summary>
         private static void CopySection_FakeWave(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.IsFakeWave = src.IsFakeWave;
@@ -2191,12 +2342,14 @@ namespace SPCRSkirt.UI
             dst.FakeWavePower = src.FakeWavePower;
         }
 
+        /// <summary>キャラ共通のコライダー設定全体を複製する。Surface Force と部位のミュート状態も含む。</summary>
         private static void CopySection_Colliders(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             if (src == null || dst == null) return;
             dst.Colliders = src.Colliders != null ? src.Colliders.Clone() : new CharacterColliderConfig();
         }
 
+        /// <summary>コライダー設定のうち、Surface Force だけを複製する。</summary>
         private static void CopySection_ColliderBridge(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             if (src == null || dst == null) return;
@@ -2205,6 +2358,7 @@ namespace SPCRSkirt.UI
             dstCol.SurfaceColliderForce = srcCol.SurfaceColliderForce;
         }
 
+        /// <summary>Detection &amp; Tracking セクションの項目を複製する。</summary>
         private static void CopySection_Detection(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.IncludeTopClothes = src.IncludeTopClothes;
@@ -2217,11 +2371,13 @@ namespace SPCRSkirt.UI
             dst.ExcludedBoneKeywords = src.ExcludedBoneKeywords != null ? new List<string>(src.ExcludedBoneKeywords) : new List<string>();
         }
 
+        /// <summary>Capture セクションの項目を複製する。</summary>
         private static void CopySection_Capture(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.UseExactCaptureStep = src.UseExactCaptureStep;
         }
 
+        /// <summary>Surface Deform セクションの項目を複製する。</summary>
         private static void CopySection_SurfaceDeform(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             dst.EnableSurfaceDeform = src.EnableSurfaceDeform;
@@ -2233,6 +2389,7 @@ namespace SPCRSkirt.UI
             dst.SurfaceDeformUpdateTangents = src.SurfaceDeformUpdateTangents;
         }
 
+        /// <summary>Grab の共通調整値と、全掴みスロットの設定を複製する。</summary>
         private static void CopySection_GrabSettings(SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
             if (src == null || dst == null) return;

@@ -12,8 +12,13 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>
+    /// <c>SpcrSkirtGui</c> の Grab ウィンドウを描画する部分。
+    /// 掴みスロットごとのターゲット・チェーン・強さと、キャラ共通の Grab 調整値を扱う。
+    /// </summary>
     public partial class SpcrSkirtGui
     {
+        /// <summary>Grab ウィンドウの本体を描画し、変更があれば対象キャラへ反映する。</summary>
         private void DrawGrabWindow(int id)
         {
             bool xuaBlocked = AutoTranslatorGuard.Begin();
@@ -58,7 +63,7 @@ namespace SPCRSkirt.UI
 
                             GUILayout.BeginVertical(_theme.SubCardStyle);
 
-                            // Accordion Header: ▶/▼ Slot i (Target: resolved name) + [ON] badge + Pick button
+                            // アコーディオンの見出し: ▶/▼ スロット番号（ターゲット: 解決済みの名前）+ [ON] バッジ + Pick ボタン
                             GUILayout.BeginHorizontal();
                             string arrow = _grabSlotExpanded[i] ? "▼ " : "▶ ";
                             string headerDetail = GrabSlotResolvedDetail(slot);
@@ -205,6 +210,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>Grab ウィンドウのヘッダーを描画する。閉じるボタンでは、待機中のオブジェクト選択も取り消す。</summary>
         private void DrawGrabWindowHeader(SpcrSkirtCharaController target)
         {
             GUILayout.BeginHorizontal(_theme.CompactHeaderStyle);
@@ -227,8 +233,11 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
         }
 
-        // Chain Index 行: [Auto] [<] [数値入力] [>] (/ N) [C][P][R][O] ステッパー。
-        // 遷移ルールは純 C# の SkirtUiStepperLogic へ委譲し、実チェーン数・ループ・掴み中番号をランタイムから取得する。
+        /// <summary>
+        /// Chain Index 行を [Auto] [&lt;] [数値入力] [&gt;] (/ N) [C][P][R][O] のステッパーとして描画する。
+        /// 遷移ルールは純 C# の <c>SkirtUiStepperLogic</c> へ委譲し、実チェーン数・ループ・掴み中番号をランタイムから取得する。
+        /// </summary>
+        /// <returns>Chain Index が変更されたか。</returns>
         private bool DrawGrabChainStepper(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
         {
             if (slot == null || target == null) return false;
@@ -323,6 +332,7 @@ namespace SPCRSkirt.UI
             return previous != slot.ChainIndex;
         }
 
+        /// <summary>掴む点を解決できない理由を、対処方法を含む警告文へ変換する。</summary>
         private static string FormatGrabUnresolvedBanner(SkirtGrabUnresolvedReason reason)
         {
             switch (reason)
@@ -342,6 +352,10 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>
+        /// 掴む対象のグループを選ぶドロップダウンと、結び付いているインスタンス数を描画する。
+        /// 対象を変更した場合は、スロットの掴み状態をリセットして設定を確定する。
+        /// </summary>
         private void DrawGrabTargetGroupDropdown(
             SpcrSkirtCharaController target,
             SPCRSkirtConfig cfg,
@@ -384,6 +398,7 @@ namespace SPCRSkirt.UI
                 _theme.SmallMutedStyle);
         }
 
+        /// <summary>掴む対象の選択肢として、先頭の自動と、Allow Grab が有効なグループを列挙する。</summary>
         private static List<DropdownOption> BuildGrabTargetGroupOptions(SPCRSkirtConfig cfg, string currentTargetGroupId)
         {
             cfg.EnsureGroupsNormalized();
@@ -403,11 +418,13 @@ namespace SPCRSkirt.UI
 
         // ---- Task 2.3.2: Target Type ドロップダウン ＆ 外部ターゲット指定行 ----
 
+        /// <summary>他キャラの手（左右どちらか）を表すターゲット種別か。</summary>
         private static bool IsOtherHandGrabType(SkirtGrabTargetType t)
         {
             return t == SkirtGrabTargetType.OtherCharaLeftHand || t == SkirtGrabTargetType.OtherCharaRightHand;
         }
 
+        /// <summary>ターゲット種別を選ぶ行を描画する。Maker で外部種別が設定されている場合は、無効である旨だけを表示する。</summary>
         private void DrawGrabTargetTypeRow(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
         {
             if (slot == null) return;
@@ -454,6 +471,7 @@ namespace SPCRSkirt.UI
             GUILayout.EndHorizontal();
         }
 
+        /// <summary>ターゲット種別の選択肢を作る。他キャラの手と Studio アイテムは Studio でだけ追加する。</summary>
         private List<DropdownOption> BuildGrabTargetTypeOptions(SkirtGrabSlotConfig slot)
         {
             var list = new List<DropdownOption>(6);
@@ -469,11 +487,16 @@ namespace SPCRSkirt.UI
             return list;
         }
 
+        /// <summary>ターゲット種別 1 件分の選択肢を追加する。値には列挙値の整数を文字列にしたものを使う。</summary>
         private static void AddGrabTypeOption(List<DropdownOption> list, SkirtGrabTargetType type, string label, SkirtGrabTargetType current)
         {
             list.Add(new DropdownOption(((int)type).ToString(), label, type == current));
         }
 
+        /// <summary>
+        /// 外部ターゲット（他キャラの手・Studio アイテム）を指定する行を描画する。
+        /// Studio アイテムで FK の相対パスが設定されている場合は、その行も表示する。
+        /// </summary>
         private void DrawGrabExternalTargetRow(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
         {
             if (slot == null || !SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType)) return;
@@ -552,6 +575,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>オブジェクト選択の開始ボタンを描画する。待機中は取り消しボタンとして働く。</summary>
         private void DrawGrabPickObjectButton(SpcrSkirtCharaController target, int slotIndex, bool waiting)
         {
             if (waiting)
@@ -570,6 +594,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>外部ターゲットの指定を解除するボタンを描画する。</summary>
         private void DrawGrabClearObjectButton(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot, int slotIndex)
         {
             if (GUILayout.Button("×", _theme.MiniButtonStyle, GUILayout.Width(24f), GUILayout.Height(20f)))
@@ -582,6 +607,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>指定したキーのオブジェクトが、現在の Studio シーンに存在するか。</summary>
         private static bool IsGrabKeyPresentInScene(int key)
         {
             return key >= 0
@@ -591,6 +617,7 @@ namespace SPCRSkirt.UI
                 && Studio.Studio.Instance.dicObjectCtrl.ContainsKey(key);
         }
 
+        /// <summary>FK の相対パスから対象の Transform を見つけられるか。パスが空なら常に true。</summary>
         private static bool IsGrabItemSubPathResolvable(SkirtGrabSlotConfig slot)
         {
             if (slot == null || string.IsNullOrEmpty(slot.TargetSubPath)) return true;
@@ -602,6 +629,7 @@ namespace SPCRSkirt.UI
             return rootTr.Find(slot.TargetSubPath) != null;
         }
 
+        /// <summary>Studio アイテムの表示名を返す。未設定の場合や、シーンに存在しない場合は、その旨を示す文字列を返す。</summary>
         private static string ResolveGrabItemDisplay(SkirtGrabSlotConfig slot)
         {
             if (slot == null || slot.TargetObjectKey < 0) return Loc.T("grab.unassigned", "<Unassigned>");
@@ -628,6 +656,7 @@ namespace SPCRSkirt.UI
             return "#" + key + ": " + nm + sub;
         }
 
+        /// <summary>パートナーに選択中のキャラの表示名を返す。未選択なら選択を促す文字列、見つからなければその旨を返す。</summary>
         private static string ResolveGrabPartnerLabel(SkirtGrabSlotConfig slot)
         {
             int key = slot != null ? slot.TargetObjectKey : -1;
@@ -642,6 +671,7 @@ namespace SPCRSkirt.UI
             return Loc.F("grab.partnerMissing", "#{0} (missing)", key);
         }
 
+        /// <summary>パートナーの選択肢として、先頭の未設定と、シーン内の自分以外のキャラを列挙する。</summary>
         private List<DropdownOption> BuildGrabPartnerOptions(SpcrSkirtCharaController target, SkirtGrabSlotConfig slot)
         {
             int currentKey = slot != null ? slot.TargetObjectKey : -1;

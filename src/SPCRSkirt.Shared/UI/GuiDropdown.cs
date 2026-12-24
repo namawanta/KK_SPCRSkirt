@@ -5,12 +5,17 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>ドロップダウンの選択肢 1 件分。</summary>
     internal struct DropdownOption
     {
+        /// <summary>選択時にコールバックへ渡す値。</summary>
         public string Value;
+        /// <summary>一覧に表示する文字列。</summary>
         public string Label;
+        /// <summary>現在選択中の項目か。</summary>
         public bool IsSelected;
 
+        /// <summary>値・表示文字列・選択状態を指定して選択肢を作る。null の文字列は空文字列として扱う。</summary>
         public DropdownOption(string value, string label, bool isSelected)
         {
             Value = value ?? string.Empty;
@@ -20,9 +25,9 @@ namespace SPCRSkirt.UI
     }
 
     /// <summary>
-    /// Scrollable IMGUI dropdown rendered in a topmost overlay GUI.Window so it is never clipped
-    /// by parent ScrollViews or window bounds, and scales smoothly to 50-100+ groups.
-    /// Zero allocation when closed (options are only queried on open).
+    /// スクロールに対応した IMGUI のドロップダウン。
+    /// 最前面のオーバーレイ <c>GUI.Window</c> に描画するため、親の ScrollView やウィンドウの範囲で切り取られず、
+    /// 50～100 件以上のグループでも無理なく扱える。選択肢は開くときにだけ問い合わせ、閉じている間は生成しない。
     /// </summary>
     internal sealed class GuiDropdown
     {
@@ -40,9 +45,12 @@ namespace SPCRSkirt.UI
         private SpcrSkirtTheme _activeTheme;
         private readonly Dictionary<string, Rect> _lastLocalRects = new Dictionary<string, Rect>(StringComparer.Ordinal);
 
+        /// <summary>ドロップダウンが開いているか。</summary>
         public bool IsOpen => !string.IsNullOrEmpty(_openKey) && _cachedOptions != null;
+        /// <summary>一覧の表示領域（スクリーン座標）。閉じている間は空の矩形。</summary>
         public Rect PopupRect => _popupRect;
 
+        /// <summary>一覧を閉じ、選択肢とコールバックの参照を手放す。</summary>
         public void Close()
         {
             _openKey = null;
@@ -52,6 +60,14 @@ namespace SPCRSkirt.UI
             _popupRect = Rect.zero;
         }
 
+        /// <summary>ドロップダウンを開閉するボタンを描画する。開いている間に同じボタンを押すと閉じる。</summary>
+        /// <param name="key">ボタンを識別する一意のキー。</param>
+        /// <param name="displayLabel">ボタンに表示する現在の値。空なら「--」を表示する。</param>
+        /// <param name="getOptions">選択肢を取得する関数。開くときにだけ呼び出す。</param>
+        /// <param name="onSelected">選択された項目の値を受け取るコールバック。</param>
+        /// <param name="width">ボタンの幅。0 以下なら利用可能な幅まで広げる。</param>
+        /// <param name="buttonStyle">ボタンのスタイル。</param>
+        /// <returns>ボタンが押されたか（一覧の開閉や、選択肢の有無は問わない）。</returns>
         public bool DrawButton(
             string key,
             string displayLabel,
@@ -120,6 +136,12 @@ namespace SPCRSkirt.UI
             return false;
         }
 
+        /// <summary>
+        /// 開いている一覧をオーバーレイウィンドウとして描画する。ウィンドウのコールバック関数の外側で呼び出す。
+        /// 下に収まらなければ上側へ表示し、Esc キー・範囲外のクリック・範囲外のスクロールで閉じる。
+        /// </summary>
+        /// <param name="overlayWindowId">オーバーレイに使う <c>GUI.Window</c> の ID。</param>
+        /// <param name="theme">一覧の描画に使うテーマ。</param>
         public void DrawOverlay(int overlayWindowId, SpcrSkirtTheme theme)
         {
             if (!IsOpen || theme == null) return;
@@ -175,6 +197,7 @@ namespace SPCRSkirt.UI
             IMGUIUtils.EatInputInRect(_popupRect);
         }
 
+        /// <summary>一覧の中身を描画する。項目が選ばれたら、一覧を閉じてからコールバックを呼び出す。</summary>
         private void DrawPopupWindow(int id)
         {
             bool xuaBlocked = AutoTranslatorGuard.Begin();

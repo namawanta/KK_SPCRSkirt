@@ -9,16 +9,24 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>物理制約・コライダー・選択スロットの軸を、対象カメラ上に GL の線で描くデバッグ表示。</summary>
     public class DebugDrawer : MonoBehaviour
     {
         private Material _lineMat;
 
+        /// <summary>描画対象のキャラ。null なら何も描かない。</summary>
         public SpcrSkirtCharaController TargetController { get; set; }
+        /// <summary>選択中のグループ（またはスロット）に関係する制約とコライダーだけを描くか。</summary>
         public bool SelectedSlotOnly { get; set; }
+        /// <summary>選択中の物理グループの ID。絞り込みでは <c>SelectedSlotKey</c> より優先する。</summary>
         public string SelectedGroupId { get; set; }
+        /// <summary>選択中のスロットキー。グループ未選択時の絞り込みと、軸ギズモの対象に使う。</summary>
         public string SelectedSlotKey { get; set; }
+        /// <summary>選択スロットの位置に軸ギズモを描くか。デバッグ線の表示設定とは独立して働く。</summary>
         public bool DrawSelectedSlotGizmo { get; set; }
 
+        /// <summary>描画対象のカメラを返す。Studio では有効なメインカメラを優先し、なければ <c>Camera.main</c> を使う。</summary>
+        /// <returns>有効なカメラ。見つからなければ null。</returns>
         internal static Camera ResolveTargetCamera()
         {
             if (StudioAPI.InsideStudio && Studio.Studio.IsInstance())
@@ -40,6 +48,10 @@ namespace SPCRSkirt.UI
             return (main != null && main.isActiveAndEnabled) ? main : null;
         }
 
+        /// <summary>
+        /// 線の描画に使うマテリアルを、未作成の場合だけ作る。
+        /// 半透明で合成し、<c>_ZTest</c> を Always にして体や衣装に隠れず表示する。
+        /// </summary>
         private void EnsureMaterial()
         {
             if (_lineMat != null) return;
@@ -58,6 +70,10 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>
+        /// カメラの描画後に、デバッグ線と軸ギズモを描く。
+        /// 対象カメラ以外（ミラーやサムネイル用など）の描画では何もしない。例外が起きても <c>GL.End</c> と <c>GL.PopMatrix</c> は必ず実行する。
+        /// </summary>
         private void OnRenderObject()
         {
             bool showDebugLines = SpcrSkirtPlugin.ShowDebugLines != null && SpcrSkirtPlugin.ShowDebugLines.Value;
@@ -156,6 +172,7 @@ namespace SPCRSkirt.UI
                                 {
                                     var col = ctrl._ColliderTbl[c];
                                     if (col == null || !col.isActiveAndEnabled) continue;
+                                    // 巨大な床の球は描かない
                                     if (col._Radius > 20f) continue; // skip huge floor sphere
                                     // プールが保持する固定インデックス順の部位を権威として使う。
                                     BodyColliderPartMask part = pool != null && c < pool.EntryCount
@@ -185,6 +202,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>選択スロットの位置に、白いひし形のマーカーと X/Y/Z 軸の矢印を描く。</summary>
         private void DrawSelectedSlotAxisGizmo()
         {
             var slots = TargetController.DetectedSkirtSlots;
@@ -213,7 +231,7 @@ namespace SPCRSkirt.UI
             Vector3 up = rot * Vector3.up;
             Vector3 forward = rot * Vector3.forward;
 
-            // Origin white diamond/octahedron marker
+            // 原点に描く白いひし形（八面体）のマーカー
             GL.Color(Color.white);
             Vector3 px = origin + right * markerR;
             Vector3 nx = origin - right * markerR;
@@ -234,20 +252,22 @@ namespace SPCRSkirt.UI
             GL.Vertex(nx); GL.Vertex(nz);
             GL.Vertex(nz); GL.Vertex(px);
 
-            // X axis (Red)
+            // X 軸（赤）
             DrawGizmoAxis(origin, right, up, axisLen, headLen, headHalfW, new Color(1f, 0.2f, 0.2f, 1f));
-            // Y axis (Green)
+            // Y 軸（緑）
             DrawGizmoAxis(origin, up, right, axisLen, headLen, headHalfW, new Color(0.2f, 1f, 0.2f, 1f));
-            // Z axis (Blue)
+            // Z 軸（青）
             DrawGizmoAxis(origin, forward, right, axisLen, headLen, headHalfW, new Color(0.3f, 0.6f, 1f, 1f));
         }
 
+        /// <summary>軸ギズモの位置と回転を、チェーンの根元、参照ボーン、スロットのルートの順に探して求める。</summary>
+        /// <returns>位置と回転を求められたか。</returns>
         private static bool TryResolveSlotGizmoPose(SkirtSlotInfo slot, out Vector3 origin, out Quaternion rot)
         {
             origin = Vector3.zero;
             rot = Quaternion.identity;
 
-            // 1. Average position of valid ChainRoots (rotation from first valid ChainRoot or SlotRoot)
+            // 1. 有効な ChainRoots の平均位置（回転は最初の有効な ChainRoot、なければ SlotRoot から取る）
             var chainRoots = slot.ChainRoots;
             if (chainRoots != null && chainRoots.Count > 0)
             {
@@ -272,7 +292,7 @@ namespace SPCRSkirt.UI
                 }
             }
 
-            // 2. Fallback: average position of valid ReferencedSkirtBones (struct enumerator, zero GC)
+            // 2. 代替: 有効な ReferencedSkirtBones の平均位置（構造体の列挙子を使うためゼロ GC）
             var refBones = slot.ReferencedSkirtBones;
             if (refBones != null && refBones.Count > 0)
             {
@@ -296,7 +316,7 @@ namespace SPCRSkirt.UI
                 }
             }
 
-            // 3. Fallback: SlotRoot transform
+            // 3. 代替: SlotRoot の Transform
             if (slot.SlotRoot != null)
             {
                 var tr = slot.SlotRoot.transform;
@@ -308,6 +328,7 @@ namespace SPCRSkirt.UI
             return false;
         }
 
+        /// <summary>軸 1 本分の線と、先端の矢じりを描く。</summary>
         private static void DrawGizmoAxis(
             Vector3 origin,
             Vector3 dir,
@@ -382,6 +403,7 @@ namespace SPCRSkirt.UI
             return ColliderWireColors.GetPartColor(mask, col._IsInverseCollider);
         }
 
+        /// <summary>各制約の両端の点を結ぶ線を描く。</summary>
         private static void DrawConstraints(SPCRJointDynamicsController.SPCRJointDynamicsConstraint[] constraints, Color color)
         {
             if (constraints == null) return;
@@ -395,6 +417,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>コライダーのワイヤーフレームを描く。高さがほぼ 0 なら球、それ以外は両端の半径が異なり得るカプセルにする。</summary>
         private static void DrawCollider(SPCRJointDynamicsCollider col, float collisionScale, Color color)
         {
             GL.Color(color);
@@ -435,6 +458,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>半円を線分で近似して描く。</summary>
         private static void DrawHalfCircle(Vector3 center, Quaternion rot, float radius, int segments)
         {
             float step = Mathf.PI / segments;
@@ -449,6 +473,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>円を線分で近似して描く。</summary>
         private static void DrawCircle(Vector3 center, Quaternion rot, float radius, int segments)
         {
             float step = Mathf.PI * 2f / segments;
@@ -463,6 +488,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>描画用のマテリアルを破棄する。</summary>
         private void OnDestroy()
         {
             if (_lineMat != null)

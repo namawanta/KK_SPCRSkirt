@@ -8,8 +8,13 @@ using UnityEngine;
 
 namespace SPCRSkirt.UI
 {
+    /// <summary>
+    /// <c>SpcrSkirtGui</c> のデバッグウィンドウ（Debug &amp; Info）を描画する部分。
+    /// 性能の計測値、最適化の切り替え、診断ログの出力、対象キャラの有効グループ一覧を扱う。
+    /// </summary>
     public partial class SpcrSkirtGui
     {
+        /// <summary>デバッグウィンドウの本体を 4 枚のカードで描画する。対象キャラがいない場合は案内だけを表示する。</summary>
         private void DrawDebugWindow(int id)
         {
             bool xuaBlocked = AutoTranslatorGuard.Begin();
@@ -46,7 +51,7 @@ namespace SPCRSkirt.UI
 
                     GUILayout.BeginVertical(GUILayout.Width(innerWidth), GUILayout.MaxWidth(innerWidth));
 
-                    // Card 1: Performance (All Active SPCR)
+                    // カード 1: 性能（動作中の全 SPCR）
                     var jm = SPCRJointDynamicsJobManager.Instance;
                     GUILayout.BeginVertical(_theme.CardStyle, GUILayout.Width(innerWidth));
                     GUILayout.Label(Loc.T("debug.perf.title", "Performance (All Active SPCR)"), _theme.SectionTitleStyle);
@@ -90,7 +95,7 @@ namespace SPCRSkirt.UI
                     }
                     GUILayout.EndVertical();
 
-                    // Card 2: Surface Deform (Layer 2)
+                    // カード 2: Surface Deform（Layer 2）
                     GUILayout.BeginVertical(_theme.CardStyle, GUILayout.Width(innerWidth));
                     GUILayout.Label(Loc.T("debug.deform.title", "Surface Deform (Layer 2)"), _theme.SectionTitleStyle);
                     var deformManager = SkirtSurfaceDeformManager.Instance;
@@ -116,7 +121,7 @@ namespace SPCRSkirt.UI
                     bool skipSurface = _theme.DrawToggleSwitch(Loc.T("debug.deform.p3a", "Skip Unused Surface Build (P-3a)"), SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild);
                     if (skipSurface != SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild)
                     {
-                        // A bound entry syncs the flag and splits the session through SettingChanged.
+                        // 設定項目が紐付いている場合は、SettingChanged を通じてフラグの同期と計測セッションの分割が行われる
                         var p3aConfig = SpcrSkirtPlugin.SkipUnusedSurfaceBuildConfig;
                         if (p3aConfig != null) p3aConfig.Value = skipSurface;
                         if (SkirtPipelineDiagnostics.SkipUnusedSurfaceBuild != skipSurface)
@@ -138,7 +143,7 @@ namespace SPCRSkirt.UI
                     }
                     GUILayout.EndVertical();
 
-                    // Card 3: Debug Draw & Log (Dump button only; Debug Lines & 13-color legend live in Main bottom bar)
+                    // カード 3: デバッグ描画とログ（ダンプボタンのみ。デバッグ線と 13 色の凡例はメインウィンドウ下部のバーにある）
                     GUILayout.BeginVertical(_theme.CardStyle, GUILayout.Width(innerWidth));
                     GUILayout.Label(Loc.T("debug.log.title", "Debug Draw & Log"), _theme.SectionTitleStyle);
                     GUILayout.Space(3f);
@@ -149,7 +154,7 @@ namespace SPCRSkirt.UI
                     }
                     GUILayout.EndVertical();
 
-                    // Card 4: Active Groups on Target
+                    // カード 4: 対象キャラの有効グループ
                     GUILayout.BeginVertical(_theme.CardStyle, GUILayout.Width(innerWidth));
                     GUILayout.Label(Loc.T("debug.groups.title", "Active Groups on Target"), _theme.SectionTitleStyle);
                     GUILayout.Space(2f);
@@ -207,6 +212,7 @@ namespace SPCRSkirt.UI
             }
         }
 
+        /// <summary>デバッグウィンドウのヘッダー（タイトル・バージョン・対象キャラ名・閉じるボタン）を描画する。</summary>
         private void DrawDebugWindowHeader(SpcrSkirtCharaController target)
         {
             GUILayout.BeginHorizontal(_theme.CompactHeaderStyle);
