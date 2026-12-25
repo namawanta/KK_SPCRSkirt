@@ -91,7 +91,7 @@ namespace SPCR
             public Vector3 BoneAxis;
             /// <summary>Rest 姿勢でのワールド位置。</summary>
             public Vector3 Position;
-            /// <summary>Rest 姿勢で親ポイントへ向かうベクトル（親が無ければ下向き）。</summary>
+            /// <summary>Rest 姿勢で親から自分へ向かうベクトル（親が無ければ下向き）。</summary>
             public Vector3 Direction;
         }
 
@@ -1367,6 +1367,17 @@ namespace SPCR
             Array.Clear(_published, 0, MaxGrabPins);
             _publishedFrame = -1;
             PublishResiduals(default);
+        }
+
+        /// <summary>
+        /// Rest 姿勢での親から自分へ向かうベクトルを求める。
+        /// 実行中に保存する <see cref="PointRW.Direction_Previous"/> と同じ向きで、親と重なったときの位置の補完に使う。
+        /// </summary>
+        /// <param name="selfPos">自分のワールド位置。</param>
+        /// <param name="parentPos">親ポイントのワールド位置。</param>
+        internal static Vector3 ResolveInitialParentOffset(Vector3 selfPos, Vector3 parentPos)
+        {
+            return selfPos - parentPos;
         }
 
         /// <summary>入力データの調整値を <see cref="PointR"/> へ写す。初期姿勢・親までの長さ・ForceFadeRatio は変更しない。</summary>

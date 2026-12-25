@@ -109,6 +109,7 @@ namespace SPCRSkirt.JobOfflineTests
                 checks.Add(RunFourConfig5193FrameEquivalence(out var sampleSnapA, out var sampleSnapB));
                 checks.Add(RunNegativePropagationChecks(sampleSnapA, sampleSnapB));
                 checks.Add(RunL1HistoryRealJobVerification());
+                checks.Add(RunInitialDegenerateParentOffset());
             }
             finally
             {
@@ -1190,6 +1191,69 @@ namespace SPCRSkirt.JobOfflineTests
             public Transform[] FlatPlanes;
             public SPCRJointDynamicsController.SPCRJointDynamicsSurfaceFace[] Surfaces;
             public SPCRJointDynamicsJob.AngleLimitConfig AngleLimit;
+        }
+
+        // -----------------------------------------------------------------------------------------
+        // F1: on the very first apply, a point collapsed onto its parent must be restored to
+        //     parent + (self - parent), i.e. to its rest side and not to the mirrored side.
+        // -----------------------------------------------------------------------------------------
+        private static CheckResult RunInitialDegenerateParentOffset()
+        {
+            var root = new Transform { position = Vector3.zero, rotation = Quaternion.identity };
+            var rig = CreateSkirtRig(0, 0.015f, false, chainCount: 4, depth: 3);
+            for (int i = 0; i < rig.Points.Length; ++i)
+            {
+                int parent = rig.Points[i].Parent;
+                if (parent >= 0)
+                    rig.Points[i].Direction = SPCRJointDynamicsJob.ResolveInitialParentOffset(
+                        rig.Points[i].Position, rig.Points[parent].Position);
+            }
+
+            var job = new SPCRJointDynamicsJob();
+            int tested = 0;
+            string error = string.Empty;
+            try
+            {
+                if (!InitializeJob(job, root, rig))
+                {
+                    error = "init failed";
+                }
+                else
+                {
+                    // Collapse only depth 1: its parents are fixed roots, so their output stays at the rest position.
+                    // No Simulation call precedes this, so only the initial offset can be used.
+                    job.ResetOutputsToRest(rig.InitialPositions);
+                    for (int i = 0; i < rig.Points.Length; ++i)
+                        if (rig.Points[i].Depth == 1) job.CollapseOutputOntoParent(i);
+
+                    job.PostSimulation(0f);
+                    var snap = default(SPCRJointDynamicsJob.FrameSnapshot);
+                    job.CaptureSnapshot(ref snap);
+                    for (int i = 0; i < rig.Points.Length; ++i)
+                    {
+                        if (rig.Points[i].Depth != 1) continue;
+                        tested++;
+                        Vector3 parentPos = rig.InitialPositions[rig.Points[i].Parent];
+                        Vector3 expected = parentPos + (rig.InitialPositions[i] - parentPos);
+                        Vector3 actual = snap.Points[i].Output;
+                        if ((actual - expected).magnitude > 1e-5f && string.IsNullOrEmpty(error))
+                            error = $"pt={i} output={actual} expected={expected}";
+                    }
+                }
+            }
+            finally
+            {
+                job.Uninitialize();
+            }
+
+            return new CheckResult
+            {
+                Name = "f1-initial-degenerate-parent-offset",
+                Passed = tested == 4 && string.IsNullOrEmpty(error),
+                Detail = string.IsNullOrEmpty(error)
+                    ? $"tested={tested}/4 output == parent + (self - parent)"
+                    : "FAILED: " + error
+            };
         }
 
         private static bool InitializeJob(SPCRJointDynamicsJob job, Transform root, SkirtRig rig)

@@ -1282,7 +1282,9 @@ namespace SPCR
                 Transform parentTr = src._RefParentPoint != null ? src._RefParentPoint.transform : src.transform.parent;
                 points[i].Position = _restPosScratch[i];
                 points[i].Direction = src._RefParentPoint != null
-                    ? _restPosScratch[src._RefParentPoint._Index] - _restPosScratch[i] : Vector3.down;
+                    ? SPCRJointDynamicsJob.ResolveInitialParentOffset(
+                        _restPosScratch[i], _restPosScratch[src._RefParentPoint._Index])
+                    : Vector3.down;
                 points[i].ParentLength = _parentLenScratch[i];
                 points[i].PointRadius = src._PointRadius;
                 points[i].LimitPower = Mathf.Clamp01(_LimitPowerCurve.Evaluate(rate));
@@ -2163,30 +2165,12 @@ namespace SPCR
 
             var childPointA = GetChildJointDynamicsPoint(PointA);
             var childPointB = GetChildJointDynamicsPoint(PointB);
-            var childPointA2 = GetChildJointDynamicsPoint(childPointA);
-            var childPointB2 = GetChildJointDynamicsPoint(childPointB);
-            var childPointA3 = GetChildJointDynamicsPoint(childPointA2);
-            var childPointB3 = GetChildJointDynamicsPoint(childPointB2);
 
             if (childPointA != null)
             {
                 ConstraintList.Add(new SPCRJointDynamicsConstraint(
                     ConstraintType.Shear,
                     childPointA,
-                    PointB));
-            }
-            else if (childPointA2 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    childPointA2,
-                    PointB));
-            }
-            else if (childPointA3 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    childPointA3,
                     PointB));
             }
 
@@ -2196,20 +2180,6 @@ namespace SPCR
                     ConstraintType.Shear,
                     PointA,
                     childPointB));
-            }
-            else if (childPointB2 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    PointA,
-                    childPointB2));
-            }
-            else if (childPointB3 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    PointA,
-                    childPointB3));
             }
             CreationConstraintShear(childPointA, childPointB, ref ConstraintList);
         }

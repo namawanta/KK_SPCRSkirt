@@ -1904,9 +1904,10 @@ namespace SPCRSkirt.Core
             _grabAutoLockedPoint[slot] = pointIndex;
         }
 
-        /// <summary>指定スロットの Auto ロックだけを解除する。適用済みのピンはそのまま残る。</summary>
+        /// <summary>指定スロットの Auto ロックだけを解除する。適用済みのピンはそのまま残る。範囲外の番号は無視する。</summary>
         public void ClearGrabMapping(int slot)
         {
+            if (slot < 0 || slot >= _grabAutoLocked.Length) return;
             _grabAutoLocked[slot] = false;
             _grabAutoLockedPoint[slot] = -1;
         }
