@@ -2252,13 +2252,6 @@ namespace SPCRSkirt.Core
             SkirtLayer2Diagnostics.EndCharaColliderSyncTiming(record, l2Session, start, ref timing);
         }
 
-        /// <summary>互換用の入口。共有プール側で毎フレーム更新するため何も行わず、常に false を返す。</summary>
-        public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
-        {
-            // プールは共有のため、個別リフィットはここで行わない（プール側の TickGeometry が毎フレーム更新する）。
-            return false;
-        }
-
         /// <summary>次の計算の前に、拘束の基準長を更新するよう予約する。</summary>
         public void RequestRefreshConstraintLengths()
         {

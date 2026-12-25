@@ -133,8 +133,8 @@ namespace SPCRSkirt.Deform
         /// </summary>
         /// <param name="renderer">対象の SMR。</param>
         /// <param name="displayed">現在表示しているメッシュ。</param>
-        /// <param name="provenOriginal">呼び出し側が正当性を確認済みのメッシュ。なければ null。</param>
-        public bool Allows(R renderer, M displayed, M provenOriginal)
+        /// <param name="provenExpected">呼び出し側が正当性を確認済みの、表示されているはずのメッシュ（複製を含む）。なければ null。</param>
+        public bool Allows(R renderer, M displayed, M provenExpected)
         {
             if (Retired == 0) return true;
             bool guarded = false, original = false;
@@ -149,7 +149,7 @@ namespace SPCRSkirt.Deform
                 original |= ReferenceEquals(displayed, entry.OriginalMesh);
             }
             // 世代が変わっただけでは、新しい元メッシュであることの独立した証明にはならない。
-            return !guarded || original || ReferenceEquals(displayed, provenOriginal);
+            return !guarded || original || ReferenceEquals(displayed, provenExpected);
         }
 
         /// <summary>空き枠を予約して通し番号を付ける。空きがなければ拒否回数を増やして false を返す。</summary>

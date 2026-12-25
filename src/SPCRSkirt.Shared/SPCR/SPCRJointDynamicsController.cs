@@ -162,8 +162,6 @@ namespace SPCR
         /// <summary>横方向の構造拘束で許容する余長（メートル）のカーブ。評価値は 0..0.20 に制限する。</summary>
         public AnimationCurve _HorizontalSlackCurve = AnimationCurve.Linear(0f, 0f, 1f, 0.015f);
 
-        /// <summary>コライダー半径用のカーブ設定。現在の計算では参照しない。</summary>
-        public AnimationCurve _CollisionAnimateRadius = new AnimationCurve(new Keyframe[] { new Keyframe(0.7f, 0.0f), new Keyframe(1.0f, 1.0f) });
         /// <summary>コライダー半径の倍率を戻し始めるブレンド率。現在のブレンド率がこれ未満なら倍率を増やし、以上なら減らす。</summary>
         public float _CollisionReturn_Start = 0.5f;
         /// <summary>コライダー半径の倍率を変化させる速さ（毎秒）。</summary>
@@ -421,8 +419,6 @@ namespace SPCR
         public int _MaxLoopCount = 2;
         /// <summary>1 フレームで受け付ける経過時間の上限（秒）。正確な録画ステップでは適用しない。</summary>
         public float _MaxDeltaTime = 0.05f;
-        /// <summary>初期化後に自動で Settle を行う設定値。</summary>
-        public bool _AutoSettleOnInit = true;
         /// <summary>姿勢の急変やワープを検出したときに自動で Settle を行うか。</summary>
         public bool _AutoSettleOnPoseSnap = true;
         /// <summary>Settle の反復回数。</summary>

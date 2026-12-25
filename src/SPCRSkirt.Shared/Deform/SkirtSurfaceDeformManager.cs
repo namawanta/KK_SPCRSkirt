@@ -1030,7 +1030,6 @@ namespace SPCRSkirt.Deform
                     continue;
                 }
 
-                if (IsBridgedByAnyRegistration(dbc)) continue;
                 _studioSources[studioCount] = dbc;
                 _studioSourceParts[studioCount] = namePart;
                 studioCount++;
@@ -1137,14 +1136,6 @@ namespace SPCRSkirt.Deform
                 IsOuterPusher = isOuterPusher
             };
             return true;
-        }
-
-        /// <summary>L1 側のブリッジ経路で処理済みのコライダーか。経路の廃止により常に false を返す。</summary>
-        private bool IsBridgedByAnyRegistration(DynamicBoneCollider dbc)
-        {
-            // キャラ本体向けのブリッジ経路は完全廃止されたため、該当するコライダーはない。
-            // 共有プールで供給するキャラのコライダーは IsSuppliedBySharedPool 側で除外する。
-            return false;
         }
 
         /// <summary>このフレームの四肢コライダーを、共有プールから供給するキャラか。</summary>

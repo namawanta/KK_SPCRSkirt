@@ -251,7 +251,7 @@ namespace SPCRSkirt.Core
                         int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
                             groupDepth[gid], config.AutoTrimUnweightedTail, groupDeepest);
                         var origTop = ResolveSkirtTopTransform(slotList[0], refDbs);
-                        var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, origTop, minCloneDepth);
+                        var combinedHandle = DetachedSlotHandle.CreateCombined("Group_" + gid, slotList, minCloneDepth);
                         if (combinedHandle == null)
                         {
                             SpcrSkirtPlugin.Log?.LogInfo(
@@ -296,7 +296,7 @@ namespace SPCRSkirt.Core
                         int minCloneDepth = SkirtChainBuildLogic.ResolveMinCloneDepth(
                             slotExplicitDepth, config.AutoTrimUnweightedTail, slotDeepest);
                         var origTop = ResolveSkirtTopTransform(slotInfo, slotRefDbs);
-                        var detached = DetachedSlotHandle.Create(slotInfo, origTop, minCloneDepth);
+                        var detached = DetachedSlotHandle.Create(slotInfo, minCloneDepth);
                         if (detached == null)
                         {
                             SpcrSkirtPlugin.Log?.LogWarning(

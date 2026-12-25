@@ -1353,7 +1353,6 @@ namespace SPCRSkirt.Config
             NormalizeXpbd();
             NormalizeGrabTuning();
             ctrl._ResetDelaySeconds = Mathf.Max(0f, ResetDelaySeconds);
-            ctrl._AutoSettleOnInit = AutoSettleOnInit;
             ctrl._AutoSettleOnPoseSnap = AutoSettleOnPoseSnap;
             ctrl._SettleSteps = Mathf.Clamp(SettleSteps, 1, 60);
             ctrl._SettleFlareAngleDeg = Mathf.Clamp(SettleFlareAngleDeg, 0f, 45f);
