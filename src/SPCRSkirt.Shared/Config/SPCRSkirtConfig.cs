@@ -691,7 +691,7 @@ namespace SPCRSkirt.Config
         // 擬似的な波
         /// <summary>先端の点に、擬似的な波の揺れを加えるか。</summary>
         public bool IsFakeWave = false;
-        /// <summary>波の位相が進む速さ。</summary>
+        /// <summary>波の位相が進む速さ（rad/s）。点ごとの位相のずれ（rad）は <see cref="FakeWaveFreqCurve"/> で別に決める。</summary>
         public float FakeWaveSpeed = 10.0f;
         /// <summary>波の振幅（m）。</summary>
         public float FakeWavePower = 0.02f;

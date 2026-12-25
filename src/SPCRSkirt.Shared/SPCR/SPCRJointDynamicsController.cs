@@ -178,9 +178,9 @@ namespace SPCR
         public AnimationCurve _WindForcePowerToAnimationBlendRatioCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.0f), new Keyframe(1.0f, 0.0f) });
 
         /// <summary>ルートの移動に物理が追従できる上限（1 秒あたり）。超過分は布全体の平行移動として吸収する。負の値は制限なし。</summary>
-        public float _RootSlideLimit = 5.0f;        // Negative value is disable
+        public float _RootSlideLimit = 5.0f;
         /// <summary>ルートの回転に物理が追従できる上限（度／秒）。超過分は布全体の回転として吸収する。負の値は制限なし。</summary>
-        public float _RootRotateLimit = 540.0f;     // Negative value is disable
+        public float _RootRotateLimit = 540.0f;
         /// <summary>起動後に物理を開始するまでの待ち時間（秒）。</summary>
         public float _ResetDelaySeconds = 0.0f;
 
@@ -322,7 +322,7 @@ namespace SPCR
         /// <summary>角度制限を使うか。</summary>
         public bool _UseLimitAngles = false;
         /// <summary>親子のボーンがなす角の上限（度）。負の値は制限なし。</summary>
-        public int _LimitAngle = -1;// Negative value is disable
+        public int _LimitAngle = -1;
         /// <summary>角度制限の基準を、親ボーンの現在の向きではなく元のアニメーション姿勢の向きにするか。</summary>
         public bool _LimitFromRoot = false;
         /// <summary>角度制限の効き具合の深さ別カーブ（0..1）。</summary>
