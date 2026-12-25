@@ -113,6 +113,7 @@ internal static partial class Program
 
         Console.WriteLine("== (ab) Weight Cleanup ==");
         TestWeightCleanup();
+        TestFindingsSourceContracts();
 
         Console.WriteLine("== (ac) XPBD solver, grab propagation and jitter regression ==");
         TestXpbdSolver();

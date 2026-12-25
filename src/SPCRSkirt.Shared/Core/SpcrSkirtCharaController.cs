@@ -317,12 +317,6 @@ namespace SPCRSkirt.Core
         {
             if (ChaControl == null) return;
             if (_colliderPool != null) _colliderPool.RefitInPlace(ChaControl, Config);
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null) continue;
-                inst.RefitBodyMeshColliders(ChaControl, Config);
-            }
         }
         private bool _suppressGrabsOnNextRebuild;
         private Transform _grabLeftThumb;
@@ -3358,12 +3352,8 @@ namespace SPCRSkirt.Core
 
                 if (bodyShapeChanged)
                 {
-                    // 共有プールの形状を先に再フィットし、各インスタンスの L2 登録へ配布する。
+                    // 共有プールの形状を再フィットする（インスタンスごとの再フィットは不要）。
                     if (_colliderPool != null) _colliderPool.RefitInPlace(ChaControl, Config);
-                    for (int i = 0; i < _instances.Count; i++)
-                    {
-                        _instances[i].RefitBodyMeshColliders(ChaControl, Config);
-                    }
                 }
             }
         }

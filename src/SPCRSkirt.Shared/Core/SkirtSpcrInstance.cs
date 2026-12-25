@@ -1904,9 +1904,10 @@ namespace SPCRSkirt.Core
             _grabAutoLockedPoint[slot] = pointIndex;
         }
 
-        /// <summary>指定スロットの Auto ロックだけを解除する。適用済みのピンはそのまま残る。</summary>
+        /// <summary>指定スロットの Auto ロックだけを解除する。適用済みのピンはそのまま残る。範囲外の番号は無視する。</summary>
         public void ClearGrabMapping(int slot)
         {
+            if (slot < 0 || slot >= _grabAutoLocked.Length) return;
             _grabAutoLocked[slot] = false;
             _grabAutoLockedPoint[slot] = -1;
         }
@@ -2249,13 +2250,6 @@ namespace SPCRSkirt.Core
                 groupMask, decision.EffectiveLayer2Enabled, decision.EffectiveUseHandArmOuterPusher,
                 hasSurfaceConsumer, ref timing);
             SkirtLayer2Diagnostics.EndCharaColliderSyncTiming(record, l2Session, start, ref timing);
-        }
-
-        /// <summary>互換用の入口。共有プール側で毎フレーム更新するため何も行わず、常に false を返す。</summary>
-        public bool RefitBodyMeshColliders(ChaControl chaControl, SPCRSkirtConfig config)
-        {
-            // プールは共有のため、個別リフィットはここで行わない（プール側の TickGeometry が毎フレーム更新する）。
-            return false;
         }
 
         /// <summary>次の計算の前に、拘束の基準長を更新するよう予約する。</summary>

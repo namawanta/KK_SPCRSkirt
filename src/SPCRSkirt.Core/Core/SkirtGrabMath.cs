@@ -227,8 +227,8 @@ namespace SPCRSkirt.Core
     /// <summary>Grab の座標計算・ピン拘束・チェーン番号の検査と解決を行う純 C# ロジック（Unity 非依存）。</summary>
     public static class SkirtGrabMath
     {
-        /// <summary>ピン適用後に前フレーム位置を現在位置へ寄せる割合（重み 1 のとき）。大きいほど残留速度が小さくなる。</summary>
-        public const float PinVelocityRetain = 0.8f;
+        /// <summary>ピン適用時の速度の減衰率。前フレーム位置を現在位置へ寄せる割合（重み 1 のとき）で、大きいほど残留速度が小さくなる。</summary>
+        public const float PinVelocityDamp = 0.8f;
 
         // ---- R05: -1 の 3 意味と手動範囲定数 ----
         /// <summary><c>SkirtGrabSlotConfig.ChainIndex == -1</c>: Auto（最近傍自動追従）。</summary>
@@ -284,10 +284,10 @@ namespace SPCRSkirt.Core
             currentY += (targetY - currentY) * weight;
             currentZ += (targetZ - currentZ) * weight;
 
-            float velocityRetain = weight * PinVelocityRetain;
-            previousX += (currentX - previousX) * velocityRetain;
-            previousY += (currentY - previousY) * velocityRetain;
-            previousZ += (currentZ - previousZ) * velocityRetain;
+            float velocityDamp = weight * PinVelocityDamp;
+            previousX += (currentX - previousX) * velocityDamp;
+            previousY += (currentY - previousY) * velocityDamp;
+            previousZ += (currentZ - previousZ) * velocityDamp;
         }
 
         /// <summary>

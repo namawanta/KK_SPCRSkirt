@@ -55,6 +55,24 @@ internal static partial class Program
         return File.ReadAllText(Path.Combine(dir.FullName, relative));
     }
 
+    // SkirtSpcrInstance / SPCRJointDynamicsController are not compiled offline, so their contracts are checked on source text.
+    private static void TestFindingsSourceContracts()
+    {
+        string instance = CleanupSource("src/SPCRSkirt.Shared/Core/SkirtSpcrInstance.cs").Replace("\r\n", "\n");
+        int start = instance.IndexOf("public void ClearGrabMapping(int slot)", StringComparison.Ordinal);
+        int end = start < 0 ? -1 : instance.IndexOf("\n        }", start, StringComparison.Ordinal);
+        string body = end < 0 ? string.Empty : instance.Substring(start, end - start);
+        int guard = body.IndexOf("if (slot < 0 || slot >= _grabAutoLocked.Length) return;", StringComparison.Ordinal);
+        int write = body.IndexOf("_grabAutoLocked[slot] = false;", StringComparison.Ordinal);
+        Check("f3-clear-grab-mapping-source-contract", guard >= 0 && write > guard && !body.Contains("ClearGrabSlot"),
+            "Source contract: range guard precedes the write; applied pins are kept (no ClearGrabSlot)");
+
+        string controller = CleanupSource("src/SPCRSkirt.Shared/SPCR/SPCRJointDynamicsController.cs").Replace("\r\n", "\n");
+        Check("f1-controller-parent-offset-source-contract",
+            controller.Contains("SPCRJointDynamicsJob.ResolveInitialParentOffset(\n                        _restPosScratch[i], _restPosScratch[src._RefParentPoint._Index])\n                    : Vector3.down;"),
+            "Source contract: controller passes (self, parent) to the shared helper and keeps Vector3.down for roots");
+    }
+
     private static void TestWeightCleanup()
     {
         WeightCleanupStats stats;

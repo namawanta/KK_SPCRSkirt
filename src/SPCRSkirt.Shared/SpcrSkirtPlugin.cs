@@ -50,7 +50,7 @@ namespace SPCRSkirt
         public const string PluginName = "SPCR Skirt";
 #endif
         /// <summary>プラグインのバージョン。</summary>
-        public const string Version = "0.2.0";
+        public const string Version = "0.2.1";
 
         /// <summary>プラグイン共通のログ出力先。起動前は null。</summary>
         internal static ManualLogSource Log { get; private set; }

@@ -169,7 +169,7 @@ namespace SPCRSkirt.UI
             GUILayout.Space(4f);
 
             // 4. 検索フィルター
-            DrawSearchFilterRow(ref _editSlotFilter, "Filter slots...");
+            DrawSearchFilterRow(ref _editSlotFilter);
             GUILayout.Space(4f);
 
             // 5. 所属スロットの一覧（縦スクロール。スクロールバーは常に表示）
@@ -240,7 +240,7 @@ namespace SPCRSkirt.UI
             GUILayout.Space(4f);
 
             // 2. 検索フィルター
-            DrawSearchFilterRow(ref _assignSlotFilter, "Filter unassigned...");
+            DrawSearchFilterRow(ref _assignSlotFilter);
             GUILayout.Space(4f);
 
             int otherCount = 0;
@@ -344,8 +344,7 @@ namespace SPCRSkirt.UI
 
         /// <summary>検索フィルターの入力行を描画する。入力がある間だけ消去ボタンを表示する。</summary>
         /// <param name="filterText">編集するフィルター文字列。</param>
-        /// <param name="hintLabel">入力のヒント（現在の処理では未使用）。</param>
-        private void DrawSearchFilterRow(ref string filterText, string hintLabel)
+        private void DrawSearchFilterRow(ref string filterText)
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T("left.filter", "Filter:"), _theme.SmallMutedStyle, GUILayout.Width(42f));

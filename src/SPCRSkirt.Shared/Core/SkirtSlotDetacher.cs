@@ -110,13 +110,11 @@ namespace SPCRSkirt.Core
         /// <summary>複数スロットの SMR と参照ボーンを 1 つにまとめ、共通の複製ボーンへ分離する。</summary>
         /// <param name="combinedKey">結合後のスロットキー。</param>
         /// <param name="slots">まとめるスロット。</param>
-        /// <param name="originalSkirtTop"><see cref="Create"/> へそのまま渡す、元のスカート最上位ボーン。</param>
         /// <param name="minCloneDepth">根を 0 として、最低限複製する深度。0 以下なら追加しない。</param>
         /// <returns>分離したハンドル。安全に分離できない場合は null。</returns>
         public static DetachedSlotHandle CreateCombined(
             string combinedKey,
             List<SkirtSlotInfo> slots,
-            Transform originalSkirtTop,
             int minCloneDepth = 0)
         {
             if (slots == null || slots.Count == 0) return null;
@@ -135,7 +133,7 @@ namespace SPCRSkirt.Core
                     if (b != null) synthetic.ReferencedSkirtBones.Add(b);
                 }
             }
-            return Create(synthetic, originalSkirtTop, minCloneDepth);
+            return Create(synthetic, minCloneDepth);
         }
 
         /// <summary>
@@ -143,12 +141,10 @@ namespace SPCRSkirt.Core
         /// 1 枚でも張り替えられない場合は、すべて元に戻して null を返す。
         /// </summary>
         /// <param name="slot">分離するスロット。</param>
-        /// <param name="originalSkirtTop">元のスカート最上位ボーン（現在の処理では未使用）。</param>
         /// <param name="minCloneDepth">根を 0 として、最低限複製する深度。0 以下なら追加しない。</param>
         /// <returns>分離したハンドル。対象がない場合や、安全に分離できない場合は null。</returns>
         public static DetachedSlotHandle Create(
             SkirtSlotInfo slot,
-            Transform originalSkirtTop,
             int minCloneDepth = 0)
         {
             if (slot == null) return null;

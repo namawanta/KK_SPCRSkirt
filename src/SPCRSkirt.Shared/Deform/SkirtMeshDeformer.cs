@@ -2088,9 +2088,8 @@ namespace SPCRSkirt.Deform
         /// 動いた三角形の外積の差分だけを使い、影響を受ける頂点の法線を更新する。
         /// 元の法線を、変形前後の外積の向きの差だけ回転させる。BlendShape の法線変位は Unity 側で加算されるため、結果から差し引く。
         /// </summary>
-        /// <param name="finalCount">変形が残るグループ数（現在の処理では未使用）。</param>
         /// <param name="computeTangents">接線も更新後の法線に合わせて再計算するか。</param>
-        private void UpdateSparseNormals(int finalCount, bool computeTangents)
+        private void UpdateSparseNormals(bool computeTangents)
         {
             if (_normalGroupCount == 0) return;
 
@@ -2431,7 +2430,7 @@ namespace SPCRSkirt.Deform
         {
             if (!HasDisplayOwnership()) return false;
             ExpandToVertices(_pendingFinalCount);
-            UpdateSparseNormals(_pendingFinalCount, computeTangents);
+            UpdateSparseNormals(computeTangents);
             return UploadWorkMesh(uploadTangents);
         }
 

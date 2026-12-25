@@ -162,8 +162,6 @@ namespace SPCR
         /// <summary>横方向の構造拘束で許容する余長（メートル）のカーブ。評価値は 0..0.20 に制限する。</summary>
         public AnimationCurve _HorizontalSlackCurve = AnimationCurve.Linear(0f, 0f, 1f, 0.015f);
 
-        /// <summary>コライダー半径用のカーブ設定。現在の計算では参照しない。</summary>
-        public AnimationCurve _CollisionAnimateRadius = new AnimationCurve(new Keyframe[] { new Keyframe(0.7f, 0.0f), new Keyframe(1.0f, 1.0f) });
         /// <summary>コライダー半径の倍率を戻し始めるブレンド率。現在のブレンド率がこれ未満なら倍率を増やし、以上なら減らす。</summary>
         public float _CollisionReturn_Start = 0.5f;
         /// <summary>コライダー半径の倍率を変化させる速さ（毎秒）。</summary>
@@ -180,9 +178,9 @@ namespace SPCR
         public AnimationCurve _WindForcePowerToAnimationBlendRatioCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.0f), new Keyframe(1.0f, 0.0f) });
 
         /// <summary>ルートの移動に物理が追従できる上限（1 秒あたり）。超過分は布全体の平行移動として吸収する。負の値は制限なし。</summary>
-        public float _RootSlideLimit = 5.0f;        // Negative value is disable
+        public float _RootSlideLimit = 5.0f;
         /// <summary>ルートの回転に物理が追従できる上限（度／秒）。超過分は布全体の回転として吸収する。負の値は制限なし。</summary>
-        public float _RootRotateLimit = 540.0f;     // Negative value is disable
+        public float _RootRotateLimit = 540.0f;
         /// <summary>起動後に物理を開始するまでの待ち時間（秒）。</summary>
         public float _ResetDelaySeconds = 0.0f;
 
@@ -324,7 +322,7 @@ namespace SPCR
         /// <summary>角度制限を使うか。</summary>
         public bool _UseLimitAngles = false;
         /// <summary>親子のボーンがなす角の上限（度）。負の値は制限なし。</summary>
-        public int _LimitAngle = -1;// Negative value is disable
+        public int _LimitAngle = -1;
         /// <summary>角度制限の基準を、親ボーンの現在の向きではなく元のアニメーション姿勢の向きにするか。</summary>
         public bool _LimitFromRoot = false;
         /// <summary>角度制限の効き具合の深さ別カーブ（0..1）。</summary>
@@ -421,8 +419,6 @@ namespace SPCR
         public int _MaxLoopCount = 2;
         /// <summary>1 フレームで受け付ける経過時間の上限（秒）。正確な録画ステップでは適用しない。</summary>
         public float _MaxDeltaTime = 0.05f;
-        /// <summary>初期化後に自動で Settle を行う設定値。</summary>
-        public bool _AutoSettleOnInit = true;
         /// <summary>姿勢の急変やワープを検出したときに自動で Settle を行うか。</summary>
         public bool _AutoSettleOnPoseSnap = true;
         /// <summary>Settle の反復回数。</summary>
@@ -1282,7 +1278,9 @@ namespace SPCR
                 Transform parentTr = src._RefParentPoint != null ? src._RefParentPoint.transform : src.transform.parent;
                 points[i].Position = _restPosScratch[i];
                 points[i].Direction = src._RefParentPoint != null
-                    ? _restPosScratch[src._RefParentPoint._Index] - _restPosScratch[i] : Vector3.down;
+                    ? SPCRJointDynamicsJob.ResolveInitialParentOffset(
+                        _restPosScratch[i], _restPosScratch[src._RefParentPoint._Index])
+                    : Vector3.down;
                 points[i].ParentLength = _parentLenScratch[i];
                 points[i].PointRadius = src._PointRadius;
                 points[i].LimitPower = Mathf.Clamp01(_LimitPowerCurve.Evaluate(rate));
@@ -2163,30 +2161,12 @@ namespace SPCR
 
             var childPointA = GetChildJointDynamicsPoint(PointA);
             var childPointB = GetChildJointDynamicsPoint(PointB);
-            var childPointA2 = GetChildJointDynamicsPoint(childPointA);
-            var childPointB2 = GetChildJointDynamicsPoint(childPointB);
-            var childPointA3 = GetChildJointDynamicsPoint(childPointA2);
-            var childPointB3 = GetChildJointDynamicsPoint(childPointB2);
 
             if (childPointA != null)
             {
                 ConstraintList.Add(new SPCRJointDynamicsConstraint(
                     ConstraintType.Shear,
                     childPointA,
-                    PointB));
-            }
-            else if (childPointA2 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    childPointA2,
-                    PointB));
-            }
-            else if (childPointA3 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    childPointA3,
                     PointB));
             }
 
@@ -2196,20 +2176,6 @@ namespace SPCR
                     ConstraintType.Shear,
                     PointA,
                     childPointB));
-            }
-            else if (childPointB2 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    PointA,
-                    childPointB2));
-            }
-            else if (childPointB3 != null)
-            {
-                ConstraintList.Add(new SPCRJointDynamicsConstraint(
-                    ConstraintType.Shear,
-                    PointA,
-                    childPointB3));
             }
             CreationConstraintShear(childPointA, childPointB, ref ConstraintList);
         }

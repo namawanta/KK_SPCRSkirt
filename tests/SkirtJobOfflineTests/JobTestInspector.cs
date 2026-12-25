@@ -59,6 +59,27 @@ namespace SPCR
         internal int OwnedColliderCount => _owned.ColliderCount;
         internal bool HasPointsCreated => _owned.PointsRW.IsCreated;
 
+        internal void ResetOutputsToRest(Vector3[] rest)
+        {
+            for (int i = 0; i < _owned.PointCount; ++i)
+            {
+                var rw = _owned.PointsRW[i];
+                rw.Position_ToTransform = rest[i];
+                _owned.PointsRW[i] = rw;
+                _owned.PointsP2T[i] = rest[i];
+            }
+        }
+
+        // Forces the simulated output of a point onto its parent so the next apply pass takes the degenerate branch.
+        internal void CollapseOutputOntoParent(int index)
+        {
+            var parentPos = _owned.PointsP2T[_owned.PointsR[index].Parent];
+            var rw = _owned.PointsRW[index];
+            rw.Position_ToTransform = parentPos;
+            _owned.PointsRW[index] = rw;
+            _owned.PointsP2T[index] = parentPos;
+        }
+
         internal void CaptureSnapshot(ref FrameSnapshot snap)
         {
             int pc = _owned.PointCount;
