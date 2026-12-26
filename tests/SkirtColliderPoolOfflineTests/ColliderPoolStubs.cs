@@ -116,6 +116,18 @@ namespace SPCR
         public float CurrentCollisionScale = 1f;
         public int SettleGeneration;
         public int UpdateCalls;
+        // Mirrors the diagnostics-only clock handle; OpenCalls proves the manager never asks for it while OFF.
+        internal SkirtLayerClock LayerClock;
+        internal int InitializationGeneration = 1;
+        internal int OpenCalls;
+
+        internal SkirtLayerClock OpenLayerClock(int session)
+        {
+            OpenCalls++;
+            if (LayerClock == null || LayerClock.Session != session) return null;
+            LayerClock.BeginL2(InitializationGeneration, Time.frameCount);
+            return LayerClock;
+        }
         public readonly RuntimeParams[] Runtime = new RuntimeParams[SkirtGroupLogic.BodyPartCount];
 
         public void UpdateColliderRuntimeParams(
@@ -275,6 +287,9 @@ namespace SPCRSkirt.Deform
         public int StepCalls;
         public SurfaceColliderInfo[] SteppedColliders;
         public int SteppedCount, SteppedOuterCount;
+        internal SkirtLayerClock LayerClock;
+        /// <summary>False mirrors StepCore returning before the effective dt is applied (hidden, no target).</summary>
+        internal bool AppliesDt = true;
 
         public void SetRegistered(bool registered) { }
         public bool IsOperationalFor(bool effectiveL2) { return effectiveL2 && Operational; }
@@ -288,6 +303,8 @@ namespace SPCRSkirt.Deform
             SteppedColliders = colliders;
             SteppedCount = count;
             SteppedOuterCount = outerCount;
+            if (SkirtLayer2Diagnostics.Recorder.Enabled && AppliesDt)
+                LayerClock?.NoteL2(SkirtSurfaceSolver.ResolveEffectiveDt(Time.captureFramerate, deltaTime));
         }
     }
 }

@@ -150,6 +150,11 @@ namespace SPCRSkirt.Deform
         private int _activeCount;
         // L2 診断用の作業領域。計測中の Step 内でのみ有効（メインスレッド専用）。
         private bool _diagTiming;
+        /// <summary>
+        /// 所有する L1 Controller と経過時間を突き合わせる領域。診断が有効な間、マネージャが <see cref="Step"/> の直前に設定する。
+        /// 診断が無効なら参照しない。
+        /// </summary>
+        internal SkirtLayerClock LayerClock;
         private long _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks, _diagFinalizeTicks, _diagUploadTicks;
         private float _currentDecay;
 
@@ -1290,6 +1295,7 @@ namespace SPCRSkirt.Deform
 
             mark = Stopwatch.GetTimestamp();
             PrepareActiveGroups(activeCount, effDt, cfg);
+            LayerClock?.NoteL2(effDt);
             long now = Stopwatch.GetTimestamp();
             _diagPrepareTicks = now - mark;
             mark = now;

@@ -362,6 +362,26 @@ namespace SPCR
         /// <summary>L1 診断の集計を <paramref name="sb"/> へ追記する。</summary>
         internal void AppendTrace(System.Text.StringBuilder sb) => _Job.AppendTrace(sb, _history);
 
+        /// <summary>
+        /// 同じ Controller に属する L2 の時間を記録する領域を、現在のフレームと Job の初期化世代に合わせて返す。
+        /// 指定したセッションの履歴がなければ null。診断が有効な間だけ呼ぶこと。
+        /// </summary>
+        internal SkirtLayerClock OpenLayerClock(int session)
+        {
+            if (_history == null || _history.Session != session) return null;
+            _history.Clock.BeginL2(_Job.InitializationGeneration, Time.frameCount);
+            return _history.Clock;
+        }
+
+        /// <summary>指定フレームの L1 と L2 の時間を突き合わせて確定する。診断が有効な間、L2 の処理が終わった後に呼ぶこと。</summary>
+        /// <param name="session">確定するセッション番号。別セッションの履歴には影響しない。</param>
+        /// <param name="frame">確定するフレーム番号。</param>
+        /// <param name="warmingUp">L1 / L2 共通のウォームアップ中か。</param>
+        internal void CommitLayerClock(int session, int frame, bool warmingUp)
+        {
+            _history?.Clock.Commit(session, frame, warmingUp);
+        }
+
         /// <summary>診断が有効で Job が初期化済みの場合に、1 回の呼び出しの記録を開始する。</summary>
         private void BeginTrace(L1Kind kind)
         {
@@ -957,6 +977,7 @@ namespace SPCR
                 _clock.After = _clock.Seconds = 0;
                 _clock.Steps = 0;
                 BeginTrace(L1Kind.Settle);
+                _history?.CountSettle(reason);
             }
             if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
             _Job.SetGrabPins(_grabPins);
@@ -1188,7 +1209,13 @@ namespace SPCR
             if (SkirtPipelineDiagnostics.Enabled)
             {
                 if (snap == L1Reason.Cooldown) _clock.Reasons |= snap;
+                // 積算不足で上の判定を省略したフレームだけ、同じ条件を試算する。結果は診断にだけ使い、物理の分岐には使わない。
+                bool snapDetected = _AutoSettleOnPoseSnap && !_RequireWarp &&
+                    _clock.ClassifyZeroIntegration() == L1ZeroIntegration.ZeroStep &&
+                    _Job.DetectPoseSnap(_RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg,
+                        _PoseSnapColliderAngleDeg, out L1Reason _);
                 BeginTrace(L1Kind.Normal);
+                if (snapDetected) _history?.NoteSnapDetected();
             }
             _Job.Simulation(
                 _RootTransform,
@@ -1208,6 +1235,8 @@ namespace SPCR
 
             if (_RequireWarp)
             {
+                // 積分後の消費も通るため、ここでは仮記録に留める。積分 0 回と確定したときだけ数える。
+                if (SkirtPipelineDiagnostics.Enabled) _history?.NoteWarpConsumed(_AutoSettleOnPoseSnap);
                 _RequireWarp = false;
             }
         }

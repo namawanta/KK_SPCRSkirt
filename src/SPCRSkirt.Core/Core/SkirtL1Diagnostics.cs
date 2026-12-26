@@ -24,6 +24,14 @@ namespace SPCRSkirt.Core
         StoppedClock = 32768
     }
 
+    /// <summary>
+    /// 通常実行で積分サブステップが 0 回だった理由（排他）。
+    /// <c>Paused</c> = 明示的な一時停止、またはスケール後の経過時間が 0 以下（停止時計）、
+    /// <c>ZeroStep</c> = 通常モードで正の入力があるが、累積がサブステップ 1 回分に満たない、
+    /// <c>Other</c> = 厳密ステップ録画での微小な経過時間など、上記以外。
+    /// </summary>
+    internal enum L1ZeroIntegration { None, Paused, ZeroStep, Other }
+
     /// <summary>L1 呼び出し 1 回分の時間収支。</summary>
     internal struct L1Time
     {
@@ -69,6 +77,16 @@ namespace SPCRSkirt.Core
                 Steps = scheduled;
                 Seconds = processed;
             }
+        }
+
+        /// <summary>この時間収支で積分が行われない理由を分類する。積分する場合は <c>None</c>。</summary>
+        public L1ZeroIntegration ClassifyZeroIntegration()
+        {
+            if (Steps > 0) return L1ZeroIntegration.None;
+            if ((Reasons & (L1Reason.Paused | L1Reason.StoppedClock)) != 0) return L1ZeroIntegration.Paused;
+            return (Reasons & L1Reason.ExactCapture) == 0 && Accepted > 0
+                ? L1ZeroIntegration.ZeroStep
+                : L1ZeroIntegration.Other;
         }
     }
 
@@ -298,6 +316,77 @@ namespace SPCRSkirt.Core
         }
     }
 
+    /// <summary>
+    /// Settle の発火理由別の回数（排他）。履歴リングの一周に影響されないセッション通算値。
+    /// 呼び出しに渡された実際の理由だけで数え、同時に立っている要因フラグ（ワープ要求など）は参照しない。
+    /// </summary>
+    internal struct L1SettleCounts
+    {
+        /// <summary>理由別の回数。<c>Other</c> は、単独の発火理由として定義されていない値を受け取った回数。</summary>
+        public long Initial, RootMove, RootRotation, ColliderRotation, Warp, Explicit, Other;
+
+        /// <summary>全理由の合計回数。</summary>
+        public long Total => Initial + RootMove + RootRotation + ColliderRotation + Warp + Explicit + Other;
+
+        /// <summary>1 回の Settle を、その発火理由で数える。</summary>
+        public void Add(L1Reason reason)
+        {
+            switch (reason)
+            {
+                case L1Reason.Initial: ++Initial; break;
+                case L1Reason.RootMove: ++RootMove; break;
+                case L1Reason.RootRotation: ++RootRotation; break;
+                case L1Reason.ColliderRotation: ++ColliderRotation; break;
+                case L1Reason.Warp: ++Warp; break;
+                case L1Reason.Explicit: ++Explicit; break;
+                default: ++Other; break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 通常実行で積分が 0 回だった呼び出しの、理由別のセッション通算値。
+    /// </summary>
+    internal struct L1ZeroIntegrationCounts
+    {
+        /// <summary>理由別のフレーム数。一時停止・停止時計、通常モードの積算不足、その他。</summary>
+        public long PausedFrames, ZeroStepFrames, OtherFrames;
+        /// <summary>
+        /// 積算不足のフレームで、姿勢急変の仮判定が成立した回数。
+        /// 次に積分するフレームで改めて検出されることもあるため、見逃しが確定した回数ではない。
+        /// </summary>
+        public long ZeroStepSnapMissed;
+        /// <summary>自動 Settle が有効なまま、積分せずにワープ要求が消費された回数（一時停止 / 積算不足 / その他）。</summary>
+        public long PausedWarpAuto, ZeroStepWarpAuto, OtherWarpAuto;
+        /// <summary>自動 Settle が無効で、積分せずにワープ要求が消費された回数（一時停止 / 積算不足 / その他）。</summary>
+        public long PausedWarpManual, ZeroStepWarpManual, OtherWarpManual;
+
+        /// <summary>積分 0 回が確定した通常実行を 1 件加える。</summary>
+        /// <param name="kind">積分しなかった理由。</param>
+        /// <param name="snapDetected">姿勢急変の仮判定が成立していたか。積算不足のときだけ数える。</param>
+        /// <param name="warpConsumed">この呼び出しでワープ要求が消費されたか。</param>
+        /// <param name="autoSettle">自動 Settle が有効だったか。</param>
+        public void Add(L1ZeroIntegration kind, bool snapDetected, bool warpConsumed, bool autoSettle)
+        {
+            switch (kind)
+            {
+                case L1ZeroIntegration.Paused:
+                    ++PausedFrames;
+                    if (warpConsumed) { if (autoSettle) ++PausedWarpAuto; else ++PausedWarpManual; }
+                    break;
+                case L1ZeroIntegration.ZeroStep:
+                    ++ZeroStepFrames;
+                    if (snapDetected) ++ZeroStepSnapMissed;
+                    if (warpConsumed) { if (autoSettle) ++ZeroStepWarpAuto; else ++ZeroStepWarpManual; }
+                    break;
+                default:
+                    ++OtherFrames;
+                    if (warpConsumed) { if (autoSettle) ++OtherWarpAuto; else ++OtherWarpManual; }
+                    break;
+            }
+        }
+    }
+
     /// <summary>L1 診断の記録状態とセッション番号。</summary>
     internal struct L1Capture
     {
@@ -337,6 +426,9 @@ namespace SPCRSkirt.Core
         private readonly L1Record[] _records;
         private int _next, _sequence, _last;
         private L1Key _pending;
+        private bool _snapDetected, _warpConsumed, _warpAutoSettle;
+        private L1SettleCounts _settles;
+        private L1ZeroIntegrationCounts _zeroIntegration;
         /// <summary>現在の保持件数。</summary>
         public int Count { get; private set; }
         /// <summary>書き込み位置が先頭へ戻った回数。</summary>
@@ -350,10 +442,17 @@ namespace SPCRSkirt.Core
 
         /// <summary>この履歴が属するセッション番号。</summary>
         public readonly int Session;
+        /// <summary>同じ Controller の L2 と経過時間を突き合わせる領域。履歴と同じセッションに属する。</summary>
+        public readonly SkirtLayerClock Clock;
+        /// <summary>Settle の発火理由別の回数（セッション通算）。</summary>
+        public L1SettleCounts Settles => _settles;
+        /// <summary>積分 0 回だった通常実行の内訳（セッション通算）。</summary>
+        public L1ZeroIntegrationCounts ZeroIntegration => _zeroIntegration;
         /// <summary>保持件数とセッション番号を指定してバッファを確保する。</summary>
         public L1History(int capacity = Capacity, int session = 0)
         {
             Session = session;
+            Clock = new SkirtLayerClock(session);
             _records = new L1Record[capacity];
         }
 
@@ -361,6 +460,7 @@ namespace SPCRSkirt.Core
         public L1Key Begin(int frame, int instance, int generation, int order, L1Kind kind)
         {
             if (_pending.Sequence != 0) ++Missing;
+            ClearNotes();
             _pending = new L1Key { Frame = frame, Instance = instance, Generation = generation,
                 Sequence = ++_sequence, Order = order, Kind = kind };
             return _pending;
@@ -370,7 +470,49 @@ namespace SPCRSkirt.Core
         public void Cancel()
         {
             if (_pending.Sequence != 0) ++Missing;
+            ClearNotes();
             _pending = default;
+        }
+
+        /// <summary>Settle の発火を、その理由で数える。</summary>
+        public void CountSettle(L1Reason reason)
+        {
+            _settles.Add(reason);
+        }
+
+        /// <summary>未確定の呼び出しに、姿勢急変の仮判定が成立したことを仮記録する。積算不足で確定した場合だけ数える。</summary>
+        public void NoteSnapDetected()
+        {
+            _snapDetected = true;
+        }
+
+        /// <summary>未確定の呼び出しに、ワープ要求の消費を仮記録する。通常実行で積分 0 回と確定した場合だけ数える。</summary>
+        /// <param name="autoSettle">自動 Settle が有効だったか。</param>
+        public void NoteWarpConsumed(bool autoSettle)
+        {
+            _warpConsumed = true;
+            _warpAutoSettle = autoSettle;
+        }
+
+        /// <summary>未確定の呼び出しに付いた仮記録を破棄する。</summary>
+        private void ClearNotes()
+        {
+            _snapDetected = _warpConsumed = _warpAutoSettle = false;
+        }
+
+        /// <summary>受理した記録を、リングに依存しないセッション通算値と L1 / L2 の突き合わせ領域へ反映する。</summary>
+        private void Accumulate(ref L1Record record, bool skipped)
+        {
+            int frame = record.Key.Frame, generation = record.Key.Generation;
+            if (skipped) Clock.NoteL1Skipped(frame, generation);
+            else if (record.Key.Kind == L1Kind.Settle) Clock.NoteL1Settle(frame, generation);
+            else
+            {
+                Clock.NoteL1Normal(frame, generation, record.Job.Seconds);
+                if (record.Job.Steps == 0)
+                    _zeroIntegration.Add(record.Time.ClassifyZeroIntegration(), _snapDetected, _warpConsumed, _warpAutoSettle);
+            }
+            ClearNotes();
         }
 
         /// <summary>
@@ -391,6 +533,7 @@ namespace SPCRSkirt.Core
             }
             _last = _pending.Sequence;
             _pending = default;
+            Accumulate(ref record, skipped);
             _records[_next++] = record;
             if (Count < _records.Length) ++Count;
             else ++Overwritten;

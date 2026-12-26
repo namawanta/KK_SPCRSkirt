@@ -109,13 +109,38 @@ namespace SPCRSkirt.Timeline
         private static readonly Dictionary<OCIChar, SpcrSkirtCharaController> _controllerCache =
             new Dictionary<OCIChar, SpcrSkirtCharaController>(8);
 
+        private static readonly SkirtTimelineClock _playbackClock = new SkirtTimelineClock();
+
         /// <summary>Timeline を利用でき、補間モデルの登録に成功したか。</summary>
         public static bool IsAvailable { get; private set; }
 
         /// <summary>選択中の送信対象。未選択なら null。</summary>
         public static SelectedTargetInfo SelectedTarget { get { return _selectedTarget; } }
 
-        /// <summary>Timeline が利用できる場合に補間モデルを登録する。2 回目以降の呼び出しでは何もしない。</summary>
+        /// <summary>
+        /// Timeline の再生状態を返す。Timeline が未導入、または時計を取得できない場合は <see cref="TimelinePlaybackState.Unknown"/>。
+        /// </summary>
+        internal static TimelinePlaybackState GetPlaybackState()
+        {
+            return _playbackClock.ReadState();
+        }
+
+        /// <summary>Timeline の再生状態と再生時刻（秒）を返す。取得できない場合は <see cref="TimelinePlaybackState.Unknown"/> と 0。</summary>
+        internal static TimelinePlaybackState ReadPlaybackClock(out float playbackTime)
+        {
+            return _playbackClock.Read(out playbackTime);
+        }
+
+        /// <summary>診断ダンプに表示する、再生時計の取得状況。</summary>
+        internal static string PlaybackClockStatus
+        {
+            get { return _playbackClock.IsReady ? "ready" : "unavailable(" + (_playbackClock.Error ?? "Timeline not registered") + ")"; }
+        }
+
+        /// <summary>
+        /// Timeline が利用できる場合に補間モデルを登録し、続けて再生時計を準備する。2 回目以降の呼び出しでは何もしない。
+        /// 再生時計の準備に失敗しても、モデルの登録は維持する。
+        /// </summary>
         public static void Initialize()
         {
             if (_initialized) return;
@@ -133,7 +158,11 @@ namespace SPCRSkirt.Timeline
             {
                 IsAvailable = false;
                 SpcrSkirtPlugin.Log?.LogWarning("[Timeline] Failed to initialize: " + ex.Message);
+                return;
             }
+
+            if (!_playbackClock.Prepare(() => HarmonyLib.AccessTools.TypeByName("Timeline.Timeline")))
+                SpcrSkirtPlugin.Log?.LogWarning("[Timeline] Playback clock unavailable: " + _playbackClock.Error);
         }
 
         /// <summary>
@@ -197,13 +226,14 @@ namespace SPCRSkirt.Timeline
             }
         }
 
-        /// <summary>シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュを破棄する。</summary>
+        /// <summary>シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュ、診断用の前回の再生時刻を破棄する。</summary>
         public static void OnSceneChanged()
         {
             _selectedTarget = null;
             _lastCachedOci = null;
             _lastCachedController = null;
             _controllerCache.Clear();
+            SkirtPipelineDiagnostics.NotifySceneChanged();
             if (!IsAvailable) return;
             try
             {

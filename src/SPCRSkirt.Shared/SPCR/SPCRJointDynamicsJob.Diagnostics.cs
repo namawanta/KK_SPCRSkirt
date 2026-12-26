@@ -227,6 +227,12 @@ namespace SPCR
             sb.AppendLine($"      Settle subset executions={s.SettleExecutions} steps={s.SettleSteps} applications={s.SettleApplications} execute={s.SettleExecuteTicks * ms:F3}ms bone={s.SettleBoneTicks * ms:F3}ms");
             sb.AppendLine($"      totals(ms) execute={s.ExecuteTicks * ms:F3} peak={s.PeakTicks * ms:F3} wait={s.WaitTicks * ms:F3} bone={s.BoneTicks * ms:F3} settle(inclusive)={s.SettleTicks * ms:F3}");
             sb.AppendLine($"      reasons={s.Reasons} noIntegration={s.NoIntegration} early={s.Early} delay={s.Delay} paused={s.Paused} recording={s.Recording} seek={s.Seek} loss(s) input={s.InputLoss:F6} step={s.StepLoss:F6}");
+            var settles = h.Settles;
+            sb.AppendLine($"      settle reasons total={settles.Total} initial={settles.Initial} rootMove={settles.RootMove} rootRotation={settles.RootRotation} colliderRotation={settles.ColliderRotation} warp={settles.Warp} explicit={settles.Explicit} other={settles.Other} (session total)");
+            var zero = h.ZeroIntegration;
+            sb.AppendLine($"      zero integration paused={zero.PausedFrames} zeroStep={zero.ZeroStepFrames} other={zero.OtherFrames} ZeroStepSnapMissed={zero.ZeroStepSnapMissed} (仮判定成立数: provisional detections, not confirmed losses)");
+            sb.AppendLine($"      ZeroStepWarpDropped(auto/manual) paused={zero.PausedWarpAuto}/{zero.PausedWarpManual} zeroStep={zero.ZeroStepWarpAuto}/{zero.ZeroStepWarpManual} other={zero.OtherWarpAuto}/{zero.OtherWarpManual}");
+            h.Clock.AppendSummary(sb);
             string gate = s.QualityEligible == 0 ? "UNVERIFIED" : s.QualityFailed == 0 ? "PASS" : "FAIL";
             sb.AppendLine($"      frames={s.Frames} no-integration hold samples={s.Held} rawMax={s.WorstHeld * 1000:F3}mm");
             sb.AppendLine($"      requested={s.Requested} integrated={s.Integrated}/{s.IntegratedSeconds:F6}s initial={s.Initial:F6}s exactCapture={s.ExactCapture} inputCaps={s.InputCaps} stepCaps={s.StepCaps}");

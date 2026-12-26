@@ -99,7 +99,7 @@ namespace SPCRSkirt.Core
 
         /// <summary>
         /// 1 フレーム分の処理を、キャラ単位の更新 → UI のオンデマンド同期 → L1 物理 → 解決済み Grab の同期 → L2 変形の順に実行する。
-        /// 診断の記録中は各段階の実時間も計測する。
+        /// 診断の記録中は、フレーム時計の観測、各段階の実時間の計測、L1 と L2 の経過時間の突き合わせも行う。
         /// </summary>
         private void LateUpdate()
         {
@@ -109,7 +109,11 @@ namespace SPCRSkirt.Core
             // L2 のフレーム記録は、最初の Build フレームを取りこぼさないよう、HasTraceWork ではなく Enabled と Session を基準にする。
             bool recordL2 = SkirtPipelineDiagnostics.Enabled;
             int l2Session = SkirtPipelineDiagnostics.Session;
-            if (recordL2) SkirtLayer2Diagnostics.Recorder.BeginFrame(l2Session);
+            if (recordL2)
+            {
+                SkirtPipelineDiagnostics.ObserveFrameClock();
+                SkirtLayer2Diagnostics.Recorder.BeginFrame(l2Session);
+            }
 
             bool trace = SPCRJointDynamicsJobManager.HasTraceWork;
             if (trace) SkirtPipelineDiagnostics.Chara.Start();
@@ -135,7 +139,13 @@ namespace SPCRSkirt.Core
             if (trace) SkirtPipelineDiagnostics.Layer2.Start();
             SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
             if (trace) SkirtPipelineDiagnostics.Layer2.End();
-            if (recordL2) SkirtLayer2Diagnostics.Recorder.CommitFrame(l2Session);
+            if (recordL2)
+            {
+                // ウォームアップの終了は BeginFrame だけが決めるため、このフレームの L1 と L2 には同じ境界が適用される。
+                SpcrSkirtCharaController.CommitAllLayerClocks(
+                    l2Session, LastLateUpdateFrame, SkirtLayer2Diagnostics.Recorder.IsWarmingUp);
+                SkirtLayer2Diagnostics.Recorder.CommitFrame(l2Session);
+            }
 
             if (!_loggedFirstActiveFrame && activeCharaTicks > 0)
             {

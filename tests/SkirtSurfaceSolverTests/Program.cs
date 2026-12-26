@@ -131,6 +131,8 @@ internal static partial class Program
         Console.WriteLine("== (ad6) L1 diagnostics, Settle, no-integration and branch counts ==");
         TestL1DiagnosticsAd6();
         TestTrack1b2bAe();
+        Console.WriteLine("== (af) Track 3: clock diagnostics (Wave 3A-0) ==");
+        TestClockDiagnosticsAf6();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

@@ -49,6 +49,63 @@ namespace SPCRSkirt.ColliderPoolOfflineTests
             return results.ToArray();
         }
 
+        /// <summary>
+        /// af6 only (not part of RunAll, whose count is fixed): the real manager binds each deformer to the clock
+        /// of the controller that owns it, once per (session, job generation, frame), and never while recording is OFF.
+        /// </summary>
+        public static PoolCheckResult RunLayerClockWiring()
+        {
+            var results = new List<PoolCheckResult>();
+            int frame = Time.frameCount;
+            try { Run(results, "af6-real-manager-layer-clock-owner-and-dedup", LayerClockWiring); }
+            finally { Time.frameCount = frame; }
+            return results[0];
+        }
+
+        private static string LayerClockWiring()
+        {
+            var c = NewCharacter();
+            var a = AddInstance(c);
+            var b = AddInstance(c);
+            var second = new SkirtMeshDeformer();
+            SkirtSurfaceDeformManager.Register(a, second, a.Bridge, a.Controller, c.Config, c.ChaControl, 1);
+
+            TickCharacter(c);
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            if (a.Controller.OpenCalls != 0 || a.Deformer.LayerClock != null) return "clock was touched while OFF";
+
+            StartRecording(21);
+            var clockA = a.Controller.LayerClock = new SkirtLayerClock(21);
+            var clockB = b.Controller.LayerClock = new SkirtLayerClock(20); // stale session
+            float dt = SkirtSurfaceSolver.ResolveEffectiveDt(Time.captureFramerate, Time.deltaTime);
+
+            for (int i = 0; i < 2; i++)
+            {
+                Time.frameCount++;
+                clockA.NoteL1Normal(Time.frameCount, a.Controller.InitializationGeneration, dt);
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                clockA.Commit(21, Time.frameCount, false);
+                clockB.Commit(21, Time.frameCount, false);
+            }
+            if (!ReferenceEquals(a.Deformer.LayerClock, clockA) || !ReferenceEquals(second.LayerClock, clockA)) return "owner clock not shared";
+            if (b.Deformer.LayerClock != null) return "stale session clock was handed out";
+            var t = clockA.Totals;
+            if (t.CommonFrames != 2 || t.L2Seconds != (double)dt + dt || t.DriftSeconds != 0) return "two SMRs were double counted: " + t.L2Seconds;
+
+            // First SMR hidden: the second one still supplies the frame. Everything hidden: nothing is recorded.
+            a.Deformer.AppliesDt = false;
+            Time.frameCount++;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            clockA.Commit(21, Time.frameCount, false);
+            second.AppliesDt = false;
+            Time.frameCount++;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            clockA.Commit(21, Time.frameCount, false);
+            t = clockA.Totals;
+            if (t.L2OnlyFrames != 1 || t.CommonFrames != 2 || t.L1OnlyFrames != 0) return "hidden SMR accounting";
+            return null;
+        }
+
         private static void Run(List<PoolCheckResult> results, string name, Func<string> body)
         {
             string failure;

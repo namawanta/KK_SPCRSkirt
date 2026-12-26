@@ -33,7 +33,11 @@
     <Compile Include="ProgramFkLifecycle.cs" />
     <Compile Include="ProgramL1Diagnostics.cs" />
     <Compile Include="ProgramJobOffline.cs" />
+    <Compile Include="ProgramClockDiagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtLayerClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtFrameClockDiagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineClock.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />
     <Compile Include="GrabInputTestAdapters.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.GrabInput.cs" />

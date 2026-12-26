@@ -5,6 +5,7 @@ using System.Text;
 using HarmonyLib;
 using SPCR;
 using SPCRSkirt.Deform;
+using UnityEngine;
 
 namespace SPCRSkirt.Core
 {
@@ -34,6 +35,8 @@ namespace SPCRSkirt.Core
         internal static int Session => Capture.Session;
         /// <summary>記録中に Timeline の Seek が呼ばれた累計回数。</summary>
         internal static int Seek { get; private set; }
+        /// <summary>再生時刻の不連続と入力換算 FPS の、現在のセッションでの集計。</summary>
+        private static SkirtFrameClockDiagnostics _frameClock;
         private static bool _seekHook;
         private static Func<long> _allocated;
         private static long _switchBytes, _switchTotal;
@@ -72,7 +75,8 @@ namespace SPCRSkirt.Core
 
         /// <summary>
         /// 診断の記録を開始または停止する。状態が変わらない場合は何もしない。
-        /// 開始時は L2 の記録と段階別の累計を初期化し、L1 の記録と Timeline の Seek フックも有効にする。
+        /// 開始時は L2 の記録・段階別の累計・フレーム時計の集計を初期化し、L1 の記録と Timeline の Seek フックも有効にする。
+        /// L1 の通算値と L1 / L2 の突き合わせ領域は、セッションごとに履歴と一緒に作り直される。
         /// </summary>
         internal static void Configure(bool enabled)
         {
@@ -86,6 +90,7 @@ namespace SPCRSkirt.Core
                 Capture.Session, Stopwatch.GetTimestamp(), Stopwatch.Frequency * L2WarmupSeconds, 0);
             Early = Default = AfterDefault = Chara = Ui = Resolved = Layer2 = DeformSwitch = default;
             _switchTotal = 0;
+            _frameClock = default;
             var counter = typeof(GC).GetMethod("GetAllocatedBytesForCurrentThread", Type.EmptyTypes);
             if (counter != null) _allocated = (Func<long>)Delegate.CreateDelegate(typeof(Func<long>), counter);
             SPCRJointDynamicsJobManager.EnableTraces();
@@ -101,6 +106,23 @@ namespace SPCRSkirt.Core
             if (!Enabled) return;
             Configure(false);
             Configure(true);
+        }
+
+        /// <summary>
+        /// 1 フレーム分の入力時間と Timeline の再生時刻を観測する。
+        /// <c>SpcrSkirtPipelineRunner</c> が記録中のフレームで 1 回だけ呼ぶ。メモリは確保しない。
+        /// </summary>
+        internal static void ObserveFrameClock()
+        {
+            _frameClock.InputRate.Observe(Time.deltaTime, Time.captureFramerate);
+            var state = Timeline.SpcrSkirtTimeline.ReadPlaybackClock(out float playbackTime);
+            _frameClock.Playback.Observe(state, playbackTime, Time.time);
+        }
+
+        /// <summary>シーンの切り替わりに合わせて、再生時刻の比較に使う前回値を破棄する。</summary>
+        internal static void NotifySceneChanged()
+        {
+            if (Enabled) _frameClock.Playback.DiscardPrevious();
         }
 
         /// <summary>
@@ -149,7 +171,7 @@ namespace SPCRSkirt.Core
             if (_allocated != null) _switchTotal += _allocated() - _switchBytes;
         }
 
-        /// <summary>記録状態・段階別の実時間・L2 の集計を診断ダンプへ追記する。一度も記録していない場合は見出しだけを出力する。</summary>
+        /// <summary>記録状態・段階別の実時間・フレーム時計・L2 の集計を診断ダンプへ追記する。一度も記録していない場合は見出しだけを出力する。</summary>
         internal static void Append(StringBuilder sb)
         {
             string opt = (SPCRJointDynamicsJob.SkipRedundantInitialBroadphase ? "1" : "0")
@@ -161,6 +183,7 @@ namespace SPCRSkirt.Core
             sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
             string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
             sb.AppendLine($"  Timeline L2 switches (separate, includes config clone)={DeformSwitch} allocatedBytes={bytes}");
+            _frameClock.Append(sb, Timeline.SpcrSkirtTimeline.PlaybackClockStatus, Seek);
             SkirtLayer2Diagnostics.Recorder.AppendSummary(sb, 1000.0 / Stopwatch.Frequency);
         }
     }

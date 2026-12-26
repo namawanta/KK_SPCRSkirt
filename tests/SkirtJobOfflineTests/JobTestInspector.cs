@@ -57,6 +57,8 @@ namespace SPCR
         internal bool HasActiveCollidersCreated => _owned.ActiveColliders.IsCreated;
         internal int ActiveCollidersPhysicalLength => _owned.ActiveColliders.Length;
         internal int OwnedColliderCount => _owned.ColliderCount;
+        internal float LastSettleTime => _lastSettleTime;
+        internal int SettleCount => _settleCount;
         internal bool HasPointsCreated => _owned.PointsRW.IsCreated;
 
         internal void ResetOutputsToRest(Vector3[] rest)

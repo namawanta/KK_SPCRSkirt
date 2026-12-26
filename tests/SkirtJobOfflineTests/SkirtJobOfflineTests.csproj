@@ -19,10 +19,12 @@
     <Compile Include="UnityJobStubs.cs" />
     <Compile Include="JobTestInspector.cs" />
     <Compile Include="JobOfflineVerification.cs" />
+    <Compile Include="JobClockVerification.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtLayerClock.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtXpbdSolverLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />

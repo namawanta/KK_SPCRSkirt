@@ -33,7 +33,7 @@ namespace SPCRSkirt.JobOfflineTests
         public CheckResult[] Checks;
     }
 
-    public static class JobOfflineVerification
+    public static partial class JobOfflineVerification
     {
         public const int RequiredFrames = 5193;
 

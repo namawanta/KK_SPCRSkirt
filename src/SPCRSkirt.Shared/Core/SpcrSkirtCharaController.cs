@@ -3091,6 +3091,25 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>診断の記録中に、全インスタンスの L1 と L2 の経過時間をフレーム単位で突き合わせて確定する。</summary>
+        /// <param name="session">フレーム開始時に控えたセッション番号。</param>
+        /// <param name="frame">確定するフレーム番号。</param>
+        /// <param name="warmingUp">L1 / L2 共通のウォームアップ中か。</param>
+        internal static void CommitAllLayerClocks(int session, int frame, bool warmingUp)
+        {
+            for (int i = AllControllers.Count - 1; i >= 0; --i)
+            {
+                var ctrl = AllControllers[i];
+                if (ctrl == null) continue;
+                for (int j = 0; j < ctrl._instances.Count; ++j)
+                {
+                    var inst = ctrl._instances[j];
+                    if (inst != null && inst.Controller != null)
+                        inst.Controller.CommitLayerClock(session, frame, warmingUp);
+                }
+            }
+        }
+
         /// <summary>1 フレーム分の更新。予約された再構築と表示時まで延期した再構築を処理した後、Grab・コライダーの更新、または停止中の再アーム解除を行う。</summary>
         internal void TickLateUpdate()
         {

@@ -557,6 +557,8 @@ namespace SPCRSkirt.Deform
                         ref registration.LastObservedSettleGeneration,
                         hasController,
                         currentGen);
+                    if (record)
+                        deformer.LayerClock = hasController ? registration.Controller.OpenLayerClock(l2Session) : null;
 
                     try
                     {
