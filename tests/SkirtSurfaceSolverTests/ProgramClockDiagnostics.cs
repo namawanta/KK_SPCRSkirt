@@ -573,7 +573,7 @@ internal static partial class Program
         }
 
         /// <summary>Source of one member, from its signature to the closing brace at member indentation.</summary>
-        private static string Body(string file, string signature)
+        internal static string Body(string file, string signature)
         {
             string text = CleanupSource("src/SPCRSkirt.Shared/" + file).Replace("\r\n", "\n");
             int start = text.IndexOf(signature, StringComparison.Ordinal);
@@ -581,7 +581,7 @@ internal static partial class Program
             return end < 0 ? string.Empty : text.Substring(start, end - start);
         }
 
-        private static bool InOrder(string text, params string[] parts)
+        internal static bool InOrder(string text, params string[] parts)
         {
             int at = 0;
             foreach (string part in parts)
@@ -593,7 +593,7 @@ internal static partial class Program
             return text.Length > 0;
         }
 
-        private static int Occurrences(string text, string part) => (text.Length - text.Replace(part, "").Length) / part.Length;
+        internal static int Occurrences(string text, string part) => (text.Length - text.Replace(part, "").Length) / part.Length;
 
         public static void SourceContracts()
         {

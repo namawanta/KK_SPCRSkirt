@@ -89,7 +89,7 @@ All slots are managed through **user-defined physics groups**. The left pane has
 Every frame runs in a fixed deterministic order with **zero-frame lag** and **zero steady-state GC allocation**:
 
 ```text
-[Timeline InterpolateBefore]      ... Applies keyframed values directly with zero GC
+[Timeline InterpolateBefore]      ... Records keyframed values with zero GC (applied at the start of step 1)
 [VNGE GCT SetValue]               ... Applies Clip2 values through exposed properties
 [Order -100]  SpcrSkirtEarlyRunner.Update()            ... Resets initial bone poses
 [Order 20000] SpcrSkirtPipelineRunner.LateUpdate()       ... Single orchestrator (serial)
@@ -227,9 +227,13 @@ Each character has **4 grab slots (`Slot 0`–`3`)** (default: `Slot 0` = Self L
 1. When Timeline is installed, supported rows show an **`[O]`** button on the right.
 2. Clicking **`[O]`** highlights the button and exposes only that single parameter under `SPCRSkirt` in Timeline's addable list (click again to deselect).
 3. Add the track and keyframe it in Timeline. Added tracks remain independent even after selecting other `[O]` items or saving/reloading the scene.
-4. Interpolation callbacks use typed (`bool` / `int` / `float` / `Vector3`) zero-GC setters directly:
+4. Interpolation callbacks only record typed values (`bool` / `int` / `float` / `Vector3`) with zero GC; the same frame's update applies them together, so several keys at the same time never undo each other:
+   - **`bool` and `grab.chain` hold the left key's value** and switch at the next key's time. A change such as `7 -> 0` never grabs the chains in between.
+   - The last received value is kept while paused and after a rebuild. **During playback, Timeline values take priority over UI and GCT edits.** Editing an item in the UI or through GCT while stopped switches to the edited value and releases the value held by Timeline.
+   - Playback values of the seven physics items and of `Surface Deform Margin` / `Max Offset` exist only at runtime and are not saved to the settings.
    - **`phys.*` parameters are per-group**: clicking `[O]` embeds the group currently selected in the left pane's `Edit` tab, so separate groups can animate independent `Wind Force` or `BlendRatio` tracks without overwriting each other.
-   - Reading values prefers live runtime values from active instances and never triggers lazy `CustomPhysics` allocation during playback.
+   - `Surface Deform` items apply to the whole character.
+   - Reading values prefers the value held by Timeline, then live runtime values from active instances, and never triggers lazy `CustomPhysics` allocation during playback.
    - `grab.*` parameters are keyed by slot index (`0–3`).
 
 ### 4.2 VNGE Clip (VNAnime2 / Clip2) Integration via GCT
@@ -239,6 +243,8 @@ Works with VNGE's built-in **Generic Component Tracker (GCT)** without modifying
 2. Enter `SpcrSkirtCharaController` in `Search:` and check **`Component` only (leave `Data name` OFF)**.
 3. Expand `SpcrSkirtCharaController`, check the properties you want to track (`Grab0*`–`Grab3*` [`Enabled`, `Weight`, `Chain`, `Depth`, `Offset`], `TimelineWindForce`, `TimelineGravity`, `TimelineBlendRatio`, `TimelineSurfaceDeform*`, etc.), and click **`Update`** (`+GCT` appears in the list).
 4. Add the character in **VNAnime2 (Clip2)** and keyframe `gct_data` (redundant same-value writes are skipped automatically).
+
+While Timeline works per group, the GCT `Timeline*` properties immediately rewrite the **character-wide settings**. Physics items reach only groups without their own physics settings (`CustomPhysics`); `Surface Deform` items reach every group. Loading a preset replaces a group's whole physics settings and cannot be done through GCT properties.
 
 ### 4.3 Save Priority, XML Schema & Studio FK Integration
 - **Save Priority**: **Studio scene auto-save > Character card / outfit auto-save** (scene data takes priority on load, and duplicating a character preserves its configuration).

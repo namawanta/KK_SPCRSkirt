@@ -123,8 +123,13 @@ namespace SPCRSkirt.UI
                                     }
                                 }
 
-                                c |= DrawToggle(Loc.T("grab.enabled", "Enabled"), ref slot.Enabled, false,
-                                    SpcrSkirtTimeline.ParamGrabEnabled, i);
+                                bool dispEnabled = slot.Enabled;
+                                if (DrawToggle(Loc.T("grab.enabled", "Enabled"), ref dispEnabled, false,
+                                    SpcrSkirtTimeline.ParamGrabEnabled, i) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Enabled))
+                                {
+                                    slot.Enabled = dispEnabled;
+                                    c = true;
+                                }
 
                                 // ---- Task 2.3.2: Target Type 行 ＋ 外部ターゲット指定行 ＋ Pick 待機バナー ----
                                 DrawGrabTargetTypeRow(target, slot, i);
@@ -149,19 +154,46 @@ namespace SPCRSkirt.UI
 
                                 DrawGrabTargetGroupDropdown(target, cfg, slot, i);
 
-                                c |= DrawFloatSlider(Loc.T("grab.weight", "Weight"), ref slot.Weight, 0f, 1f, 1f,
-                                    "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f);
+                                float dispWeight = slot.Weight;
+                                if (DrawFloatSlider(Loc.T("grab.weight", "Weight"), ref dispWeight, 0f, 1f, 1f,
+                                    "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f) &&
+                                    target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Weight))
+                                {
+                                    slot.Weight = dispWeight;
+                                    c = true;
+                                }
                                 c |= DrawGrabChainStepper(target, slot, i);
-                                c |= DrawFloatSlider(Loc.T("grab.depthRatio", "Depth Ratio"), ref slot.DepthRatio, 0f, 1f, 0.85f,
-                                    "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f);
+                                float dispDepth = slot.DepthRatio;
+                                if (DrawFloatSlider(Loc.T("grab.depthRatio", "Depth Ratio"), ref dispDepth, 0f, 1f, 0.85f,
+                                    "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f) &&
+                                    target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Depth))
+                                {
+                                    slot.DepthRatio = dispDepth;
+                                    c = true;
+                                }
                                 c |= DrawFloatSlider(Loc.T("grab.pinchSharpness", "Pinch Sharpness"), ref slot.PinchSharpness, 0f, 1f, 0.70f,
                                     "grabPinch" + i, labelWidth: 124f);
-                                c |= DrawFloatSlider(Loc.T("grab.offsetX", "  Offset X"), ref slot.LocalOffset.X, -0.30f, 0.30f, 0f,
-                                    "grabOffsetX" + i, labelWidth: 124f);
-                                c |= DrawFloatSlider(Loc.T("grab.offsetY", "  Offset Y"), ref slot.LocalOffset.Y, -0.30f, 0.30f, 0f,
-                                    "grabOffsetY" + i, labelWidth: 124f);
-                                c |= DrawFloatSlider(Loc.T("grab.offsetZ", "  Offset Z"), ref slot.LocalOffset.Z, -0.30f, 0.30f, 0f,
-                                    "grabOffsetZ" + i, labelWidth: 124f);
+                                float dispOffsetX = slot.LocalOffset.X;
+                                if (DrawFloatSlider(Loc.T("grab.offsetX", "  Offset X"), ref dispOffsetX, -0.30f, 0.30f, 0f,
+                                    "grabOffsetX" + i, labelWidth: 124f) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Offset))
+                                {
+                                    slot.LocalOffset.X = dispOffsetX;
+                                    c = true;
+                                }
+                                float dispOffsetY = slot.LocalOffset.Y;
+                                if (DrawFloatSlider(Loc.T("grab.offsetY", "  Offset Y"), ref dispOffsetY, -0.30f, 0.30f, 0f,
+                                    "grabOffsetY" + i, labelWidth: 124f) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Offset))
+                                {
+                                    slot.LocalOffset.Y = dispOffsetY;
+                                    c = true;
+                                }
+                                float dispOffsetZ = slot.LocalOffset.Z;
+                                if (DrawFloatSlider(Loc.T("grab.offsetZ", "  Offset Z"), ref dispOffsetZ, -0.30f, 0.30f, 0f,
+                                    "grabOffsetZ" + i, labelWidth: 124f) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Offset))
+                                {
+                                    slot.LocalOffset.Z = dispOffsetZ;
+                                    c = true;
+                                }
                                 DrawTimelineVectorRow(SpcrSkirtTimeline.ParamGrabOffset, Loc.F("timeline.grabOffset", "Grab {0} Offset", i + 1), i);
                             }
 
@@ -315,7 +347,9 @@ namespace SPCRSkirt.UI
                 }
                 else if (!accepted)
                 {
-                    _statusMessage = FormatGrabUnresolvedBanner(target.GetGrabSlotUnresolvedReason(slotIndex));
+                    // 再生中の Timeline が所有しているために見送った入力は、範囲外の番号とは扱わない。
+                    var reason = target.GetGrabSlotUnresolvedReason(slotIndex);
+                    if (reason != SkirtGrabUnresolvedReason.None) _statusMessage = FormatGrabUnresolvedBanner(reason);
                 }
                 else if (pasteClicked)
                 {

@@ -142,6 +142,7 @@ namespace SPCRSkirt.UI
                     }
                     else
                     {
+                        target.ReleaseTimelineGroupPhysics(_selectedGroupId);
                         var grp = cfg.GetOrCreateGroup(_selectedGroupId);
                         grp.PresetName = presetName;
                         grp.CustomPhysics = null;

@@ -182,7 +182,7 @@ namespace SPCRSkirt.Core
             if (Session == 0) return;
             sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
             string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
-            sb.AppendLine($"  Timeline L2 switches (separate, includes config clone)={DeformSwitch} allocatedBytes={bytes}");
+            sb.AppendLine($"  Timeline L2 switches (separate, includes deformer build)={DeformSwitch} allocatedBytes={bytes}");
             _frameClock.Append(sb, Timeline.SpcrSkirtTimeline.PlaybackClockStatus, Seek);
             SkirtLayer2Diagnostics.Recorder.AppendSummary(sb, 1000.0 / Stopwatch.Frequency);
         }

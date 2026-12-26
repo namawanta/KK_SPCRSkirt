@@ -1,20 +1,11 @@
-// Unity/Studio boundary for the product's ApplyInt, GCT properties, UI input and Pick commit.
+// Unity/Studio boundary for the product's GCT chain properties, UI input, Pick commit and Timeline partial.
 using System.Collections.Generic;
 using SPCRSkirt.Config;
 using SPCRSkirt.Core;
-using Studio;
-
-namespace SPCRSkirt.Timeline
-{
-    static partial class SpcrSkirtTimeline
-    {
-        private static SpcrSkirtCharaController GetController(OCIChar oci) => oci.charInfo.Controller;
-    }
-}
 
 namespace SPCRSkirt.Core
 {
-    internal sealed class SkirtSpcrInstance
+    internal sealed partial class SkirtSpcrInstance
     {
         internal int GrabChainCount, PickedChain;
         internal bool Movable = true;
@@ -47,7 +38,8 @@ namespace SPCRSkirt.Core
 
         private SkirtLiveGrabSlotSnapshot<object>[] CaptureLiveGrabSnapshotsFromCurrentInstances()
         {
-            return _pendingLiveGrabSnapshots;
+            Captures++;
+            return CaptureResult;
         }
 
         internal SkirtSpcrInstance AddGrabInstance(string key, int count)

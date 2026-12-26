@@ -19,6 +19,7 @@ namespace SPCRSkirt
         internal sealed class TestLog
         {
             internal int Warnings;
+            internal void LogInfo(string message) { }
             internal void LogWarning(string message) { Warnings++; }
             internal void LogError(string message) { throw new Exception(message); }
         }
@@ -47,6 +48,7 @@ namespace HarmonyLib
 {
     internal static class AccessTools
     {
+        internal static Type TypeByName(string name) => name == "Timeline.Timeline" ? typeof(FakeStudioTimeline) : null;
         internal static MethodInfo Method(Type type, string name, Type[] parameters, Type[] generics)
             => type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static).MakeGenericMethod(generics);
     }

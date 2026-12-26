@@ -133,6 +133,8 @@ internal static partial class Program
         TestTrack1b2bAe();
         Console.WriteLine("== (af) Track 3: clock diagnostics (Wave 3A-0) ==");
         TestClockDiagnosticsAf6();
+        Console.WriteLine("== (af) Track 3: Timeline override layer (Wave 3A-1A) ==");
+        TestTimelineOverrideAf1Af2Af3Af5();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

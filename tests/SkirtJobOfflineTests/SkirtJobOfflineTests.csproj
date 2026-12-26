@@ -20,6 +20,7 @@
     <Compile Include="JobTestInspector.cs" />
     <Compile Include="JobOfflineVerification.cs" />
     <Compile Include="JobClockVerification.cs" />
+    <Compile Include="JobTimelineVerification.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using SPCRSkirt.Config;
+using SPCRSkirt.Timeline;
 
 namespace SPCRSkirt.Core
 {
@@ -47,9 +48,28 @@ namespace SPCRSkirt.Core
         /// </summary>
         public void InvalidatePendingLiveGrabForAllSlots()
         {
-            _pendingLiveGrabSnapshots = null;
+            DiscardLiveGrabSnapshots();
             Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             Array.Clear(_grabUnresolvedReasons, 0, MaxGrabSlots);
+        }
+
+        /// <summary>保留中の Grab の対応を破棄し、次の再構築で採取し直せる状態へ戻す。</summary>
+        private void DiscardLiveGrabSnapshots()
+        {
+            _pendingLiveGrabSnapshots = null;
+            _liveGrabSnapshotsCaptured = false;
+        }
+
+        /// <summary>
+        /// 再構築で実体を解放する前に、Grab の対応を 1 回だけ採取する。
+        /// 有効なスロットがなく結果が空の場合も採取済みとして記録し、アクセサリ待機の再試行で採取を繰り返さない。
+        /// </summary>
+        private void EnsureLiveGrabSnapshotsCaptured()
+        {
+            if (_liveGrabSnapshotsCaptured || _instances.Count == 0 ||
+                _suppressGrabsOnNextRebuild || _suppressLiveGrabRemapOnNextRebuild) return;
+            _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
+            _liveGrabSnapshotsCaptured = true;
         }
 
         /// <summary>
@@ -58,7 +78,7 @@ namespace SPCRSkirt.Core
         /// </summary>
         private void RefreshPendingLiveGrabSnapshotsAfterChainEdit()
         {
-            if (_pendingLiveGrabSnapshots == null) return;
+            if (!_liveGrabSnapshotsCaptured) return;
             _pendingLiveGrabSnapshots = _instances.Count > 0
                 ? CaptureLiveGrabSnapshotsFromCurrentInstances()
                 : null;
@@ -68,12 +88,18 @@ namespace SPCRSkirt.Core
         /// R05: Timeline ApplyInt・GCT・UI 入力/貼付の全入口で [-1, 63] クランプ前に元値を検査する共通適用関数。
         /// 範囲外・構築鎖数以上・可動点なしの場合は 64-&gt;63 や -2-&gt;-1(Auto) へ化けさせず、既存アンカーを温存したまま旧ピンを即クリアする。
         /// </summary>
+        /// <param name="slotIndex">Grab スロットの番号。</param>
+        /// <param name="rawValue">検査前のチェーン番号。</param>
+        /// <param name="markModified">UI・GCT による手動の入力か。true の場合は Timeline の所有権に従い、変更時に変更済みの印を付ける。</param>
+        /// <param name="status">検査結果。</param>
+        /// <returns>入力が受理され、代表インスタンスの解決にも問題がなければ true。</returns>
         internal bool TryApplyGrabChainInput(int slotIndex, int rawValue, bool markModified, out SkirtGrabChainInputStatus status)
         {
             status = SkirtGrabChainInputStatus.RejectedOutOfDomain;
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
             var slot = GetGrabSlot(slotIndex);
             if (slot == null) return false;
+            if (markModified && !BeginTimelineGrabEdit(slotIndex, SkirtTimelineGrabField.Chain)) return false;
 
             _lastPickWasOutOfRange[slotIndex] = false;
             bool hasBuiltRep = false;
@@ -180,6 +206,7 @@ namespace SPCRSkirt.Core
         /// <summary>
         /// Pick の結果をスロット設定へ確定する。
         /// 代表と全アンカーが保存可能と確認できた時点でのみ、旧 Pick をまとめて置き換える。
+        /// Timeline が優先される間は、所有中のチェーン番号と深度比を維持し、Pick の記録だけを更新する。
         /// </summary>
         private bool TryCommitGrabPick(int slotIndex, SkirtGrabSlotConfig slot, int count)
         {
@@ -210,12 +237,15 @@ namespace SPCRSkirt.Core
             }
             if (origin == null) return false;
 
-            slot.ChainIndex = slot.PickChainIndex = origin.ChainIndex;
-            slot.DepthRatio = slot.PickDepthRatio = origin.DepthRatio;
+            if (BeginTimelineGrabEdit(slotIndex, SkirtTimelineGrabField.Chain)) slot.ChainIndex = origin.ChainIndex;
+            if (BeginTimelineGrabEdit(slotIndex, SkirtTimelineGrabField.Depth)) slot.DepthRatio = origin.DepthRatio;
+            slot.PickChainIndex = origin.ChainIndex;
+            slot.PickDepthRatio = origin.DepthRatio;
             slot.PickOriginSlotKey = origin.SlotKey;
             slot.Anchors = anchors;
             _liveGrabNeedsPick[slotIndex] = false;
             if (_pendingLiveGrabSnapshots != null) _pendingLiveGrabSnapshots[slotIndex] = null;
+            else _liveGrabSnapshotsCaptured = false;
             _lastPickWasOutOfRange[slotIndex] = false;
             _grabRearmRequired[slotIndex] = false;
             _grabUnresolvedReasons[slotIndex] = SkirtGrabUnresolvedReason.None;

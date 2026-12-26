@@ -210,7 +210,7 @@ internal static partial class Program
             lease.Contains("Renderer.sharedMesh == Expected") && lease.Contains("TrySwapSharedMeshPreservingBlendShapes") &&
             restore >= 0 && swap > restore && destroy > swap && lease.Contains("UnityEngine.Object.Destroy(WeightClone)") &&
             lease.Contains("HideFlags.DontSave") && !lease.Contains("MarkDynamic") &&
-            controller.Contains("deferMeshLayer: true") && controller.Contains("HasPendingWeightCleanupChange(Config)") &&
+            controller.Contains("deferMeshLayer: true") && controller.Contains("HasPendingWeightCleanupChange(ConfirmedCleanupStrength(_instances[i]))") &&
             controller.Contains("priority--") && controller.Contains("catch (Exception ex)") &&
             instance.Replace("\r\n", "\n").Contains("DisposeDeformers();\n            DisposeWeightCleaners();\n            _chaControl = null;") &&
             instance.Contains("return GctValueGate.FloatChanged") && instance.Contains("finally") &&

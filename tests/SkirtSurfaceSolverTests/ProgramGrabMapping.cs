@@ -356,7 +356,14 @@ internal static partial class Program
                 var parameter = new SkirtTimelineParam("", SpcrSkirtTimeline.ParamGrabChain, 0);
                 Action<int>[] apply =
                 {
-                    raw => SpcrSkirtTimeline.ApplyInt(oci, parameter, raw),
+                    raw =>
+                    {
+                        // The callback only records; the next tick validates and applies.
+                        UnityEngine.Time.frameCount++;
+                        SpcrSkirtTimeline.ApplyInt(oci, parameter, raw);
+                        controller.TimelineTick();
+                        UnityEngine.Time.frameCount++;
+                    },
                     raw => controller.Grab0Chain = raw,
                     raw => controller.Grab1Chain = raw,
                     raw => controller.Grab2Chain = raw,

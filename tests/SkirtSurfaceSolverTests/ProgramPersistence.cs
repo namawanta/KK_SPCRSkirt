@@ -23,7 +23,7 @@ internal static partial class Program
         Persistence.Presets();
     }
 
-    private static class Persistence
+    private static partial class Persistence
     {
         private const string Id = "spcr.skirt";
         private const string Alpha = "<SPCRSkirtConfig><SchemaVersion>13</SchemaVersion></SPCRSkirtConfig>";

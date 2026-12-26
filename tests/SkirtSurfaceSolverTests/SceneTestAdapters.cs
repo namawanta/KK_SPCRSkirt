@@ -65,12 +65,8 @@ internal sealed class ChaControl
 {
     internal object objBodyBone => this;
     internal readonly SpcrSkirtCharaController Controller = new SpcrSkirtCharaController();
+    internal ChaControl() { Controller.ChaControl = this; }
     internal T GetComponent<T>() where T : class => Controller as T;
-}
-
-namespace SPCRSkirt.Timeline
-{
-    internal static partial class SpcrSkirtTimeline { internal static void OnSceneChanged() { } }
 }
 
 namespace SPCRSkirt.Core
@@ -78,11 +74,12 @@ namespace SPCRSkirt.Core
     internal sealed partial class SpcrSkirtCharaController
     {
         internal static readonly List<SpcrSkirtCharaController> AllControllers = new List<SpcrSkirtCharaController>();
+        internal ChaControl ChaControl;
         internal SPCRSkirtConfig Config = new SPCRSkirtConfig();
         internal bool HasModifiedData;
         internal int Applied, Deleted;
         internal SpcrSkirtCharaController() { AllControllers.Add(this); }
-        internal void ApplySceneConfig(SPCRSkirtConfig config) { Config = config; HasModifiedData = true; Applied++; }
+        internal void ApplySceneConfig(SPCRSkirtConfig config) { Config = config; ClearTimelineOverrides(); HasModifiedData = true; Applied++; }
         internal void OnExternalGrabTargetDeleted(int slot) { Deleted++; }
     }
 }

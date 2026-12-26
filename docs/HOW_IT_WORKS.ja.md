@@ -90,7 +90,7 @@
 本プラグインは毎フレーム以下の固定順序で実行され、**0 フレーム遅延**かつ**通常フレームゼロ GC**で動作します。
 
 ```text
-[Timeline InterpolateBefore]      … キーフレーム補間値をゼロGCで直接反映
+[Timeline InterpolateBefore]      … キーフレーム補間値をゼロGCで記録（反映は 1. の先頭）
 [VNGE GCT SetValue]               … Clip2 の補間値を公開プロパティ経由で反映
 [Order -100]  SpcrSkirtEarlyRunner.Update()            … ボーン初期姿勢リセット
 [Order 20000] SpcrSkirtPipelineRunner.LateUpdate()       … 単一オーケストレータ（直列実行）
@@ -228,9 +228,13 @@ MOD 衣装によっては、自動ウェイト付けの漏れにより太もも�
 1. Timeline 導入環境でのみ、対応項目の右端に **`[O]` ボタン** が表示されます。
 2. キーフレーム化したい項目の **`[O]`** を押すとボタンがハイライトされ、Timeline の左ペイン（`SPCRSkirt`）に**その 1 項目だけ**が追加候補として現れます（再クリックで解除）。
 3. Timeline 側でトラックを追加・キーフレーム登録します。一度追加したトラックは、別の項目の `[O]` を押した後やシーン保存・再読込後も独立して動作します。
-4. 補間コールバックは型別（`bool` / `int` / `float` / `Vector3`）のゼロ GC 専用セッターで直接反映されます。
+4. 補間コールバックは型別（`bool` / `int` / `float` / `Vector3`）に値を記録するだけで、同じフレームの更新処理でまとめて反映されます。同時刻に複数のキーがあっても、適用順による巻き戻りは起きません。
+   - **`bool` と `grab.chain` は左のキーの値を保持**し、次のキーの時刻で切り替わります。`7 → 0` のような変化の途中で、間の番号のチェーンを掴むことはありません。
+   - 最後に受け取った値は、一時停止中や再構築後も保持されます。**再生中は Timeline の値が UI・GCT の操作より優先**され、停止中に UI や GCT で編集した項目は、編集した値に切り替わって Timeline の保持値が解除されます。
+   - 物理 7 項目と `Surface Deform Margin` / `Max Offset` の再生値は実行時だけのもので、設定には保存されません。
    - **`phys.*` はグループ単位**で適用されます。`[O]` を押した時点で左ペイン `Edit` タブにて選択中のグループ ID がキーに埋め込まれるため、複数グループへ別々の `Wind Force` や `BlendRatio` を送っても互いに上書きしません。
-   - 値の読み出しは該当グループの稼働インスタンスがあればランタイム実値を優先し、補間中に遅延 `CustomPhysics` を自動生成しません。
+   - 値の読み出しは Timeline の保持値、該当グループの稼働インスタンスのランタイム実値の順に優先し、補間中に遅延 `CustomPhysics` を自動生成しません。
+   - `Surface Deform` の項目はキャラ全体に適用されます。
    - `grab.*` はスロット番号（`SlotIndex` 0〜3）で識別されます。
 
 ### 4.2 VNGE Clip（VNAnime2 / Clip2）連携（GCT 経由）
@@ -240,6 +244,8 @@ VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本
 2. `Search:` に `SpcrSkirtCharaController` と入力し、横のチェックを **`Component` のみ ON（`Data name` は必ず OFF）** にします。
 3. `SpcrSkirtCharaController` を展開して追跡したいプロパティ（`Grab0*`〜`Grab3*`〔各 `Enabled` / `Weight` / `Chain` / `Depth` / `Offset`〕、`TimelineWindForce`、`TimelineGravity`、`TimelineBlendRatio`、`TimelineSurfaceDeform*` 等）にチェックを入れ、**`Update`** を押します（一覧に `+GCT` が付与されます）。
 4. **VNAnime2（Clip2）** でキャラを追加し、`gct_data` プロパティにキーフレームを登録して再生・補間します（同値書き込みは内部で自動スキップされます）。
+
+Timeline がグループ単位の値を扱うのに対し、GCT の `Timeline*` プロパティは**キャラ共通の設定**を直ちに書き換えます。物理項目は個別の物理設定（`CustomPhysics`）を持たないグループだけに、`Surface Deform` の項目は全グループに反映されます。プリセットの読み込みはグループの物理設定全体を置き換える操作で、GCT のプロパティでは行えません。
 
 ### 4.3 保存の優先順位・XML・Studio FK 連携
 - **保存優先順位**: **Studio シーン自動保存 ＞ キャラカード／コーデ自動保存**（シーン読込時はシーン側が最優先で復元され、キャラ複製時も設定が引き継がれます）。
