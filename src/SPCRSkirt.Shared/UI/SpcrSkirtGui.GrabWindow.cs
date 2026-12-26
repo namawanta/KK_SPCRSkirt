@@ -90,13 +90,9 @@ namespace SPCRSkirt.UI
                                     c = true;
                                     _statusMessage = Loc.F("status.grabPicked", "Picked nearest skirt point for Grab Slot {0}.", i);
                                 }
-                                else if (target.WasLastGrabPickOutOfRange(i))
-                                {
-                                    _statusMessage = Loc.F("status.grabPickOutOfRange", "Grab Slot {0}: picked chain index exceeds maximum 63; existing grab settings kept.", i);
-                                }
                                 else
                                 {
-                                    _statusMessage = Loc.F("status.grabPickNone", "Grab Slot {0}: no skirt point found.", i);
+                                    _statusMessage = FormatGrabPickFailureStatus(target.GetLastGrabPickFailure(i), i);
                                 }
                             }
                             GUI.enabled = prevHeaderEnabled;
@@ -116,12 +112,20 @@ namespace SPCRSkirt.UI
                                 }
                                 else if (slot.TargetType != SkirtGrabTargetType.None)
                                 {
+                                    var pickFailure = target.GetLastGrabPickFailure(i);
                                     var unresolved = target.GetGrabSlotUnresolvedReason(i);
-                                    if (unresolved != SkirtGrabUnresolvedReason.None)
+                                    if (pickFailure != SkirtGrabPickFailure.None)
+                                    {
+                                        GUILayout.Label(FormatGrabPickFailureBanner(pickFailure), _theme.WarningBannerStyle);
+                                    }
+                                    else if (unresolved != SkirtGrabUnresolvedReason.None)
                                     {
                                         GUILayout.Label(FormatGrabUnresolvedBanner(unresolved), _theme.WarningBannerStyle);
                                     }
                                 }
+
+                                string clothHint = GetGrabClothHintText(target, i);
+                                if (clothHint != null) GUILayout.Label(clothHint, _theme.WarningBannerStyle);
 
                                 bool dispEnabled = slot.Enabled;
                                 if (DrawToggle(Loc.T("grab.enabled", "Enabled"), ref dispEnabled, false,
@@ -364,6 +368,82 @@ namespace SPCRSkirt.UI
                 GUI.FocusControl(null);
             if (enter) ev.Use();
             return previous != slot.ChainIndex;
+        }
+
+        /// <summary>Pick が失敗した理由を、ステータス行の文へ変換する。失敗の記録がなければ、ポイントが見つからなかったものとして扱う。</summary>
+        private static string FormatGrabPickFailureStatus(SkirtGrabPickFailure failure, int slotIndex)
+        {
+            switch (failure)
+            {
+                case SkirtGrabPickFailure.ChainUnmapped:
+                    return Loc.F("status.grabPickUnmapped", "Grab Slot {0}: nearest point is on a side branch without a chain index; existing grab settings kept.", slotIndex);
+                case SkirtGrabPickFailure.InvalidPoint:
+                    return Loc.F("status.grabPickInvalid", "Grab Slot {0}: nearest point is fixed or outside the built range; existing grab settings kept.", slotIndex);
+                case SkirtGrabPickFailure.ChainLimitExceeded:
+                    return Loc.F("status.grabPickOutOfRange", "Grab Slot {0}: picked chain index exceeds maximum 63; existing grab settings kept.", slotIndex);
+                default:
+                    return Loc.F("status.grabPickNone", "Grab Slot {0}: no skirt point found.", slotIndex);
+            }
+        }
+
+        /// <summary>Pick が失敗した理由を、対処方法を含む警告文へ変換する。</summary>
+        private static string FormatGrabPickFailureBanner(SkirtGrabPickFailure failure)
+        {
+            switch (failure)
+            {
+                case SkirtGrabPickFailure.ChainUnmapped:
+                    return Loc.T("grab.pickFailUnmapped", "The picked point is on a side branch that has no chain index. Move the target closer to a main chain and press Pick again.");
+                case SkirtGrabPickFailure.ChainLimitExceeded:
+                    return Loc.T("grab.pickFailLimit", "The picked chain index exceeds maximum 63. Pick a chain numbered 0 to 63.");
+                default:
+                    return Loc.T("grab.pickFailInvalid", "The picked point is fixed or outside the built range. Move the target closer to a movable bone and press Pick again.");
+            }
+        }
+
+        /// <summary>
+        /// Pick 時点の布長ヒントを表示用の文で返す。表示すべきヒントがなければ null を返す。
+        /// 文字列は内容が変わったときだけ作り直し、描画のたびには生成しない。
+        /// </summary>
+        private string GetGrabClothHintText(SpcrSkirtCharaController target, int slotIndex)
+        {
+            if (!target.TryGetGrabClothHint(slotIndex, out var hint, out int serial)) return null;
+            if (_grabClothHintTextSerials[slotIndex] != serial)
+            {
+                _grabClothHintTexts[slotIndex] = FormatGrabClothHint(hint);
+                _grabClothHintTextSerials[slotIndex] = serial;
+            }
+            return _grabClothHintTexts[slotIndex];
+        }
+
+        /// <summary>布長ヒントを、cm 表記と 0 始まりのスロット番号を使った文へ変換する。</summary>
+        private static string FormatGrabClothHint(SkirtClothHintResult hint)
+        {
+            bool alt = hint.CandidateChain >= 0;
+            if (hint.Kind == SkirtClothHintKind.SamePointConflict)
+            {
+                return alt
+                    ? Loc.F("grab.hintSamePointAlt", "Estimate (at Pick): same bone point as Grab {0}. Only Grab {1} takes effect (higher Weight wins; lower slot number if equal). Alternative: chain {2}", hint.PartnerSlot, hint.WinnerSlot, hint.CandidateChain)
+                    : Loc.F("grab.hintSamePoint", "Estimate (at Pick): same bone point as Grab {0}. Only Grab {1} takes effect (higher Weight wins; lower slot number if equal).", hint.PartnerSlot, hint.WinnerSlot);
+            }
+
+            string available = FormatCentimeters(hint.Available);
+            string required = FormatCentimeters(hint.Required);
+            string shortage = FormatCentimeters(hint.Shortage);
+            if (hint.Kind == SkirtClothHintKind.RootShortage)
+            {
+                return alt
+                    ? Loc.F("grab.hintRootShortAlt", "Estimate (at Pick): cloth to the waist root {0} cm / needed {1} cm ({2} cm short). Alternative: chain {3}", available, required, shortage, hint.CandidateChain)
+                    : Loc.F("grab.hintRootShort", "Estimate (at Pick): cloth to the waist root {0} cm / needed {1} cm ({2} cm short). Body contact and angle limits are not considered.", available, required, shortage);
+            }
+            return alt
+                ? Loc.F("grab.hintPartnerShortAlt", "Estimate (at Pick): cloth to Grab {0} {1} cm / needed {2} cm ({3} cm short). Alternative: chain {4}", hint.PartnerSlot, available, required, shortage, hint.CandidateChain)
+                : Loc.F("grab.hintPartnerShort", "Estimate (at Pick): cloth to Grab {0} {1} cm / needed {2} cm ({3} cm short). Body contact and angle limits are not considered.", hint.PartnerSlot, available, required, shortage);
+        }
+
+        /// <summary>長さ（m）を、小数 1 桁の cm 表記へ変換する。</summary>
+        private static string FormatCentimeters(float meters)
+        {
+            return SkirtClothPathLogic.ToCentimeters(meters).ToString("F1", CultureInfo.InvariantCulture);
         }
 
         /// <summary>掴む点を解決できない理由を、対処方法を含む警告文へ変換する。</summary>

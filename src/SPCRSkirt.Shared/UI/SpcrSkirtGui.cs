@@ -160,6 +160,9 @@ namespace SPCRSkirt.UI
         private bool _colGlobalExpanded = true;
         private readonly Dictionary<string, bool> _colPartExpanded = new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly bool[] _grabSlotExpanded = { true, false, false, false };
+        // 布長ヒントの整形済み文字列。通し番号が変わるか、言語が切り替わったときだけ作り直す。
+        private readonly string[] _grabClothHintTexts = new string[SPCRSkirtConfig.MaxGrabSlots];
+        private readonly int[] _grabClothHintTextSerials = new int[SPCRSkirtConfig.MaxGrabSlots];
 
         // ---- Skirt Grab Phase 2: 外部ターゲット [Pick Object] 待機・4 ウィンドウ共通ロック・Pick 直後スティッキー ----
         private static SpcrSkirtGui _activeInstance;
@@ -197,6 +200,7 @@ namespace SPCRSkirt.UI
         /// <summary>言語の変更時に、入力欄・ドロップダウン・ステータス表示を初期化し、Timeline 側へも通知する。</summary>
         private void OnLanguageChanged()
         {
+            Array.Clear(_grabClothHintTextSerials, 0, _grabClothHintTextSerials.Length);
             _numericBuffers.Clear();
             _dropdown.Close();
             _statusMessage = string.Empty;

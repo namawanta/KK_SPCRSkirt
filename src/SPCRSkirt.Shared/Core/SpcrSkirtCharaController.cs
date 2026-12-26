@@ -180,7 +180,7 @@ namespace SPCRSkirt.Core
         /// </summary>
         private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
         private readonly SkirtGrabUnresolvedReason[] _grabUnresolvedReasons = new SkirtGrabUnresolvedReason[MaxGrabSlots];
-        private readonly bool[] _lastPickWasOutOfRange = new bool[MaxGrabSlots];
+        private readonly SkirtGrabPickFailure[] _lastPickFailure = new SkirtGrabPickFailure[MaxGrabSlots];
         private readonly bool[] _liveGrabNeedsPick = new bool[MaxGrabSlots];
         private SkirtGrabInstanceView[] _grabInstanceViewsScratch = new SkirtGrabInstanceView[8];
         private SkirtGrabAnchorView[] _grabAnchorViewsScratch = new SkirtGrabAnchorView[8];
@@ -235,10 +235,10 @@ namespace SPCRSkirt.Core
             return SkirtGrabUnresolvedReason.None;
         }
 
-        /// <summary>直近の Pick が、保存可能な範囲外として拒否されたままか。</summary>
-        public bool WasLastGrabPickOutOfRange(int slotIndex)
+        /// <summary>直近の Pick が拒否されたままの場合に、その理由を返す。拒否されていなければ <see cref="SkirtGrabPickFailure.None"/>。</summary>
+        public SkirtGrabPickFailure GetLastGrabPickFailure(int slotIndex)
         {
-            return slotIndex >= 0 && slotIndex < MaxGrabSlots && _lastPickWasOutOfRange[slotIndex];
+            return slotIndex >= 0 && slotIndex < MaxGrabSlots ? _lastPickFailure[slotIndex] : SkirtGrabPickFailure.None;
         }
 
         /// <summary>
@@ -348,6 +348,7 @@ namespace SPCRSkirt.Core
         {
             RegisterTimelineGroups();
             SaveManualEdit(action);
+            RefreshGrabClothHints();
             if (!deferPhysics) ApplyParametersInPlace(false);
         }
 
@@ -1156,6 +1157,9 @@ namespace SPCRSkirt.Core
                 return;
             }
 
+            // 各実体の Rest 採取時に体型の基準値を保存できるよう、体型ボーンは Build より前に集める。
+            var bodyShapeBones = CollectBodyShapeBones();
+
             // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
             using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
             {
@@ -1185,7 +1189,8 @@ namespace SPCRSkirt.Core
                     var inst = new SkirtSpcrInstance
                     {
                         OutfitGeneration = Outfit.Generation,
-                        TimelineOverrides = _timelineOverrides
+                        TimelineOverrides = _timelineOverrides,
+                        BodyShapeBones = bodyShapeBones
                     };
                     _instances.Add(inst);
                     if (g != null && g.DetachedHandle != null)
@@ -1240,7 +1245,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            InitializeBoneWatchers();
+            InitializeBoneWatchers(bodyShapeBones);
         }
 
         /// <summary>FK 休止・復帰の状態機械（FK2/R07）へ、このコントローラーの操作を渡す値型アダプタ。</summary>
@@ -1756,9 +1761,11 @@ namespace SPCRSkirt.Core
 
         /// <summary>
         /// 全 Grab スロット・全インスタンスのロックおよび第 2 層アンカーを一括クリアする（N9）。
+        /// 着替え・再構築・FK 切替で必ず通るため、Pick 時点の布長ヒントもここで失効させる。
         /// </summary>
         public void ResetGrabLocks()
         {
+            ClearGrabClothHints();
             for (int i = 0; i < MaxGrabSlots; i++)
             {
                 _grabInstanceIndex[i] = -1;
@@ -1767,7 +1774,7 @@ namespace SPCRSkirt.Core
                 _grabActive[i] = false;
                 _grabResolvedGroupId[i] = null;
                 _grabUnresolvedReasons[i] = SkirtGrabUnresolvedReason.None;
-                _lastPickWasOutOfRange[i] = false;
+                _lastPickFailure[i] = SkirtGrabPickFailure.None;
             }
 
             for (int i = 0; i < _instances.Count; i++)
@@ -1880,14 +1887,14 @@ namespace SPCRSkirt.Core
             if (slot == null) return false;
 
             int effectiveChain = overrideChainIndex != int.MinValue ? overrideChainIndex : slot.ChainIndex;
-            if (effectiveChain >= 0 && _liveGrabNeedsPick[slotIndex])
+            if (IsGrabRePickPending(slotIndex, effectiveChain))
             {
                 reason = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
                 return false;
             }
             Vector3 target = Vector3.zero;
             bool haveTarget = !_grabActive[slotIndex] && NeedsNearestGrab(slot, effectiveChain) &&
-                TryGetOffsetGrabTarget(slotIndex, slot, out target);
+                TryGetOffsetGrabTarget(slotIndex, slot, out target, out _);
             int instCount = PopulateGrabInstanceViewsScratch(haveTarget, target);
             int anchorCount = PopulateGrabAnchorViewsScratch(slot.Anchors);
 
@@ -2351,36 +2358,20 @@ namespace SPCRSkirt.Core
             {
                 var rearmSlot = slots != null && s < slots.Count ? slots[s] : null;
 
-                bool nextRearmRequired;
-                bool suppress = SkirtGrabMath.EvaluateGrabRearm(
-                    _grabRearmRequired[s],
-                    rearmSlot != null && rearmSlot.Enabled,
-                    rearmSlot != null ? rearmSlot.Weight : 0f,
-                    GrabWeightEpsilon,
-                    out nextRearmRequired);
+                bool suppress = IsGrabSlotSuppressed(s, rearmSlot, out bool nextRearmRequired);
                 _grabRearmRequired[s] = nextRearmRequired;
 
-                if (suppress || _lastPickWasOutOfRange[s])
+                if (suppress)
                 {
                     ResetGrabSlotLock(s);
                     continue;
                 }
 
                 bool active = false;
-                if (rearmSlot != null && rearmSlot.Enabled && rearmSlot.Weight > GrabWeightEpsilon)
+                if (IsGrabSlotConfigured(rearmSlot))
                 {
-                    Vector3 target;
-                    Transform basis;
-                    if (TryGetGrabTarget(s, rearmSlot, rearmSlot.TargetType, out target, out basis))
+                    if (TryGetOffsetGrabTarget(s, rearmSlot, out Vector3 target, out Transform basis))
                     {
-                        var offsetDto = rearmSlot.LocalOffset;
-                        if (offsetDto != null)
-                        {
-                            Vector3 offset = offsetDto.ToVector3();
-                            if (basis != null) offset = basis.rotation * offset;
-                            target += offset;
-                        }
-
                         if (TryResolveGrabSlot(s, rearmSlot, target))
                         {
                             _grabTargets[s] = target;
@@ -2408,24 +2399,26 @@ namespace SPCRSkirt.Core
             ApplyGrabSlots();
         }
 
-        /// <summary>現在の目標位置に最も近いポイントを選び、Grab スロットの設定へ確定する。成功時は true。</summary>
+        /// <summary>現在の目標位置に最も近いポイントを選び、Grab スロットの設定へ確定する。成功時は布長ヒントも 1 回だけ評価し、true を返す。</summary>
         public bool PickGrabSlot(int slotIndex)
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
-            _lastPickWasOutOfRange[slotIndex] = false;
-
             var slot = GetGrabSlot(slotIndex);
+            BeginGrabClothHintPick(slotIndex, slot);
+            _lastPickFailure[slotIndex] = SkirtGrabPickFailure.None;
             if (slot == null) return false;
 
-            if (!TryGetOffsetGrabTarget(slotIndex, slot, out Vector3 target)) return false;
+            if (!TryGetOffsetGrabTarget(slotIndex, slot, out Vector3 target, out _)) return false;
             int instCount = PopulateGrabInstanceViewsScratch(computeNearest: true, target);
-            return TryCommitGrabPick(slotIndex, slot, instCount);
+            if (!TryCommitGrabPick(slotIndex, slot, instCount)) return false;
+            EvaluateGrabClothHint(slotIndex, slot, target);
+            return true;
         }
 
-        /// <summary>ローカルオフセットを加えた掴み位置を求める。オフセットは向きの基準に合わせて回転させる。</summary>
-        private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target)
+        /// <summary>ローカルオフセットを加えた掴み位置と、その向きの基準を求める。オフセットは向きの基準に合わせて回転させる。</summary>
+        private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target, out Transform basis)
         {
-            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out Transform basis)) return false;
+            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out basis)) return false;
             if (slot.LocalOffset != null)
             {
                 Vector3 offset = slot.LocalOffset.ToVector3();
@@ -2475,7 +2468,7 @@ namespace SPCRSkirt.Core
                     return false;
                 }
 
-                if (_liveGrabNeedsPick[slot])
+                if (IsGrabRePickPending(slot, cfg.ChainIndex))
                 {
                     _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
                     return false;
@@ -2488,25 +2481,9 @@ namespace SPCRSkirt.Core
                 bool shouldCacheGroup;
                 int primaryInstance;
                 SkirtGrabUnresolvedReason reason;
-                bool resolved = SkirtGrabMath.TryResolveManualGrabSlot(
-                    cfg.TargetGroupId,
-                    _grabResolvedGroupId[slot],
-                    cfg.ChainIndex,
-                    cfg.PickChainIndex,
-                    cfg.DepthRatio,
-                    cfg.PickDepthRatio,
-                    cfg.PickOriginSlotKey,
-                    _grabAnchorViewsScratch,
-                    anchorCount,
-                    _grabInstanceViewsScratch,
-                    instCount,
-                    _grabResolvedChainsScratch,
-                    _grabResolvedDepthsScratch,
-                    out resolvedGroupId,
-                    out shouldCacheGroup,
-                    out primaryInstance,
-                    out reason,
-                    activeInstance);
+                bool resolved = TryMapManualGrabChain(slot, cfg, cfg.ChainIndex, instCount, anchorCount, activeInstance,
+                    _grabResolvedChainsScratch, _grabResolvedDepthsScratch,
+                    out resolvedGroupId, out shouldCacheGroup, out primaryInstance, out reason);
 
                 if (!resolved || primaryInstance < 0 || primaryInstance >= instCount)
                 {
@@ -2995,8 +2972,23 @@ namespace SPCRSkirt.Core
             _bodyShapeCheckCounter = 0;
         }
 
+        /// <summary>体型変化の監視対象になる素体ボーンを集める。素体がなければ空のリストを返す。</summary>
+        private List<Transform> CollectBodyShapeBones()
+        {
+            var bones = new List<Transform>(WatchedBodyShapeBoneNames.Count);
+            if (ChaControl == null || ChaControl.objBodyBone == null) return bones;
+            var transforms = ChaControl.objBodyBone.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < transforms.Length; i++)
+            {
+                var tr = transforms[i];
+                if (tr != null && WatchedBodyShapeBoneNames.Contains(tr.name)) bones.Add(tr);
+            }
+            return bones;
+        }
+
         /// <summary>スカートの親ボーンと体型ボーンを監視対象にし、現在のスケールと位置を基準値として記録する。</summary>
-        private void InitializeBoneWatchers()
+        /// <param name="bodyShapeBones">収集済みの体型ボーン。null の場合は収集し直す。</param>
+        private void InitializeBoneWatchers(List<Transform> bodyShapeBones = null)
         {
             ClearBoneWatchers();
             if (_instances.Count == 0 || ChaControl == null) return;
@@ -3019,18 +3011,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (ChaControl.objBodyBone != null)
-            {
-                var transforms = ChaControl.objBodyBone.GetComponentsInChildren<Transform>(true);
-                for (int i = 0; i < transforms.Length; i++)
-                {
-                    var tr = transforms[i];
-                    if (tr != null && WatchedBodyShapeBoneNames.Contains(tr.name))
-                    {
-                        _watchedBodyShapeBones.Add(tr);
-                    }
-                }
-            }
+            _watchedBodyShapeBones.AddRange(bodyShapeBones ?? CollectBodyShapeBones());
 
             if (_watchedBodyShapeBones.Count > 0)
             {

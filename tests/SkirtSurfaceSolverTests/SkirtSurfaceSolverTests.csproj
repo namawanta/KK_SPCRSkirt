@@ -41,6 +41,8 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />
     <Compile Include="GrabInputTestAdapters.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.GrabInput.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.ClothHint.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtClothPathLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtCharaController.Timeline.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtConfirmedCleanupStrengths.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineOverrideState.cs" />
@@ -48,6 +50,7 @@
     <Compile Include="..\..\src\SPCRSkirt.Shared\Timeline\SpcrSkirtTimeline.Int.cs" />
     <Compile Include="TimelineTestAdapters.cs" />
     <Compile Include="ProgramTimelineOverride.cs" />
+    <Compile Include="ProgramClothPath.cs" />
     <Compile Include="PersistenceTestAdapters.cs" />
     <Compile Include="SceneTestAdapters.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SpcrSkirtSceneController.cs" />

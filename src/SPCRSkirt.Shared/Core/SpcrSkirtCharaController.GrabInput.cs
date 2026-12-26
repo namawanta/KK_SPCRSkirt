@@ -45,12 +45,14 @@ namespace SPCRSkirt.Core
         /// <summary>
         /// P1-03: [P] 貼付 / [R] リセットでスロット設定を置換した際、対象スロットの保留中対応を失効させる。
         /// 旧個別深度が貼付値を上書き復活させるのを防ぐ（保護対象外の通常解決へ流す）。
+        /// 貼付前の設定に基づく布長ヒントも失効させる。
         /// </summary>
         public void InvalidatePendingLiveGrabForAllSlots()
         {
             DiscardLiveGrabSnapshots();
             Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             Array.Clear(_grabUnresolvedReasons, 0, MaxGrabSlots);
+            ClearGrabClothHints();
         }
 
         /// <summary>保留中の Grab の対応を破棄し、次の再構築で採取し直せる状態へ戻す。</summary>
@@ -101,7 +103,7 @@ namespace SPCRSkirt.Core
             if (slot == null) return false;
             if (markModified && !BeginTimelineGrabEdit(slotIndex, SkirtTimelineGrabField.Chain)) return false;
 
-            _lastPickWasOutOfRange[slotIndex] = false;
+            _lastPickFailure[slotIndex] = SkirtGrabPickFailure.None;
             bool hasBuiltRep = false;
             var repReason = SkirtGrabUnresolvedReason.None;
             int builtCount = 0;
@@ -206,6 +208,7 @@ namespace SPCRSkirt.Core
         /// <summary>
         /// Pick の結果をスロット設定へ確定する。
         /// 代表と全アンカーが保存可能と確認できた時点でのみ、旧 Pick をまとめて置き換える。
+        /// 保存できないポイントがあれば既存の設定を維持し、失敗の理由を記録してスロットの適用を抑止する。
         /// Timeline が優先される間は、所有中のチェーン番号と深度比を維持し、Pick の記録だけを更新する。
         /// </summary>
         private bool TryCommitGrabPick(int slotIndex, SkirtGrabSlotConfig slot, int count)
@@ -223,11 +226,12 @@ namespace SPCRSkirt.Core
                 if (!view.AllowGrab || view.PhysicsGroupId != groupId || view.NearestPointIndex < 0) continue;
                 var inst = _instances[i];
                 int point = view.NearestPointIndex;
-                if (!inst.TryGetGrabChainAndDepthForPoint(point, out int chain, out float depth) ||
-                    !SkirtGrabMath.CanCommitPickedChain(chain, view.BuiltChainCount, inst.IsValidGrabPoint(point)))
+                bool mapped = inst.TryGetGrabChainAndDepthForPoint(point, out int chain, out float depth);
+                var failure = SkirtGrabMath.ClassifyPickedChain(mapped, chain, view.BuiltChainCount, inst.IsValidGrabPoint(point));
+                if (failure != SkirtGrabPickFailure.None)
                 {
                     ResetGrabSlotLock(slotIndex);
-                    _lastPickWasOutOfRange[slotIndex] = true;
+                    _lastPickFailure[slotIndex] = failure;
                     _grabUnresolvedReasons[slotIndex] = SkirtGrabUnresolvedReason.OutOfRangeChain;
                     return false;
                 }
@@ -246,7 +250,7 @@ namespace SPCRSkirt.Core
             _liveGrabNeedsPick[slotIndex] = false;
             if (_pendingLiveGrabSnapshots != null) _pendingLiveGrabSnapshots[slotIndex] = null;
             else _liveGrabSnapshotsCaptured = false;
-            _lastPickWasOutOfRange[slotIndex] = false;
+            _lastPickFailure[slotIndex] = SkirtGrabPickFailure.None;
             _grabRearmRequired[slotIndex] = false;
             _grabUnresolvedReasons[slotIndex] = SkirtGrabUnresolvedReason.None;
             _grabResolvedGroupId[slotIndex] = groupId;

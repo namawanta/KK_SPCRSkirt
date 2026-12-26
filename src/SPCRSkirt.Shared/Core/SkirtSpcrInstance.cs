@@ -30,6 +30,8 @@ namespace SPCRSkirt.Core
         internal int OutfitGeneration { get; set; }
         /// <summary>所有キャラの Timeline の上書き値。設定を Controller へ反映するたびに合成する。null なら合成しない。</summary>
         internal SkirtTimelineOverrideState TimelineOverrides { get; set; }
+        /// <summary>Rest 姿勢の採取時に基準値を保存する、キャラの体型ボーン。Build より前に設定する。</summary>
+        internal List<Transform> BodyShapeBones { get; set; }
         private bool _retryMeshReservation;
         private bool _retryWeightReservation;
         /// <summary>複製メッシュの予約枠不足により、L2 デフォーマの構築を再試行する必要があるか。</summary>
@@ -638,6 +640,7 @@ namespace SPCRSkirt.Core
                 Controller.ExecutionOrder = SPCRJointDynamicsController.eExecutionOrder.Default;
             }
 
+            AssignRestBaselineBones();
             Controller.UpdateJointConnection();
             if (Controller.PointTbl != null)
             {
@@ -2381,6 +2384,52 @@ namespace SPCRSkirt.Core
                 var db = _savedDynamicBones[i].Component;
                 if (db != null) target.Add(db);
             }
+        }
+
+        /// <summary>
+        /// Rest 姿勢の採取時に基準値を保存するボーンとして、スカートの親ボーンと体型ボーンを物理へ渡す。
+        /// 体型ボーンがない場合は、鮮度を確認できないため基準なしとする。
+        /// </summary>
+        private void AssignRestBaselineBones()
+        {
+            if (BodyShapeBones == null || BodyShapeBones.Count == 0)
+            {
+                Controller.SetRestBaselineBones(null);
+                return;
+            }
+            var bones = new List<Transform>();
+            var seen = new HashSet<Transform>();
+            CollectWatchedParentBones(bones, seen);
+            for (int i = 0; i < BodyShapeBones.Count; i++)
+                if (BodyShapeBones[i] != null && seen.Add(BodyShapeBones[i])) bones.Add(BodyShapeBones[i]);
+            Controller.SetRestBaselineBones(bones.ToArray());
+        }
+
+        /// <summary>拘束の基準長を採取した回数（Rest 世代）。物理がなければ 0。</summary>
+        internal int RestGeneration => !_tornDown && Controller != null ? Controller.RestGeneration : 0;
+
+        /// <summary>チェーンが環状につながっているか（実際の横拘束の構成に基づく）。</summary>
+        internal bool IsGrabChainLoop => Controller != null && Controller._IsLoopRootPoints;
+
+        /// <summary>現在の拘束長が、採取時の親・体型のまま使えるかを判定する。</summary>
+        internal SkirtRestFreshness EvaluateRestFreshness()
+        {
+            return !_tornDown && Controller != null ? Controller.EvaluateRestFreshness() : SkirtRestFreshness.Unknown;
+        }
+
+        /// <summary>有効な構造辺と固定ポイントを布長グラフへ書き込む。</summary>
+        /// <param name="graph">書き込み先。以前の内容は消去される。</param>
+        /// <param name="maxReachScale">縦方向の最大到達倍率。</param>
+        /// <returns>物理が構築済みで、書き込めた場合は true。</returns>
+        internal bool TryFillClothPathGraph(SkirtClothPathGraph graph, float maxReachScale)
+        {
+            return !_tornDown && Controller != null && Controller.TryFillClothPathGraph(graph, maxReachScale);
+        }
+
+        /// <summary>ポイントの現在のワールド位置を返す。番号は構築済みの範囲内であること。</summary>
+        internal Vector3 GetGrabPointPosition(int pointIndex)
+        {
+            return Controller.PointTbl[pointIndex].transform.position;
         }
 
         /// <summary>変化を監視するボーンとして、基準ボーン、チェーンの根、根から最大 6 階層上までの親を収集する。基準ボーンに達したらそこで止める。</summary>

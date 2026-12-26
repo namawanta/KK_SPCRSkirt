@@ -1284,7 +1284,7 @@ namespace SPCR
             {
                 var src = _PointTbl[i];
                 if (src == null) return null;
-                var rate = _MaxPointDepth > 0 ? src._Depth / _MaxPointDepth : 0f;
+                var rate = GetDepthRate(src);
 
                 if (pointTransforms != null) pointTransforms[i] = src.transform;
 
@@ -1330,9 +1330,7 @@ namespace SPCR
                 points[i].BendingVertical = _BendingVertical;
                 points[i].BendingHorizontal = _BendingHorizontal;
                 points[i].VerticalStiffness = _VerticalStiffness;
-                float slack = _HorizontalSlackCurve.Evaluate(rate);
-                points[i].HorizontalSlack = float.IsNaN(slack) || float.IsInfinity(slack)
-                    ? 0.015f * rate : Mathf.Clamp(slack, 0f, 0.20f);
+                points[i].HorizontalSlack = EvaluateHorizontalSlack(rate);
             }
 
             for (int i = 0; i < _PointTbl.Length; ++i)
@@ -1359,6 +1357,96 @@ namespace SPCR
                 }
             }
             return points;
+        }
+
+        /// <summary>ポイントの深さを、最大の深さに対する割合（0..1）で返す。</summary>
+        private float GetDepthRate(SPCRJointDynamicsPoint point)
+        {
+            return _MaxPointDepth > 0 ? point._Depth / _MaxPointDepth : 0f;
+        }
+
+        /// <summary>深さの割合に対する横方向の余裕（m）を返す。Job へ渡す値と布長の評価で共用する。</summary>
+        private float EvaluateHorizontalSlack(float rate)
+        {
+            return SkirtClothPathLogic.ResolveHorizontalSlack(_HorizontalSlackCurve.Evaluate(rate), rate);
+        }
+
+        /// <summary>
+        /// 計算が有効な縦・横の構造拘束と固定ポイントを、同期済みの基準長で布長グラフへ書き込む。
+        /// せん断・曲げの拘束は含めない。
+        /// </summary>
+        /// <param name="graph">書き込み先。以前の内容は消去される。</param>
+        /// <param name="maxReachScale">縦方向の最大到達倍率。</param>
+        /// <returns>ポイントが構築済みで、書き込めた場合は true。</returns>
+        internal bool TryFillClothPathGraph(SkirtClothPathGraph graph, float maxReachScale)
+        {
+            if (!HasValidPoints()) return false;
+            graph.Reset(_PointTbl.Length);
+            for (int i = 0; i < _PointTbl.Length; ++i)
+            {
+                if (_PointTbl[i]._IsFixed) graph.SetFixed(i);
+            }
+            if (SkirtClothPathLogic.IsStructuralEdgeEffective(_IsComputeStructuralVertical, _VerticalStiffness))
+            {
+                foreach (var edge in _ConstraintsStructuralVertical)
+                    graph.AddVertical(edge._PointA._Index, edge._PointB._Index, edge._Length, maxReachScale);
+            }
+            if (SkirtClothPathLogic.IsStructuralEdgeEffective(_IsComputeStructuralHorizontal, _HorizontalTension))
+            {
+                foreach (var edge in _ConstraintsStructuralHorizontal)
+                    graph.AddHorizontal(edge._PointA._Index, edge._PointB._Index, edge._Length,
+                        EvaluateHorizontalSlack(GetDepthRate(edge._PointA)),
+                        EvaluateHorizontalSlack(GetDepthRate(edge._PointB)));
+            }
+            return true;
+        }
+
+        private readonly SkirtRestBaseline _restBaseline = new SkirtRestBaseline();
+        private Transform[] _restBaselineBones;
+
+        /// <summary>拘束の基準長を採取した回数（Rest 世代）。</summary>
+        internal int RestGeneration => _restGeneration;
+
+        /// <summary>Rest 姿勢の採取時に基準値を保存する、親ボーンと体型ボーンを設定する。次の採取までは基準不明となる。</summary>
+        /// <param name="bones">対象のボーン。基準を特定できない場合は null。</param>
+        internal void SetRestBaselineBones(Transform[] bones)
+        {
+            _restBaselineBones = bones;
+            _restBaseline.Begin(0);
+        }
+
+        /// <summary>親ボーンと体型ボーンの現在値を、Rest 世代と一緒に基準値として保存する。</summary>
+        void CaptureRestBaseline()
+        {
+            int n = _restBaselineBones != null ? _restBaselineBones.Length : 0;
+            _restBaseline.Begin(n);
+            for (int i = 0; i < n; ++i)
+            {
+                var tr = _restBaselineBones[i];
+                if (tr == null) return;
+                Vector3 s = tr.localScale, p = tr.localPosition;
+                _restBaseline.SetBone(i, s.x, s.y, s.z, p.x, p.y, p.z);
+            }
+            _restBaseline.Complete(_restGeneration);
+        }
+
+        /// <summary>
+        /// 現在の拘束長が、採取時の親・体型のまま使えるかを、保存した基準値と現在値の直接比較で判定する。
+        /// 周期更新の監視値には依存しない。
+        /// </summary>
+        internal SkirtRestFreshness EvaluateRestFreshness()
+        {
+            int n = _restBaselineBones != null ? _restBaselineBones.Length : 0;
+            var freshness = _restBaseline.CheckCaptured(_pendingConstraintLengthRefresh, _restGeneration, n);
+            if (freshness != SkirtRestFreshness.Fresh) return freshness;
+            for (int i = 0; i < n; ++i)
+            {
+                var tr = _restBaselineBones[i];
+                if (tr == null) return SkirtRestFreshness.Unknown;
+                Vector3 s = tr.localScale, p = tr.localPosition;
+                if (!_restBaseline.MatchesBone(i, s.x, s.y, s.z, p.x, p.y, p.z)) return SkirtRestFreshness.Mismatch;
+            }
+            return SkirtRestFreshness.Fresh;
         }
 
         private bool _pendingConstraintLengthRefresh;
@@ -1443,6 +1531,7 @@ namespace SPCR
 
         /// <summary>
         /// 現在の Transform から Rest 位置・親までの長さ・全拘束の基準長を記録し、Rest 世代を進める。
+        /// 同じ世代の基準値として、親ボーンと体型ボーンの状態も保存する。
         /// Job が初期化済みでポイント数が一致すれば、Job 側の基準長も更新する。
         /// </summary>
         void CaptureRest()
@@ -1468,6 +1557,7 @@ namespace SPCR
             SyncLengths(_ConstraintsBendingVertical);
             SyncLengths(_ConstraintsBendingHorizontal);
             ++_restGeneration;
+            CaptureRestBaseline();
             if (_ConstraintTable != null)
             {
                 var flat = _ConstraintTable.Edges;

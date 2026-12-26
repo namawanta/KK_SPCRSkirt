@@ -110,6 +110,7 @@ namespace SPCRSkirt.JobOfflineTests
                 checks.Add(RunNegativePropagationChecks(sampleSnapA, sampleSnapB));
                 checks.Add(RunL1HistoryRealJobVerification());
                 checks.Add(RunInitialDegenerateParentOffset());
+                checks.Add(RunClothPathStretchContrast());
             }
             finally
             {
