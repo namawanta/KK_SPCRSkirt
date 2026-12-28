@@ -36,6 +36,9 @@
     <Compile Include="ProgramClockDiagnostics.cs" />
     <Compile Include="ProgramStepClock.cs" />
     <Compile Include="ProgramTimelineOperations.cs" />
+    <Compile Include="ProgramBacklogV02x.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtRebuildReservation.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Shared\Core\SkirtBuildSignatureScanner.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtLayerClock.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepClock.cs" />

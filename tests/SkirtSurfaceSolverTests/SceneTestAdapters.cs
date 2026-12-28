@@ -61,7 +61,7 @@ namespace Studio
     }
 }
 
-internal sealed class ChaControl
+internal sealed partial class ChaControl
 {
     internal object objBodyBone => this;
     internal readonly SpcrSkirtCharaController Controller = new SpcrSkirtCharaController();

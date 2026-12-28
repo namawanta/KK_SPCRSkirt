@@ -216,7 +216,7 @@ Provides **4 accordion slots (`Slot 0`–`3`)** (default: `Slot 0` = Self Left H
 
 | Control | Type | Description & Expected Behavior |
 |---|---|---|
-| **Preset Name + Save Preset** | TextField + Button | Saves the currently selected group's active physics settings as a new XML preset. Saving over an unreadable file (such as a v13 preset with the same name) is refused, so use a different name. |
+| **Preset Name + Save Preset** | TextField + Button | Saves the currently selected group's active physics settings as a new XML preset. Only the `Basic` / `Advanced` physics values are stored; character-wide settings (`Grab`, `Surface Deform`, detection, and colliders) are written as defaults and are never applied by `Load`. Saving over an unreadable file (such as a v13 preset with the same name) is refused, so use a different name. |
 | **Delete Preset (Dropdown + `Delete` → `YES`/`NO`)** | Dropdown + Button | Deletes a custom preset with inline confirmation. The 4 built-in presets (`MMDD_PleatedSkirt`, `MMDD_FlareSkirt`, `TightSkirt`, `SoftCloth`) are protected. |
 | **Restore Built-in** | Button | Creates missing built-in preset files and resets existing v14 ones to their defaults. Built-in files still in v13 format are **skipped** and listed in the status bar; see [Updating presets from v0.1.x](#updating-presets-from-v01x). |
 

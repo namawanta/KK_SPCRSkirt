@@ -110,8 +110,6 @@ namespace SPCRSkirt.Core
             "cf_s_arm02_L", "cf_s_arm02_R"
         };
 
-        private bool _rebuildPending;
-        private int _rebuildDelayFrames;
         private bool _rebuildDeferredUntilVisible;
         // P1-1/P1-2/P2-2: UI オンデマンド同期・Grab 素体解決・Studio FK の遅延状態を値型で一元管理する。
         private SpcrSlotRefreshState _slotRefreshState = SpcrSlotRefreshState.CreateInitial();
@@ -567,6 +565,7 @@ namespace SPCRSkirt.Core
         public void ReleaseAllSafe(bool restoreDynamicBones = false, bool disposeColliderPool = false)
         {
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
+            _builtSignature = default(SkirtBuildSignature);
 
             // P1-01: FK 中の再停止は「今回実際に復元した管理対象 DB」だけに限定する。
             // 保護 DB・未所有 DB へは一切書き込まない（プラグインからの setter 呼出 0 回）。
@@ -617,6 +616,7 @@ namespace SPCRSkirt.Core
         public void OnOutfitWillChange(bool restoreDynamicBones)
         {
             Outfit.Change();
+            _rebuildReservation.RestartDelayOnNextReserve();
             SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnOutfitWillChange");
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
             DiscardLiveGrabSnapshots();
@@ -886,17 +886,6 @@ namespace SPCRSkirt.Core
             return false;
         }
 
-        /// <summary>指定フレーム数の経過後に再構築を予約する。予約済みの場合は、長い方の待ち時間を使う。</summary>
-        /// <param name="delayFrames">再構築までの待ちフレーム数。</param>
-        public void ScheduleRebuild(int delayFrames = 2)
-        {
-            _rebuildPending = true;
-            if (delayFrames > _rebuildDelayFrames)
-            {
-                _rebuildDelayFrames = delayFrames;
-            }
-        }
-
         /// <summary>一覧へ登録し、L2 のコライダー供給者としての登録と、手ボーンの解決・Grab ロックの初期化を行う。</summary>
         protected override void Awake()
         {
@@ -1007,6 +996,7 @@ namespace SPCRSkirt.Core
 
             if (!releasedAny) return;
 
+            _builtSignature = default(SkirtBuildSignature);
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: false);
             if (restoredManagedDbs.Count > 0 && IsStudioSkirtFkActive && StudioAPI.InsideStudio)
             {
@@ -1039,9 +1029,8 @@ namespace SPCRSkirt.Core
         {
             ConfirmTimelineRequests();
 
-            // P2-2: デバウンス窓で残留した遅延フレーム値を次回 ScheduleRebuild に持ち越さないよう、対でリセットする。
-            _rebuildPending = false;
-            _rebuildDelayFrames = 0;
+            // P2-2: 残った待ちフレーム数や理由を次回 ScheduleRebuild に持ち越さないよう、予約をまとめて消去する。
+            _rebuildReservation.Clear();
 
             // OFF / ChaControl 未生成の早期ショートサーキット（完全ゼロ GC）。
             // 旧来は HasUnreadyAccessorySlots()・RefreshDetectedSlots()・ResolveGrabBones()・Studio FK 全走査を
@@ -1111,8 +1100,7 @@ namespace SPCRSkirt.Core
                 }
                 if (Time.realtimeSinceStartup - _accessoryReadyWaitStart < AccessoryReadyTimeout)
                 {
-                    _rebuildPending = true;
-                    _rebuildDelayFrames = AccessoryRetryDelayFrames;
+                    _rebuildReservation.Retry(AccessoryRetryDelayFrames);
                     return;
                 }
                 SpcrSkirtPlugin.Log?.LogWarning(
@@ -1154,11 +1142,13 @@ namespace SPCRSkirt.Core
             if (groups.Count == 0)
             {
                 InitializeBoneWatchers();
+                _builtSignature = SkirtBuildSignatureScanner.Capture(ChaControl, Config);
                 return;
             }
 
             // 各実体の Rest 採取時に体型の基準値を保存できるよう、体型ボーンは Build より前に集める。
             var bodyShapeBones = CollectBodyShapeBones();
+            bool allBuilt = true;
 
             // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
             using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
@@ -1202,6 +1192,7 @@ namespace SPCRSkirt.Core
                     {
                         inst.Teardown(true);
                         _instances.Remove(inst);
+                        allBuilt = false;
                     }
                 }
             }
@@ -1246,6 +1237,9 @@ namespace SPCRSkirt.Core
             }
 
             InitializeBoneWatchers(bodyShapeBones);
+
+            // 構築に失敗したグループがある場合は採取せず、次の状態フックで構築をやり直せるようにする。
+            if (allBuilt) _builtSignature = SkirtBuildSignatureScanner.Capture(ChaControl, Config);
         }
 
         /// <summary>FK 休止・復帰の状態機械（FK2/R07）へ、このコントローラーの操作を渡す値型アダプタ。</summary>
@@ -1399,6 +1393,7 @@ namespace SPCRSkirt.Core
                     inst.Teardown(true);
                 }
                 _owner._instances.RemoveAt(instanceIndex);
+                _owner._builtSignature = default(SkirtBuildSignature);
             }
 
             /// <summary>復帰失敗後の再構築を 1 フレーム後に予約する。</summary>
@@ -2798,24 +2793,14 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// 1 フレーム分の更新。Timeline の要求を確定し、予約された再構築と表示時まで延期した再構築を処理した後、
+        /// 1 フレーム分の更新。Timeline の要求を確定し、予約された再構築（構成が同じなら省略する）と表示時まで延期した再構築を処理した後、
         /// Timeline の上書き・Grab・コライダーの更新、または停止中の再アーム解除を行う。
         /// </summary>
         internal void TickLateUpdate()
         {
             ConfirmTimelineRequests();
 
-            if (_rebuildPending)
-            {
-                if (_rebuildDelayFrames > 0)
-                {
-                    _rebuildDelayFrames--;
-                }
-                else
-                {
-                    RebuildNow();
-                }
-            }
+            if (_rebuildReservation.Tick()) RunReservedRebuild();
 
             if (_rebuildDeferredUntilVisible)
             {
@@ -3102,7 +3087,7 @@ namespace SPCRSkirt.Core
                 $"State: enabled={IsConfigEnabled} visibleAll={ChaControl.visibleAll} visibleBody={visibleBody}" +
                 $" activeInHierarchy={ChaControl.gameObject.activeInHierarchy}" +
                 $" slotsDirty={dirtyBefore}->{_slotRefreshState.SlotsDirty}" +
-                $" rebuildPending={_rebuildPending}(delay={_rebuildDelayFrames})" +
+                $" rebuildPending={_rebuildPending}(delay={_rebuildReservation.DelayFrames},reason={_rebuildReservation.Reasons}) rebuildSkips={_rebuildSkipCount}" +
                 $" deferredUntilVisible={_rebuildDeferredUntilVisible} fkActive={IsStudioSkirtFkActive}" +
                 $" fkNotif={_fkLifecycle.NotificationTrueCount}/{_fkLifecycle.NotificationFalseCount}" +
                 $" fkSame={_fkLifecycle.SameValueTrueCount}/{_fkLifecycle.SameValueFalseCount}" +

@@ -589,6 +589,41 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
+        /// 部位が決まる <see cref="ChaReference.RefObjKey"/> だけを、定義順に並べた分類テーブル。
+        /// 実行中のゲームの列挙型から型の初期化時に 1 回だけ作るため、KK と KKS の項目や値の差は自動で反映される。
+        /// 頭の判定に <see cref="ValidAccessoryParentKeys"/> を使うので、必ずその宣言より後に置く。
+        /// </summary>
+        private static readonly SkirtAttachKeyEntry<ChaReference.RefObjKey>[] AttachKeyTable = CreateAttachKeyTable();
+
+        /// <summary>
+        /// <see cref="AttachKeyTable"/> を作る。MoreAccessoryParents などが列挙値の配列を object の配列へ差し替えるため、
+        /// 配列のままキャストせず、要素ごとに変換する。失敗しても型の初期化は止めず、警告を出して空の表を返す。
+        /// </summary>
+        private static SkirtAttachKeyEntry<ChaReference.RefObjKey>[] CreateAttachKeyTable()
+        {
+            try
+            {
+                return SkirtSlotClassifier.BuildAttachKeyTable<ChaReference.RefObjKey>(
+                    Enum.GetNames(typeof(ChaReference.RefObjKey)),
+                    Enum.GetValues(typeof(ChaReference.RefObjKey)),
+                    TryCheckPartsOfHead);
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[Detect] Attach key table unavailable; using body bones only: " + ex);
+                return new SkirtAttachKeyEntry<ChaReference.RefObjKey>[0];
+            }
+        }
+
+        /// <summary>体のボーン階層から名前で探し、部位を登録する骨の名前。</summary>
+        private static readonly string[] AttachBodyBoneNames =
+        {
+            "cf_j_head", "cm_j_head",
+            "cf_j_neck", "cm_j_neck", "cf_j_spine02", "cm_j_spine02", "cf_j_spine03", "cm_j_spine03",
+            "cf_j_waist01", "cm_j_waist01", "cf_j_waist02", "cm_j_waist02", "cf_j_hips", "cm_j_hips"
+        };
+
+        /// <summary>
         /// ChaReference.RefObjKey の実 Transform を領域へ分類したキャラ単位マップ。
         /// 文字列プレフィックスではなく実 Transform 集合を使うため ClothesToAccessories 等のリネームにも耐性がある。
         /// </summary>
@@ -597,43 +632,30 @@ namespace SPCRSkirt.Core
             var map = new Dictionary<Transform, SkirtAttachRegion>();
             if (chaControl == null) return map;
 
-            var names = Enum.GetNames(typeof(ChaReference.RefObjKey));
-            var values = Enum.GetValues(typeof(ChaReference.RefObjKey));
-            for (int i = 0; i < names.Length; i++)
+            for (int i = 0; i < AttachKeyTable.Length; i++)
             {
-                string n = names[i];
-                SkirtAttachRegion region = SkirtSlotClassifier.ClassifyAttachKey(n);
-                if (n == "HeadParent" || n == "HairParent") region = SkirtAttachRegion.Head;
-                if (region == SkirtAttachRegion.Unknown && TryCheckPartsOfHead(n)) region = SkirtAttachRegion.Head;
-                if (region == SkirtAttachRegion.Unknown) continue;
-
                 GameObject go = null;
                 try
                 {
-                    go = chaControl.GetReferenceInfo((ChaReference.RefObjKey)values.GetValue(i));
+                    go = chaControl.GetReferenceInfo(AttachKeyTable[i].Key);
                 }
                 catch (Exception)
                 {
                     go = null;
                 }
                 if (go == null) continue;
-                RegisterAttach(map, go.transform, region);
+                RegisterAttach(map, go.transform, AttachKeyTable[i].Region);
             }
 
             RegisterAttach(map, chaControl.objHead != null ? chaControl.objHead.transform : null, SkirtAttachRegion.Head);
             RegisterAttach(map, chaControl.objHeadBone != null ? chaControl.objHeadBone.transform : null, SkirtAttachRegion.Head);
             if (chaControl.objBodyBone != null)
             {
-                string[] bones =
+                for (int i = 0; i < AttachBodyBoneNames.Length; i++)
                 {
-                    "cf_j_head", "cm_j_head",
-                    "cf_j_neck", "cm_j_neck", "cf_j_spine02", "cm_j_spine02", "cf_j_spine03", "cm_j_spine03",
-                    "cf_j_waist01", "cm_j_waist01", "cf_j_waist02", "cm_j_waist02", "cf_j_hips", "cm_j_hips"
-                };
-                for (int i = 0; i < bones.Length; i++)
-                {
-                    var t = FindChildRecursive(chaControl.objBodyBone.transform, bones[i]);
-                    if (t != null) RegisterAttach(map, t, SkirtSlotClassifier.ClassifyAttachKey(bones[i]));
+                    string boneName = AttachBodyBoneNames[i];
+                    var t = FindChildRecursive(chaControl.objBodyBone.transform, boneName);
+                    if (t != null) RegisterAttach(map, t, SkirtSlotClassifier.ClassifyAttachKey(boneName));
                 }
             }
             return map;
