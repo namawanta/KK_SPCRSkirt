@@ -69,7 +69,7 @@ namespace SPCR
         }
 
         /// <summary>
-        /// 計算を行わなかった呼び出し（早期終了・リセット待ち）を記録する。
+        /// 計算を行わなかった呼び出し（早期終了・リセット待ち・リセット完了）を記録する。
         /// 以前に公開済みのピンであっても、ここでは NativeArray に触れない。
         /// </summary>
         internal void SkipTrace(GrabPinR[] inputs)
@@ -226,16 +226,17 @@ namespace SPCR
             sb.AppendLine($"    L1 session={h.Session} calls={h.Count}/{L1History.Capacity} wraps={h.Wraps} overwritten={h.Overwritten} missing={h.Missing} rejected={h.Rejected} normal={s.Normal} settle={s.Settles} executions={s.Executions} applications={s.Applications} NaNResets(last/lifetime)={s.NanResets}/{_nanResets.Total}");
             sb.AppendLine($"      Settle subset executions={s.SettleExecutions} steps={s.SettleSteps} applications={s.SettleApplications} execute={s.SettleExecuteTicks * ms:F3}ms bone={s.SettleBoneTicks * ms:F3}ms");
             sb.AppendLine($"      totals(ms) execute={s.ExecuteTicks * ms:F3} peak={s.PeakTicks * ms:F3} wait={s.WaitTicks * ms:F3} bone={s.BoneTicks * ms:F3} settle(inclusive)={s.SettleTicks * ms:F3}");
-            sb.AppendLine($"      reasons={s.Reasons} noIntegration={s.NoIntegration} early={s.Early} delay={s.Delay} paused={s.Paused} recording={s.Recording} seek={s.Seek} loss(s) input={s.InputLoss:F6} step={s.StepLoss:F6}");
+            sb.AppendLine($"      reasons={s.Reasons} noIntegration={s.NoIntegration} early={s.Early} delay={s.Delay} paused={s.Paused} recording={s.Recording} seek={s.Seek} loss(s) input={s.InputLoss:F6} step={s.StepLoss:F6} modeSwitch={s.ModeSwitchLoss:F6} reset={s.ResetLoss:F6}");
             var settles = h.Settles;
-            sb.AppendLine($"      settle reasons total={settles.Total} initial={settles.Initial} rootMove={settles.RootMove} rootRotation={settles.RootRotation} colliderRotation={settles.ColliderRotation} warp={settles.Warp} explicit={settles.Explicit} other={settles.Other} (session total)");
+            sb.AppendLine($"      settle reasons total={settles.Total} initial={settles.Initial} rootMove={settles.RootMove} rootRotation={settles.RootRotation} colliderRotation={settles.ColliderRotation} colliderMove={settles.ColliderMove} warp={settles.Warp} seek={settles.Seek} explicit={settles.Explicit} other={settles.Other} (session total)");
             var zero = h.ZeroIntegration;
-            sb.AppendLine($"      zero integration paused={zero.PausedFrames} zeroStep={zero.ZeroStepFrames} other={zero.OtherFrames} ZeroStepSnapMissed={zero.ZeroStepSnapMissed} (仮判定成立数: provisional detections, not confirmed losses)");
-            sb.AppendLine($"      ZeroStepWarpDropped(auto/manual) paused={zero.PausedWarpAuto}/{zero.PausedWarpManual} zeroStep={zero.ZeroStepWarpAuto}/{zero.ZeroStepWarpManual} other={zero.OtherWarpAuto}/{zero.OtherWarpManual}");
+            sb.AppendLine($"      zero integration paused={zero.PausedFrames} zeroStep={zero.ZeroStepFrames} other={zero.OtherFrames}");
+            sb.AppendLine($"      ZeroStepWarpDropped(auto/manual) paused={zero.PausedWarpAuto}/{zero.PausedWarpManual} zeroStep={zero.ZeroStepWarpAuto}/{zero.ZeroStepWarpManual} other={zero.OtherWarpAuto}/{zero.OtherWarpManual} (target 0)");
+            sb.AppendLine($"      WarpRigidFollowed paused={zero.PausedWarpFollowed} zeroStep={zero.ZeroStepWarpFollowed} other={zero.OtherWarpFollowed}");
             h.Clock.AppendSummary(sb);
             string gate = s.QualityEligible == 0 ? "UNVERIFIED" : s.QualityFailed == 0 ? "PASS" : "FAIL";
             sb.AppendLine($"      frames={s.Frames} no-integration hold samples={s.Held} rawMax={s.WorstHeld * 1000:F3}mm");
-            sb.AppendLine($"      requested={s.Requested} integrated={s.Integrated}/{s.IntegratedSeconds:F6}s initial={s.Initial:F6}s exactCapture={s.ExactCapture} inputCaps={s.InputCaps} stepCaps={s.StepCaps}");
+            sb.AppendLine($"      requested={s.Requested} integrated={s.Integrated}/{s.IntegratedSeconds:F6}s initial={s.Initial:F6}s exactCapture={s.ExactCapture} inputCaps={s.InputCaps} stepCaps={s.StepCaps} adaptiveSteps={s.AdaptiveSteps}");
             sb.AppendLine($"      peaks(m) interpolation={s.PeakInterpolation:F6} reach={s.PeakReach:F6} contact={s.PeakContact:F6} final={s.PeakFinal:F6}");
             sb.AppendLine($"      pins causes={s.Causes} resolutions={s.Resolutions} displayed={s.Displayed} rawMax={s.WorstDisplay * 1000:F3}mm holdMax={s.LongestHold:F6}s recoveries={s.Recoveries} recoveryRawMax={s.WorstRecovery * 1000:F3}mm");
             sb.AppendLine($"      final-solution difference valid={s.Valid} failed={s.Failed} worst={s.WorstError * 1000:F3}mm (separate from the 1mm quality gate)");

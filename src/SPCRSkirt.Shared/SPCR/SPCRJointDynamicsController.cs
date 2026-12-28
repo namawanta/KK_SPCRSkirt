@@ -311,7 +311,7 @@ namespace SPCR
         /// <summary>ポイントの最大の深さ（ルートは 0）。</summary>
         public int MaxPointDepth { get => _MaxPointDepth; set => _MaxPointDepth = value; }
 
-        /// <summary>物理の進行を一時停止するか。</summary>
+        /// <summary>物理の進行を一時停止するか。停止中はフェード・リセット待ち・自動 Settle も進めず、残り時間とワープ要求を保持する。</summary>
         [SerializeField]
         public bool _IsPaused = false;
 
@@ -347,6 +347,11 @@ namespace SPCR
         public AnimationCurve _FakeWaveFreqCurve = new AnimationCurve(new Keyframe[] { new Keyframe(0.0f, 0.0f), new Keyframe(1.0f, 2.0f) });
 
         float _RestDeltaTime;
+        // このフレームで受理した時間。ExecuteSimulation が 1 回だけ消費する。
+        private SkirtClockInput _clockInput;
+        private SkirtRuntimeClockSample _runtimeClock;
+        private SkirtResetCompletion _resetCompletion;
+        private int _poseSnapInitGeneration, _poseSnapFitGeneration;
         private float _initialDelta;
         private L1Time _clock;
         private int _lastSeek;
@@ -400,7 +405,7 @@ namespace SPCR
                 Input = Time.deltaTime, Scaled = Time.deltaTime * _TimeScale
             };
             _initialDelta = 0;
-            if (_RequireWarp) _clock.Reasons |= L1Reason.Warp;
+            if (_warp.Pending) _clock.Reasons |= L1Reason.Warp;
             if (_IsPaused) _clock.Reasons |= L1Reason.Paused;
             if (_clock.Scaled <= 0) _clock.Reasons |= L1Reason.StoppedClock;
             if (Time.captureFramerate > 0)
@@ -423,8 +428,31 @@ namespace SPCR
             BeginTrace(L1Kind.Normal);
             _Job.SkipTrace(_grabPins);
         }
+
+        /// <summary>このフレームの L1 の実行結果を、診断の有無に関係なく L2 へ公開する。</summary>
+        private void PublishRuntimeClock(SkirtRuntimeClockKind kind, float seconds)
+        {
+            _runtimeClock.Publish(kind, Time.frameCount, _Job.InitializationGeneration, seconds);
+        }
+
+        /// <summary>同じフレームでリセットが完了済みのため、時間の加算・シミュレーション・ボーンへの反映を行わないか。</summary>
+        private bool IsSuppressedByReset => _resetCompletion.Suppresses(Time.frameCount, _Job.InitializationGeneration);
+
+        /// <summary>Job の初期化や解放に伴い、以前の状態に属する時計・リセット完了・ワープ要求を失効させる。</summary>
+        private void InvalidateRuntimeClock()
+        {
+            _clockInput = default(SkirtClockInput);
+            _runtimeClock.Invalidate();
+            _resetCompletion.Clear();
+            _warp.Clear();
+        }
+
+        /// <summary>L1 が直近に公開した時間。L2 はフレーム番号と世代を照合してから使うこと。</summary>
+        internal SkirtRuntimeClockSample RuntimeClockSample => _runtimeClock;
+        /// <summary>Job の現在の初期化世代。</summary>
+        internal int JobInitializationGeneration => _Job.InitializationGeneration;
         float _DelayTime;
-        bool _RequireWarp = false;
+        SkirtWarpState _warp;
         SPCRJointDynamicsJob _Job = new SPCRJointDynamicsJob();
         private readonly SPCRJointDynamicsJob.GrabPinR[] _grabPins = new SPCRJointDynamicsJob.GrabPinR[SPCRJointDynamicsJob.MaxGrabPins];
 
@@ -435,7 +463,7 @@ namespace SPCR
         public bool _DeferAutoInitialize = true;
         /// <summary>固定フレームレート録画中に、1 フレームの時間を余らせず正確に進めるか。</summary>
         public bool _UseExactCaptureStep = true;
-        /// <summary>1 フレームで処理するサブステップ数の上限倍率（<see cref="_SubSteps"/> に対する比）。</summary>
+        /// <summary>1 フレームで処理するサブステップ数の上限倍率（<see cref="_SubSteps"/> に対する比）。超過分は、回数を増やさずサブステップ幅を広げて処理する。</summary>
         public int _MaxLoopCount = 2;
         /// <summary>1 フレームで受け付ける経過時間の上限（秒）。正確な録画ステップでは適用しない。</summary>
         public float _MaxDeltaTime = 0.05f;
@@ -447,7 +475,7 @@ namespace SPCR
         public float _SettleFlareAngleDeg = 30.0f;
         /// <summary>Settle 中の移動量に掛ける減衰率。</summary>
         public float _SettleDamping = 0.82f;
-        /// <summary>姿勢の急変とみなすルートの移動距離。0 以下は判定しない。</summary>
+        /// <summary>姿勢の急変とみなす、ルートまたは監視カプセルの中心の移動距離。0 以下は判定しない。</summary>
         public float _PoseSnapRootDistance = 0.25f;
         /// <summary>姿勢の急変とみなすルートの回転角（度）。0 以下は判定しない。</summary>
         public float _PoseSnapRootAngleDeg = 50.0f;
@@ -459,7 +487,7 @@ namespace SPCR
 
         /// <summary>現在のコライダー半径の倍率（0..1）。</summary>
         public float CurrentCollisionScale => _CollisionScale;
-        /// <summary>Settle を実行した回数を表す世代番号。</summary>
+        /// <summary>Settle またはリセットを完了した回数を表す世代番号。変化を L2 が検出し、残留変形をリセットする。</summary>
         public int SettleGeneration { get; private set; }
         /// <summary>Job に登録されている拘束の数。</summary>
         public int ActiveConstraintCount => _Job.ConstraintCount;
@@ -498,6 +526,20 @@ namespace SPCR
         public void UpdateColliderRuntimeParams(int index, float radius, float height, float friction, bool isInverse, SPCRJointDynamicsCollider.ColliderForce forceType, bool enabled, float radiusTailScale = 1.0f, int selfHand = 0)
         {
             _Job.UpdateColliderParams(index, radius, height, friction, isInverse, forceType, enabled, radiusTailScale, selfHand);
+        }
+
+        /// <summary>
+        /// 共有プールの再フィットで変わった形状が反映された後、姿勢急変の観測基準を 1 回だけ合わせ直す。
+        /// 同じ世代の 2 回目以降の呼び出しは何もしない。
+        /// </summary>
+        /// <param name="initGeneration">プールの初期化世代。</param>
+        /// <param name="fitGeneration">プールの形状フィット世代。</param>
+        internal void SyncPoseSnapFitGeneration(int initGeneration, int fitGeneration)
+        {
+            if (_poseSnapInitGeneration == initGeneration && _poseSnapFitGeneration == fitGeneration) return;
+            _poseSnapInitGeneration = initGeneration;
+            _poseSnapFitGeneration = fitGeneration;
+            _Job.RefreshPoseSnapColliderBaselines();
         }
 
         /// <summary>ライフサイクル状態機械（<see cref="SkirtControllerRuntimeState"/>）から Controller を操作するためのアダプタ。</summary>
@@ -915,10 +957,13 @@ namespace SPCR
             _Job.SetPointDynamicsRatio(Index, Ratio);
         }
 
-        /// <summary>次の計算でワープを要求する。自動 Settle が有効なら Settle を行い、無効ならルートの移動と回転を全体の移動として吸収する。</summary>
+        /// <summary>
+        /// ワープを要求する。自動 Settle が有効なら Settle を行い、無効ならルートの移動と回転を全体の移動として吸収する。
+        /// 停止中の要求は 1 件にまとめて保持し、リセットや再初期化で失効させる。
+        /// </summary>
         public void Warp()
         {
-            _RequireWarp = true;
+            _warp.Request();
         }
 
         /// <summary>Grab ピンを設定する。ポイントや重みが無効な場合は、そのスロットを解除する。</summary>
@@ -994,8 +1039,9 @@ namespace SPCR
                 _IsLoopRootPoints ? _RingAntiTwist : 0.0f);
 
             _RestDeltaTime = 0.0f;
-            _RequireWarp = false;
+            _warp.Clear();
             SettleGeneration++;
+            PublishRuntimeClock(SkirtRuntimeClockKind.Settle, 0.0f);
         }
 
         void Awake()
@@ -1053,24 +1099,35 @@ namespace SPCR
             _Job.WaitInitialize();
         }
 
-        /// <summary>経過時間・フェード・リセット待ちを更新した後、アニメーション適用後のボーン位置を取得する。</summary>
+        /// <summary>
+        /// 経過時間を受理してフェード・リセット待ちを更新した後、アニメーション適用後のボーン位置を取得する。
+        /// 同じフレームでリセットが完了している場合は、時間を加算しない。
+        /// </summary>
         public void GetCurrentBoneTransform()
         {
-            if (!isActiveAndEnabled) return;
+            if (!isActiveAndEnabled)
+            {
+                PublishRuntimeClock(SkirtRuntimeClockKind.Skipped, 0.0f);
+                return;
+            }
             if (SkirtPipelineDiagnostics.Enabled) StartClock();
             if (_awaitingEarlyUpdate)
             {
+                PublishRuntimeClock(SkirtRuntimeClockKind.Skipped, 0.0f);
                 if (SkirtPipelineDiagnostics.Enabled) RecordSkip(L1Reason.Early);
                 return;
             }
 
-            float DeltaTime = Time.deltaTime * _TimeScale;
-            if (!_UseExactCaptureStep || Time.captureFramerate <= 0)
+            _clockInput = SkirtStepClock.Accept(Time.deltaTime, _TimeScale, _MaxDeltaTime,
+                _IsPaused, _UseExactCaptureStep, Time.captureFramerate);
+            if (SkirtPipelineDiagnostics.Enabled) _clock.Accept(_clockInput);
+            if (IsSuppressedByReset)
             {
-                DeltaTime = Mathf.Min(DeltaTime, Mathf.Max(0.01f, _MaxDeltaTime));
+                DiscardInputForReset(_RestDeltaTime + _clockInput.Accepted);
+                return;
             }
-            if (SkirtPipelineDiagnostics.Enabled) _clock.Accept(_clock.Scaled, DeltaTime);
-            _RestDeltaTime += DeltaTime;
+            // 停止中は受理時間が 0 になるため、フェードとリセット待ちも進まない。
+            float DeltaTime = _clockInput.Accepted;
 
             switch (_eFade)
             {
@@ -1097,14 +1154,16 @@ namespace SPCR
             if (_DelayTime > 0.0f)
             {
                 _DelayTime -= DeltaTime;
-                if (_DelayTime <= 0.0f)
+                if (_DelayTime > 0.0f)
                 {
-                    CreationConstraintTable();
-                    _Job.Reset(_ConstraintTable, _grabPins);
-                }
-                else
-                {
+                    PublishRuntimeClock(SkirtRuntimeClockKind.Skipped, 0.0f);
                     if (SkirtPipelineDiagnostics.Enabled) RecordSkip(L1Reason.Delay);
+                    return;
+                }
+                float discarded = _RestDeltaTime + DeltaTime;
+                if (CompleteResetInPlace())
+                {
+                    DiscardInputForReset(discarded);
                     return;
                 }
             }
@@ -1113,13 +1172,47 @@ namespace SPCR
         }
 
         /// <summary>
+        /// 物理の状態を現在の姿勢へリセットし、残り時間とワープ要求を失効させて L2 へ通知する。待ち時間の満了と即時リセットで共用する。
+        /// 完了したフレームでは、以後の時間の加算・シミュレーション・ボーンへの反映を行わない。
+        /// </summary>
+        /// <returns>リセットした場合は true。Job が未初期化の場合は、何も変更せず false。</returns>
+        private bool CompleteResetInPlace()
+        {
+            if (!_Job.IsInitialized || _RootTransform == null) return false;
+            CreationConstraintTable();
+            _Job.Reset(_ConstraintTable, _grabPins);
+
+            _DelayTime = 0.0f;
+            _RestDeltaTime = 0.0f;
+            _warp.Clear();
+            _settledThisFrame = false;
+            SettleGeneration++;
+            _resetCompletion.Mark(Time.frameCount, _Job.InitializationGeneration);
+            PublishRuntimeClock(SkirtRuntimeClockKind.Reset, 0.0f);
+            if (SkirtPipelineDiagnostics.Enabled)
+                _history?.Clock.NoteL1Reset(Time.frameCount, _Job.InitializationGeneration);
+            return true;
+        }
+
+        /// <summary>リセットが完了したフレームの時間を、積分せずに破棄する。</summary>
+        /// <param name="discarded">破棄する時間（秒）。</param>
+        private void DiscardInputForReset(float discarded)
+        {
+            _clockInput = default(SkirtClockInput);
+            _RestDeltaTime = 0.0f;
+            if (!SkirtPipelineDiagnostics.Enabled) return;
+            _clock.DiscardForReset(discarded);
+            RecordSkip(L1Reason.ResetDiscard);
+        }
+
+        /// <summary>
         /// 経過時間をサブステップへ分割してシミュレーションを実行する。
-        /// 姿勢の急変やワープを検出し、自動 Settle が有効な場合は、代わりに Settle を行う。
+        /// 姿勢の急変やワープを検出し、自動 Settle が有効な場合は、代わりに Settle を行う。積分 0 回のフレームでも判定する。
         /// </summary>
         public void ExecuteSimulation()
         {
             if (!isActiveAndEnabled || _awaitingEarlyUpdate) return;
-            if (_DelayTime > 0.0f) return;
+            if (_DelayTime > 0.0f || IsSuppressedByReset) return;
 
             _settledThisFrame = false;
 
@@ -1132,73 +1225,27 @@ namespace SPCR
             }
             _CurrentBlendRatio = 1.0f - _CurrentBlendRatio;
 
-            int stabFps = Mathf.Max(15, _StabilizationFrameRate);
-            int baseSubSteps = Mathf.Max(1, _SubSteps);
-            float fixedSubStep = 1.0f / (float)(stabFps * baseSubSteps);
-            int maxSubSteps = Mathf.Max(baseSubSteps, baseSubSteps * Mathf.Max(1, _MaxLoopCount));
+            SkirtStepPlan plan = SkirtStepClock.Plan(_clockInput, _RestDeltaTime, _StabilizationFrameRate, _SubSteps, _MaxLoopCount);
+            _clockInput = default(SkirtClockInput);
+            _RestDeltaTime = plan.NextRest;
 
-            int subStepCount;
-            float procTime;
-            float available = _RestDeltaTime;
-            int requested = 0;
-            if (_UseExactCaptureStep && Time.captureFramerate > 0)
-            {
-                float frameDt = Time.deltaTime * _TimeScale;
-                _RestDeltaTime = 0.0f;
-                if (frameDt <= 1e-6f)
-                {
-                    procTime = 0.0f;
-                    subStepCount = 1;
-                }
-                else
-                {
-                    requested = Mathf.RoundToInt(frameDt / fixedSubStep);
-                    subStepCount = Mathf.Clamp(requested, 1, Mathf.Max(8, maxSubSteps));
-                    procTime = frameDt;
-                }
-            }
-            else
-            {
-                subStepCount = Mathf.FloorToInt(_RestDeltaTime / fixedSubStep);
-                requested = subStepCount;
-                if (subStepCount > maxSubSteps)
-                {
-                    subStepCount = maxSubSteps;
-                    procTime = subStepCount * fixedSubStep;
-                    _RestDeltaTime = 0.0f;
-                }
-                else if (subStepCount > 0)
-                {
-                    procTime = subStepCount * fixedSubStep;
-                    _RestDeltaTime -= procTime;
-                }
-                else
-                {
-                    procTime = 0.0f;
-                    subStepCount = 1;
-                }
-            }
-
-            bool isStepPaused = _IsPaused || procTime <= 0.0f;
-            if (SkirtPipelineDiagnostics.Enabled)
-                _clock.Process(requested, subStepCount, available, procTime, _RestDeltaTime);
-
-            if (!isStepPaused)
+            if (plan.HasIntegration)
             {
                 if (_CurrentBlendRatio < _CollisionReturn_Start)
                 {
-                    _CollisionScale += _CollisionReturn_Speed * procTime;
+                    _CollisionScale += _CollisionReturn_Speed * plan.ProcTime;
                 }
                 else
                 {
-                    _CollisionScale -= _CollisionReturn_Speed * procTime;
+                    _CollisionScale -= _CollisionReturn_Speed * plan.ProcTime;
                 }
                 _CollisionScale = Mathf.Clamp01(_CollisionScale);
             }
             if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
 
             L1Reason snap = L1Reason.Warp;
-            if (!isStepPaused && _AutoSettleOnPoseSnap && (_RequireWarp || _Job.DetectPoseSnap(
+            SkirtStepAction action = SkirtStepExecutionLogic.ResolveAction(plan, _warp, _AutoSettleOnPoseSnap);
+            if (action == SkirtStepAction.SettleWarp || (action == SkirtStepAction.CheckPoseSnap && _Job.DetectPoseSnap(
                 _RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg, out snap)))
             {
                 SettlePhysics(-1, snap);
@@ -1208,21 +1255,17 @@ namespace SPCR
 
             if (SkirtPipelineDiagnostics.Enabled)
             {
+                // Settle へ置き換わらないと確定してから、時間収支を記録する。
+                _clock.Process(plan);
                 if (snap == L1Reason.Cooldown) _clock.Reasons |= snap;
-                // 積算不足で上の判定を省略したフレームだけ、同じ条件を試算する。結果は診断にだけ使い、物理の分岐には使わない。
-                bool snapDetected = _AutoSettleOnPoseSnap && !_RequireWarp &&
-                    _clock.ClassifyZeroIntegration() == L1ZeroIntegration.ZeroStep &&
-                    _Job.DetectPoseSnap(_RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg,
-                        _PoseSnapColliderAngleDeg, out L1Reason _);
                 BeginTrace(L1Kind.Normal);
-                if (snapDetected) _history?.NoteSnapDetected();
             }
             _Job.Simulation(
                 _RootTransform,
-                _RequireWarp ? 0.0f : _RootSlideLimit * procTime,
-                _RequireWarp ? 0.0f : _RootRotateLimit * procTime,
-                isStepPaused ? 0.0f : procTime,
-                subStepCount,
+                _warp.AbsorbsRootMotion ? 0.0f : _RootSlideLimit * plan.ProcTime,
+                _warp.AbsorbsRootMotion ? 0.0f : _RootRotateLimit * plan.ProcTime,
+                plan.ProcTime,
+                plan.ScheduledSteps,
                 _WindForce,
                 _IsEnableSurfaceCollision,
                 _CurrentBlendRatio,
@@ -1233,19 +1276,19 @@ namespace SPCR
                 _Relaxation,
                 _IsLoopRootPoints ? _RingAntiTwist : 0.0f);
 
-            if (_RequireWarp)
-            {
-                // 積分後の消費も通るため、ここでは仮記録に留める。積分 0 回と確定したときだけ数える。
-                if (SkirtPipelineDiagnostics.Enabled) _history?.NoteWarpConsumed(_AutoSettleOnPoseSnap);
-                _RequireWarp = false;
-            }
+            if (!_Job.IsInitialized) return;
+            PublishRuntimeClock(SkirtRuntimeClockKind.Normal, plan.ProcTime);
+            SkirtWarpOutcome warp = _warp.CompleteSimulation(_AutoSettleOnPoseSnap, plan.HasIntegration);
+            // 積分後の消費も通るため、ここでは仮記録に留める。積分 0 回と確定したときだけ数える。
+            if (warp != SkirtWarpOutcome.None && SkirtPipelineDiagnostics.Enabled)
+                _history?.NoteWarpConsumed(_AutoSettleOnPoseSnap, warp == SkirtWarpOutcome.RigidFollowed);
         }
 
-        /// <summary>計算結果をボーンへ適用する。同じフレームで Settle 済みの場合は適用を省略する。</summary>
+        /// <summary>計算結果をボーンへ適用する。同じフレームで Settle またはリセットが済んでいる場合は適用を省略する。</summary>
         public void ApplySimulationToBoneTransform()
         {
             if (!isActiveAndEnabled || _awaitingEarlyUpdate) return;
-            if (_DelayTime > 0.0f) return;
+            if (_DelayTime > 0.0f || IsSuppressedByReset) return;
             if (_settledThisFrame)
             {
                 _settledThisFrame = false;
@@ -1590,6 +1633,7 @@ namespace SPCR
         /// <returns>初期化に成功した場合は true。</returns>
         bool TryInitializeJobCore()
         {
+            InvalidateRuntimeClock();
             if (!HasValidPoints() || _RootTransform == null) return false;
 
             for (int i = 0; i < _PointTbl.Length; ++i)
@@ -1638,6 +1682,7 @@ namespace SPCR
         /// <summary>Job を解放する。</summary>
         void UninitializeAll()
         {
+            InvalidateRuntimeClock();
             _Job.Uninitialize();
         }
 
@@ -2150,12 +2195,7 @@ namespace SPCR
 
             if (Delay <= 0.0f)
             {
-                _DelayTime = 0.0f;
-                if (_Job.IsInitialized && _RootTransform != null)
-                {
-                    CreationConstraintTable();
-                    _Job.Reset(_ConstraintTable, _grabPins);
-                }
+                CompleteResetInPlace();
             }
             else
             {

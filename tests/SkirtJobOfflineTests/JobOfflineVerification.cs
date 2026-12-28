@@ -111,6 +111,7 @@ namespace SPCRSkirt.JobOfflineTests
                 checks.Add(RunL1HistoryRealJobVerification());
                 checks.Add(RunInitialDegenerateParentOffset());
                 checks.Add(RunClothPathStretchContrast());
+                checks.Add(RunStepClockAndPoseSnapRealJob());
             }
             finally
             {
@@ -303,8 +304,9 @@ namespace SPCRSkirt.JobOfflineTests
                 Time.frameCount++;
                 var key = history.Begin(Time.frameCount, 1, job.InitializationGeneration, 0, L1Kind.Normal);
                 var l1Time = new L1Time { Input = 1f / 60f, Before = 0f, Initial = 0f };
-                l1Time.Accept(1f / 60f, 1f / 60f);
-                l1Time.Process(1, 1, 1f / 60f, 1f / 60f, 0f);
+                var input = SkirtStepClock.Accept(1f / 60f, 1f, 0.05f, false, false, 0);
+                l1Time.Accept(input);
+                l1Time.Process(SkirtStepClock.Plan(input, 0f, 60, 1, 2));
                 job.BeginTrace(history, key, l1Time);
                 job.PreSimulation();
                 job.Simulation(root, -1f, -1f, 1f / 60f, 1, Vector3.zero, true, 0f, false, 0f, 0f, 1f, 2, 0.35f);
@@ -489,8 +491,9 @@ namespace SPCRSkirt.JobOfflineTests
             ApplyFrameScenario(job, root, rig, 0, 0f, Vector3.zero, Quaternion.identity, maskMode);
             var key = history.Begin(Time.frameCount, 1, generation, 0, L1Kind.Normal);
             var time = new L1Time { Input = 1f / 60f, Before = 0f, Initial = 0f };
-            time.Accept(1f / 60f, 1f / 60f);
-            time.Process(1, 1, 1f / 60f, 1f / 60f, 0f);
+            var input = SkirtStepClock.Accept(1f / 60f, 1f, 0.05f, false, false, 0);
+            time.Accept(input);
+            time.Process(SkirtStepClock.Plan(input, 0f, 60, 1, 2));
             job.BeginTrace(history, key, time);
             job.PreSimulation();
             job.Simulation(root, -1f, -1f, 1f / 60f, 1, Vector3.zero, true, 0f, false, 0f, 0f, 1f, 2, 0.35f);

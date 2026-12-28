@@ -505,6 +505,8 @@ namespace SPCRSkirt.Collider
                     layer1,
                     entry.RadiusTailScale, ColliderBridge.SelfHandBit(entry.Part));
             }
+            // 再フィット後の形状がプロキシと Controller の両方へ届いた時点で、姿勢急変の観測基準を合わせ直す。
+            if (_surfaceCache.GeometryCompleted) controller.SyncPoseSnapFitGeneration(InitGeneration, FitGeneration);
 
             if (record)
             {

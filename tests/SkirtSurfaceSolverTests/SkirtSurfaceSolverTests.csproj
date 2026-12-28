@@ -34,8 +34,11 @@
     <Compile Include="ProgramL1Diagnostics.cs" />
     <Compile Include="ProgramJobOffline.cs" />
     <Compile Include="ProgramClockDiagnostics.cs" />
+    <Compile Include="ProgramStepClock.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtLayerClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepExecutionLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtFrameClockDiagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Timeline\SkirtTimelineClock.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />

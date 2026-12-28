@@ -12,7 +12,7 @@ namespace SPCRSkirt.Core
     {
         /// <summary>通常実行の L1（積分 0 秒を含む）と、実行した L2 の両方がそろった共通期間のフレーム数。</summary>
         public long CommonFrames;
-        /// <summary>L1 が Settle を行ったため、比較から外したフレーム数。</summary>
+        /// <summary>L1 が Settle またはリセットを行ったため、比較から外したフレーム数。</summary>
         public long SettleFrames;
         /// <summary>L1 が Early / Delay で計算を省略したため、比較から外したフレーム数。</summary>
         public long SkippedFrames;
@@ -80,6 +80,12 @@ namespace SPCRSkirt.Core
 
         /// <summary>L1 が Settle を行ったことを仮記録する。</summary>
         public void NoteL1Settle(int frame, int generation)
+        {
+            OpenL1(frame, generation, L1Side.Settle);
+        }
+
+        /// <summary>L1 がリセットを完了したことを仮記録する。L2 へ渡す時間が 0 秒になるため、Settle と同じく比較から外す。</summary>
+        public void NoteL1Reset(int frame, int generation)
         {
             OpenL1(frame, generation, L1Side.Settle);
         }

@@ -62,6 +62,148 @@ namespace SPCRSkirt.ColliderPoolOfflineTests
             return results[0];
         }
 
+        /// <summary>af6 only: what every deformer actually receives from the real manager, with seconds that differ from the frame time.</summary>
+        public static PoolCheckResult[] RunLayerClockSupply()
+        {
+            var results = new List<PoolCheckResult>();
+            int frame = Time.frameCount, capture = Time.captureFramerate;
+            float delta = Time.deltaTime;
+            try
+            {
+                Run(results, "af6-real-manager-supplies-l1-seconds-unchanged", delegate { return LayerClockSupply(false); });
+                Run(results, "af6-real-manager-supplies-l1-seconds-while-recording-diagnostics", delegate { return LayerClockSupply(true); });
+                Run(results, "af6-real-manager-missing-l1-clock-holds-and-counts", LayerClockMissing);
+                Run(results, "af6-real-manager-standalone-keeps-own-clock", LayerClockStandalone);
+                Run(results, "af6-real-pool-refit-rebases-pose-snap-once", RefitRebasesPoseSnap);
+                Run(results, "af6-real-manager-clock-supply-256f-zero-gc", LayerClockSupplyZeroGc);
+            }
+            finally
+            {
+                Time.frameCount = frame;
+                Time.captureFramerate = capture;
+                Time.deltaTime = delta;
+            }
+            return results.ToArray();
+        }
+
+        private static string LayerClockSupply(bool diagnostics)
+        {
+            var c = NewCharacter();
+            var a = AddInstance(c);
+            var b = AddInstance(c);
+            var second = new SkirtMeshDeformer();
+            SkirtSurfaceDeformManager.Register(a, second, a.Bridge, a.Controller, c.Config, c.ChaControl, 1);
+            TickCharacter(c);
+            if (diagnostics) StartRecording(31);
+            var manager = SkirtSurfaceDeformManager.Instance;
+            Time.deltaTime = 1f / 60f;
+            long missing = manager.L1ClockMissingCount;
+            foreach (int capture in new[] { 0, 60, 5 })
+            foreach (float seconds in new[] { 0f, .0125f, .2f })
+            {
+                Time.captureFramerate = capture;
+                Time.frameCount++;
+                a.Controller.RuntimeClockSample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, 1, seconds);
+                b.Controller.RuntimeClockSample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, 1, seconds + .001f);
+                a.Controller.SettleGeneration++;
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                string at = " capture=" + capture + " seconds=" + seconds;
+                if (!a.Deformer.ReceivedL1Time || a.Deformer.ReceivedSeconds != seconds) return "first renderer" + at;
+                if (!second.ReceivedL1Time || second.ReceivedSeconds != seconds) return "second renderer of the same controller" + at;
+                if (b.Deformer.ReceivedSeconds != seconds + .001f) return "other controller" + at;
+                if (!a.Deformer.ReceivedReset || !second.ReceivedReset || b.Deformer.ReceivedReset) return "reset is consumed per registration" + at;
+                if (!a.Controller.RuntimeClockSample.Valid || a.Controller.RuntimeClockSample.Seconds != seconds) return "sample was consumed" + at;
+            }
+            if (manager.L1ClockMissingCount != missing) return "counted a synchronized frame as missing";
+            if (!diagnostics && (a.Controller.OpenCalls != 0 || a.Deformer.LayerClock != null || SkirtLayer2Diagnostics.Recorder.Enabled))
+                return "diagnostics were touched while OFF";
+            return null;
+        }
+
+        private static string LayerClockMissing()
+        {
+            var c = NewCharacter();
+            var a = AddInstance(c);
+            var second = new SkirtMeshDeformer();
+            SkirtSurfaceDeformManager.Register(a, second, a.Bridge, a.Controller, c.Config, c.ChaControl, 1);
+            TickCharacter(c);
+            var manager = SkirtSurfaceDeformManager.Instance;
+            string[] cases = { "never published", "previous frame", "old generation", "invalid", "invalidated" };
+            for (int i = 0; i < cases.Length; i++)
+            {
+                Time.frameCount++;
+                var sample = new SkirtRuntimeClockSample();
+                if (i == 1) sample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount - 1, 1, .2f);
+                else if (i == 2) sample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, 0, .2f);
+                else if (i == 3) sample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, 1, float.NaN);
+                else if (i == 4)
+                {
+                    sample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, 1, .2f);
+                    sample.Invalidate();
+                }
+                a.Controller.RuntimeClockSample = sample;
+                long before = manager.L1ClockMissingCount;
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+                foreach (var d in new[] { a.Deformer, second })
+                    if (!d.ReceivedL1Time || d.ReceivedSeconds != 0f) return cases[i] + " was replaced by another clock";
+                if (manager.L1ClockMissingCount != before + 2) return cases[i] + " count=" + (manager.L1ClockMissingCount - before);
+            }
+            if (a.Controller.OpenCalls != 0) return "diagnostics were called while OFF";
+            // A skipped frame is a published 0 s, not a missing one.
+            Time.frameCount++;
+            a.Controller.RuntimeClockSample.Publish(SkirtRuntimeClockKind.Skipped, Time.frameCount, 1, 0f);
+            long total = manager.L1ClockMissingCount;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            return manager.L1ClockMissingCount == total && a.Deformer.ReceivedL1Time ? null : "a skipped frame was counted as missing";
+        }
+
+        private static string LayerClockStandalone()
+        {
+            var c = NewCharacter();
+            var a = AddInstance(c);
+            TickCharacter(c);
+            a.Registration.Controller = null;
+            Time.deltaTime = .0125f;
+            Time.frameCount++;
+            var manager = SkirtSurfaceDeformManager.Instance;
+            SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            return a.Deformer.StepCalls == 1 && !a.Deformer.ReceivedL1Time && a.Deformer.ReceivedDelta == .0125f && manager.L1ClockMissingCount == 0
+                ? null : "standalone clock";
+        }
+
+        private static string RefitRebasesPoseSnap()
+        {
+            var c = NewCharacter();
+            var a = AddInstance(c);
+            TickCharacter(c);
+            TickCharacter(c);
+            int syncs = a.Controller.FitSyncs;
+            if (syncs != 1) return "initial shape syncs=" + syncs;
+            c.ColliderPool.RefitInPlace(c.ChaControl, c.Config);
+            a.SyncColliders(c.Config);
+            if (a.Controller.FitSyncs != syncs) return "rebased before the new shape was applied";
+            TickCharacter(c);
+            TickCharacter(c);
+            return a.Controller.FitSyncs == syncs + 1 && a.Controller.FitGeneration == c.ColliderPool.FitGeneration ? null : "refit syncs=" + a.Controller.FitSyncs;
+        }
+
+        private static string LayerClockSupplyZeroGc()
+        {
+            var c = NewCharacter();
+            var a = AddInstance(c);
+            TickCharacter(c);
+            long start = 0;
+            for (int f = 0; f < 320; f++)
+            {
+                if (f == 64) start = GC.GetAllocatedBytesForCurrentThread();
+                Time.frameCount++;
+                if (f % 3 != 0) a.Controller.RuntimeClockSample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, 1, .008f);
+                SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
+            }
+            long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+            return bytes == 0 ? null : "bytes=" + bytes;
+        }
+
         private static string LayerClockWiring()
         {
             var c = NewCharacter();
@@ -83,6 +225,7 @@ namespace SPCRSkirt.ColliderPoolOfflineTests
             {
                 Time.frameCount++;
                 clockA.NoteL1Normal(Time.frameCount, a.Controller.InitializationGeneration, dt);
+                a.Controller.RuntimeClockSample.Publish(SkirtRuntimeClockKind.Normal, Time.frameCount, a.Controller.InitializationGeneration, dt);
                 SkirtSurfaceDeformManager.TickLateUpdateIfAlive();
                 clockA.Commit(21, Time.frameCount, false);
                 clockB.Commit(21, Time.frameCount, false);

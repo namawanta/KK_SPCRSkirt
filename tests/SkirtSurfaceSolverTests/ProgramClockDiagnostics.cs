@@ -34,6 +34,7 @@ internal static partial class Program
         Af6.Allocations();
         Af6.RealDeformer();
         Af6.SourceContracts();
+        TestStepClockAf6();
 
         var parity = JobOffline::SPCRSkirt.JobOfflineTests.JobOfflineVerification.RunClockParity();
         Af(parity.Name, parity.Passed, parity.Detail);
@@ -41,6 +42,8 @@ internal static partial class Program
         Af(snap.Name, snap.Passed, snap.Detail);
         var wiring = PoolOffline::SPCRSkirt.ColliderPoolOfflineTests.ColliderPoolVerification.RunLayerClockWiring();
         Af(wiring.Name, wiring.Passed, wiring.Detail);
+        var shared = PoolOffline::SPCRSkirt.ColliderPoolOfflineTests.ColliderPoolVerification.RunLayerClockSupply();
+        for (int i = 0; i < shared.Length; i++) Af(shared[i].Name, shared[i].Passed, shared[i].Detail);
         Console.WriteLine("af6 checks=" + _afChecks);
     }
 
@@ -235,8 +238,12 @@ internal static partial class Program
         {
             var t = new L1Time { Input = dt, Scaled = dt, Reasons = reasons };
             if (dt <= 0) t.Reasons |= L1Reason.StoppedClock;
-            t.Accept(dt, dt);
-            t.Process(processed > 0 ? 1 : 0, 1, dt, processed, 0);
+            t.Accept(new SkirtClockInput { Scaled = dt, Accepted = dt });
+            t.Process(new SkirtStepPlan
+            {
+                Mode = (reasons & L1Reason.Paused) != 0 ? SkirtStepMode.UserPaused : SkirtStepMode.Fixed,
+                Requested = processed > 0 ? 1 : 0, Steps = processed > 0 ? 1 : 0, ProcTime = processed
+            });
             return t;
         }
 
@@ -252,7 +259,7 @@ internal static partial class Program
         public static void SettleReasons()
         {
             var h = new L1History(4);
-            L1Reason[] all = { L1Reason.Initial, L1Reason.RootMove, L1Reason.RootRotation, L1Reason.ColliderRotation, L1Reason.Warp, L1Reason.Explicit };
+            L1Reason[] all = { L1Reason.Initial, L1Reason.RootMove, L1Reason.RootRotation, L1Reason.ColliderRotation, L1Reason.Warp, L1Reason.Explicit, L1Reason.Seek, L1Reason.ColliderMove };
             for (int i = 0; i < all.Length; i++)
                 for (int n = 0; n <= i; n++) h.CountSettle(all[i]);
             // A pending Warp flag OR-ed into the clock must not re-label the settle; only the passed reason counts.
@@ -262,7 +269,7 @@ internal static partial class Program
             h.CountSettle(L1Reason.Warp | L1Reason.RootMove);
             var s = h.Settles;
             Af("af6-settle-all-real-reasons-exclusive", s.Initial == 1 && s.RootMove == 2 && s.RootRotation == 3 && s.ColliderRotation == 4 &&
-                s.Warp == 5 && s.Explicit == 6 && s.Other == 2 && s.Total == 23);
+                s.Warp == 5 && s.Explicit == 6 && s.Seek == 7 && s.ColliderMove == 8 && s.Other == 2 && s.Total == 38);
         }
 
         public static void ZeroIntegration()
@@ -272,36 +279,37 @@ internal static partial class Program
                 Clock(Dt, Dt).ClassifyZeroIntegration() == L1ZeroIntegration.None &&
                 Clock(Dt, 0).ClassifyZeroIntegration() == L1ZeroIntegration.ZeroStep &&
                 Clock(Dt, 0, L1Reason.Recording).ClassifyZeroIntegration() == L1ZeroIntegration.ZeroStep &&
-                Clock(Dt, Dt, L1Reason.Paused).ClassifyZeroIntegration() == L1ZeroIntegration.Paused &&
+                Clock(Dt, 0, L1Reason.Paused).ClassifyZeroIntegration() == L1ZeroIntegration.Paused &&
                 Clock(0, 0).ClassifyZeroIntegration() == L1ZeroIntegration.Paused &&
                 Clock(0, 0, L1Reason.Recording | L1Reason.ExactCapture).ClassifyZeroIntegration() == L1ZeroIntegration.Paused &&
                 Clock(5e-7f, 0, L1Reason.Recording | L1Reason.ExactCapture).ClassifyZeroIntegration() == L1ZeroIntegration.Other);
 
             var h = new L1History(64);
             int frame = 0;
-            L1Time[] zero = { Clock(Dt, Dt, L1Reason.Paused), Clock(Dt, 0), Clock(5e-7f, 0, L1Reason.Recording | L1Reason.ExactCapture) };
+            L1Time[] zero = { Clock(Dt, 0, L1Reason.Paused), Clock(Dt, 0), Clock(5e-7f, 0, L1Reason.Recording | L1Reason.ExactCapture) };
             for (int k = 0; k < 3; k++)
                 for (int n = 0; n < 2 * (k + 1) + 1; n++)
                 {
                     var r = Begin(h, ++frame, zero[k]);
-                    if (n < k + 1) h.NoteWarpConsumed(true);
-                    else h.NoteWarpConsumed(false);
+                    h.NoteWarpConsumed(n < k + 1, false);
+                    h.Commit(ref r);
+                    r = Begin(h, ++frame, zero[k]);
+                    h.NoteWarpConsumed(n < k + 1, true);
                     h.Commit(ref r);
                 }
             var z = h.ZeroIntegration;
-            Af("af6-zero-step-warp-three-kinds-by-auto", z.PausedFrames == 3 && z.ZeroStepFrames == 5 && z.OtherFrames == 7 &&
+            Af("af6-zero-step-warp-three-kinds-by-auto", z.PausedFrames == 6 && z.ZeroStepFrames == 10 && z.OtherFrames == 14 &&
                 z.PausedWarpAuto == 1 && z.PausedWarpManual == 2 && z.ZeroStepWarpAuto == 2 && z.ZeroStepWarpManual == 3 &&
-                z.OtherWarpAuto == 3 && z.OtherWarpManual == 4 && z.ZeroStepSnapMissed == 0);
+                z.OtherWarpAuto == 3 && z.OtherWarpManual == 4 &&
+                z.PausedWarpFollowed == 3 && z.ZeroStepWarpFollowed == 5 && z.OtherWarpFollowed == 7);
 
             // N8: consumption after a real integration with Auto OFF, and notes on discarded calls, are never counted.
             h = new L1History(64);
             var ok = Begin(h, 1, Clock(Dt, Dt));
-            h.NoteWarpConsumed(false);
-            h.NoteSnapDetected();
+            h.NoteWarpConsumed(false, false);
             h.Commit(ref ok);
             var lost = Begin(h, 2, Clock(Dt, 0));
-            h.NoteWarpConsumed(true);
-            h.NoteSnapDetected();
+            h.NoteWarpConsumed(true, true);
             h.Cancel();
             h.Commit(ref lost);
             var next = Begin(h, 3, Clock(Dt, 0));
@@ -309,20 +317,13 @@ internal static partial class Program
             var skipped = Begin(h, 4, Clock(Dt, 0, L1Reason.Early));
             skipped.Job = default;
             skipped.Applications = 0;
-            h.NoteWarpConsumed(true);
+            h.NoteWarpConsumed(true, false);
             h.Commit(ref skipped);
             z = h.ZeroIntegration;
             Af("af6-n8-integrated-cancelled-and-skipped-not-mixed", z.ZeroStepFrames == 1 && z.PausedFrames + z.OtherFrames == 0 &&
-                z.ZeroStepSnapMissed == 0 && z.PausedWarpAuto + z.PausedWarpManual + z.ZeroStepWarpAuto + z.ZeroStepWarpManual +
+                z.PausedWarpFollowed + z.ZeroStepWarpFollowed + z.OtherWarpFollowed == 0 &&
+                z.PausedWarpAuto + z.PausedWarpManual + z.ZeroStepWarpAuto + z.ZeroStepWarpManual +
                 z.OtherWarpAuto + z.OtherWarpManual == 0 && h.Rejected == 1);
-
-            for (int k = 0; k < 3; k++)
-            {
-                var r = Begin(h, 10 + k, zero[k]);
-                h.NoteSnapDetected();
-                h.Commit(ref r);
-            }
-            Af("af6-zero-step-snap-only-for-accumulation-shortage", h.ZeroIntegration.ZeroStepSnapMissed == 1);
         }
 
         // ---- L1 / L2 clock ---------------------------------------------------------------------
@@ -428,7 +429,7 @@ internal static partial class Program
             // Switch sessions while an L1 call and an L2 note are open. The late commits must not reach the new session.
             var old = h;
             var open = Begin(old, total + 1, Clock(.008f, .016f));
-            old.NoteWarpConsumed(true);
+            old.NoteWarpConsumed(true, false);
             old.Clock.BeginL2(1, total + 1);
             old.Clock.NoteL2(.008);
             int oldSession = capture.Session;
@@ -479,8 +480,7 @@ internal static partial class Program
                 frameClock.Playback.Observe(clock.Read(out float t), t, f * .008f);
                 var r = Begin(h, f, f % 2 == 0 ? Clock(.008f, .016f) : Clock(.008f, 0), f % 50 == 0 ? L1Kind.Settle : L1Kind.Normal);
                 if (f % 50 == 0) h.CountSettle(L1Reason.Warp);
-                h.NoteSnapDetected();
-                h.NoteWarpConsumed(f % 4 == 0);
+                h.NoteWarpConsumed(f % 4 == 0, f % 8 == 0);
                 h.Commit(ref r);
                 h.Clock.BeginL2(1, f);
                 h.Clock.NoteL2(.008);
@@ -598,19 +598,50 @@ internal static partial class Program
         public static void SourceContracts()
         {
             string run = Body("SPCR/SPCRJointDynamicsController.cs", "public void ExecuteSimulation()");
-            Af("af6-controller-trial-after-lengths-before-simulation-source-contract",
-                InOrder(run, "_clock.Process(", "if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();",
-                    "L1Reason snap = L1Reason.Warp;", "SettlePhysics(-1, snap);", "return;",
-                    "if (SkirtPipelineDiagnostics.Enabled)", "bool snapDetected = _AutoSettleOnPoseSnap && !_RequireWarp &&",
-                    "L1ZeroIntegration.ZeroStep &&", "_Job.DetectPoseSnap(", "out L1Reason _);", "BeginTrace(L1Kind.Normal);",
-                    "if (snapDetected) _history?.NoteSnapDetected();", "_Job.Simulation(", "if (_RequireWarp)",
-                    "if (SkirtPipelineDiagnostics.Enabled) _history?.NoteWarpConsumed(_AutoSettleOnPoseSnap);", "_RequireWarp = false;") &&
-                Occurrences(run, "DetectPoseSnap(") == 2 && Occurrences(run, "snapDetected") == 2 &&
-                Occurrences(run, "_RequireWarp = ") == 1 && !run.Contains("_lastSettleTime"));
+            const string Controller = "SPCR/SPCRJointDynamicsController.cs";
+            Af("af6-controller-one-real-decision-then-simulation-source-contract",
+                InOrder(run, "if (_DelayTime > 0.0f || IsSuppressedByReset) return;", "SkirtStepClock.Plan(_clockInput, _RestDeltaTime,",
+                    "_clockInput = default(SkirtClockInput);", "_RestDeltaTime = plan.NextRest;",
+                    "if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();", "L1Reason snap = L1Reason.Warp;",
+                    "SkirtStepExecutionLogic.ResolveAction(plan, _warp, _AutoSettleOnPoseSnap);", "_Job.DetectPoseSnap(",
+                    "SettlePhysics(-1, snap);", "return;", "if (SkirtPipelineDiagnostics.Enabled)\n            {", "_clock.Process(plan);",
+                    "BeginTrace(L1Kind.Normal);", "_Job.Simulation(", "PublishRuntimeClock(SkirtRuntimeClockKind.Normal, plan.ProcTime);",
+                    "_warp.CompleteSimulation(_AutoSettleOnPoseSnap, plan.HasIntegration);", "&& SkirtPipelineDiagnostics.Enabled)",
+                    "_history?.NoteWarpConsumed(") &&
+                Occurrences(run, "DetectPoseSnap(") == 1 && Occurrences(run, "_clock.") == 2 && Occurrences(run, "_history") == 1 &&
+                Occurrences(run, "SkirtPipelineDiagnostics.Enabled") == 2 && !run.Contains("_lastSettleTime"));
+
+            string begin = Body(Controller, "public void GetCurrentBoneTransform()");
+            Af("af6-controller-input-early-return-and-delay-source-contract",
+                InOrder(begin, "if (!isActiveAndEnabled)", "PublishRuntimeClock(SkirtRuntimeClockKind.Skipped, 0.0f);", "return;",
+                    "if (_awaitingEarlyUpdate)", "PublishRuntimeClock(SkirtRuntimeClockKind.Skipped, 0.0f);", "RecordSkip(L1Reason.Early);",
+                    "_clockInput = SkirtStepClock.Accept(", "if (IsSuppressedByReset)", "DiscardInputForReset(", "return;",
+                    "_DelayTime -= DeltaTime;", "PublishRuntimeClock(SkirtRuntimeClockKind.Skipped, 0.0f);", "RecordSkip(L1Reason.Delay);",
+                    "if (CompleteResetInPlace())", "DiscardInputForReset(discarded);", "return;", "_Job.PreSimulation();") &&
+                Occurrences(begin, "SkirtRuntimeClockKind.Skipped") == 3 && !begin.Contains("_RestDeltaTime +="));
+
+            string reset = Body(Controller, "private bool CompleteResetInPlace()");
+            string immediate = Body(Controller, "public void ResetPhysics(float Delay, bool RebuildParameter = false)");
+            string apply = Body(Controller, "public void ApplySimulationToBoneTransform()");
+            string wait = Body(Controller, "public void WaitBoneTransformJobs()");
+            Af("af6-controller-unified-reset-completion-source-contract",
+                InOrder(reset, "if (!_Job.IsInitialized || _RootTransform == null) return false;", "_Job.Reset(_ConstraintTable, _grabPins);",
+                    "_RestDeltaTime = 0.0f;", "_warp.Clear();", "SettleGeneration++;", "_resetCompletion.Mark(Time.frameCount, _Job.InitializationGeneration);",
+                    "PublishRuntimeClock(SkirtRuntimeClockKind.Reset, 0.0f);", "return true;") &&
+                Occurrences(immediate, "CompleteResetInPlace();") == 1 &&
+                Occurrences(CleanupSource("src/SPCRSkirt.Shared/" + Controller), "_Job.Reset(") == 1 &&
+                InOrder(apply, "if (_DelayTime > 0.0f || IsSuppressedByReset) return;", "_Job.PostSimulation(") &&
+                wait.Contains("_Job.WaitSimulation();") && !wait.Contains("IsSuppressedByReset"));
+
+            Af("af6-controller-clock-invalidated-on-lifecycle-source-contract",
+                InOrder(Body(Controller, "bool TryInitializeJobCore()\n        {"), "InvalidateRuntimeClock();", "_Job.Initialize(") &&
+                InOrder(Body(Controller, "void UninitializeAll()"), "InvalidateRuntimeClock();", "_Job.Uninitialize();") &&
+                InOrder(Body(Controller, "private void InvalidateRuntimeClock()"), "_runtimeClock.Invalidate();", "_resetCompletion.Clear();", "_warp.Clear();"));
 
             string settle = Body("SPCR/SPCRJointDynamicsController.cs", "internal void SettlePhysics(int overrideSteps, L1Reason reason)");
             Af("af6-controller-counts-passed-settle-reason-source-contract",
-                InOrder(settle, "if (SkirtPipelineDiagnostics.Enabled)", "BeginTrace(L1Kind.Settle);", "_history?.CountSettle(reason);", "\n            }\n", "_Job.Settle(") &&
+                InOrder(settle, "if (SkirtPipelineDiagnostics.Enabled)", "BeginTrace(L1Kind.Settle);", "_history?.CountSettle(reason);", "\n            }\n", "_Job.Settle(",
+                    "_RestDeltaTime = 0.0f;", "_warp.Clear();", "SettleGeneration++;", "PublishRuntimeClock(SkirtRuntimeClockKind.Settle, 0.0f);") &&
                 Occurrences(settle, "CountSettle") == 1);
 
             string late = Body("Core/SpcrSkirtPipelineRunner.cs", "private void LateUpdate()");

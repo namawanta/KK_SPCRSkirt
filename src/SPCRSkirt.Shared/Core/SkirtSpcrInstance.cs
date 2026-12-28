@@ -2553,7 +2553,8 @@ namespace SPCRSkirt.Core
                 sb.AppendLine($"      Manager: Last={manager.LastFrameMs:F3}ms Avg={manager.AvgFrameMs:F3}ms Registered={manager.RegisteredCount}" +
                               $" SceneCols={manager.SceneColliderCount} Outer={manager.SceneOuterPusherCount} StudioCols={manager.StudioColliderCount}" +
                               $" ActiveVerts={manager.ActiveVertexCount} Rest={manager.StateRestCount} Active={manager.StateActiveCount}" +
-                              $" Settled={manager.StateSettledCount} Susp={manager.StateSuspendedCount}");
+                              $" Settled={manager.StateSettledCount} Susp={manager.StateSuspendedCount}" +
+                              $" L1ClockMissing={manager.L1ClockMissingCount}");
             }
 
             var l2 = SkirtLayer2Diagnostics.Recorder;

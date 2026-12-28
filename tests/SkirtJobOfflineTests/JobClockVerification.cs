@@ -6,22 +6,29 @@ using UnityEngine;
 namespace SPCRSkirt.JobOfflineTests
 {
     /// <summary>
-    /// af6 only: real SPCRJointDynamicsJob driven with diagnostics ON and OFF. Not part of RunAll (fixed at 7 checks).
-    /// The controller type is not linked offline, so ClockLane repeats its normal-mode time accounting;
-    /// the call order inside the real controller is pinned by the af6 source contract instead.
+    /// af6 only: real SPCRJointDynamicsJob driven with diagnostics ON and OFF. Not part of RunAll (fixed at 9 checks).
+    /// The controller type is not linked offline, so ClockLane repeats its call order around the shared step clock and
+    /// execution logic; the order inside the real controller is pinned by the af6 source contract instead.
     /// </summary>
     public static partial class JobOfflineVerification
     {
         private sealed class ClockLane
         {
-            private const float SubStep = 1f / 60f;
             public readonly SPCRJointDynamicsJob Job = new SPCRJointDynamicsJob();
             public readonly Transform Root = new Transform { position = Vector3.zero, rotation = Quaternion.identity };
-            public readonly SkirtRig Rig = CreateSkirtRig(23, 0.015f, true, chainCount: 6, depth: 4);
+            public SkirtRig Rig = CreateSkirtRig(23, 0.015f, true, chainCount: 6, depth: 4);
             public L1History History;
+            public int FrameRate = 60, SubSteps = 1, MaxLoop = 2;
             public float Rest;
-            public bool RequireWarp, AutoSettle = true, Paused;
-            public int Trials, TrialSideEffects;
+            public bool AutoSettle = true, Paused;
+            public SkirtWarpState Warp;
+            public SkirtStepPlan Plan;
+            public Vector3 Wind = Vector3.zero;
+            public bool FakeWave;
+            public int ZeroStepSettles, Settles;
+            public float RootDistance = 0.25f, RootAngle = 50f, ColliderAngle = 55f;
+            /// <summary>What the last pose snap check answered, for assertions about its reason.</summary>
+            public L1Reason LastSnap;
 
             public bool Initialize()
             {
@@ -38,56 +45,42 @@ namespace SPCRSkirt.JobOfflineTests
             {
                 bool on = History != null;
                 var clock = new L1Time { Input = dt, Scaled = dt, Before = Rest };
-                if (RequireWarp) clock.Reasons |= L1Reason.Warp;
+                if (Warp.Pending) clock.Reasons |= L1Reason.Warp;
                 if (Paused) clock.Reasons |= L1Reason.Paused;
-                if (dt <= 0) clock.Reasons |= L1Reason.StoppedClock;
-                float accepted = Mathf.Min(dt, 0.05f);
-                clock.Accept(dt, accepted);
-                Rest += accepted;
+                var input = SkirtStepClock.Accept(dt, 1f, 0.05f, Paused, false, 0);
+                clock.Accept(input);
                 Job.PreSimulation();
 
-                float available = Rest;
-                int requested = (int)MathF.Floor(Rest / SubStep), steps = Mathf.Min(requested, 2);
-                float processed = steps * SubStep;
-                if (requested > 2) Rest = 0; else Rest -= processed;
-                if (steps == 0) steps = 1;
-                bool stopped = Paused || processed <= 0;
-                clock.Process(requested, steps, available, processed, Rest);
-
-                L1Reason snap = L1Reason.Warp;
-                if (!stopped && AutoSettle && (RequireWarp || Job.DetectPoseSnap(Root, 0.25f, 50f, 55f, out snap)))
+                Plan = SkirtStepClock.Plan(input, Rest, FrameRate, SubSteps, MaxLoop);
+                Rest = Plan.NextRest;
+                LastSnap = L1Reason.Warp;
+                var action = SkirtStepExecutionLogic.ResolveAction(Plan, Warp, AutoSettle);
+                if (action == SkirtStepAction.SettleWarp || action == SkirtStepAction.CheckPoseSnap &&
+                    Job.DetectPoseSnap(Root, RootDistance, RootAngle, ColliderAngle, out LastSnap))
                 {
                     if (on)
                     {
                         Begin(L1Kind.Settle, clock);
-                        History.CountSettle(snap);
+                        History.CountSettle(LastSnap);
                     }
-                    Job.Settle(Root, 4, 30f, 0.82f, SubStep, true, 1f, 2, 0.35f);
+                    Job.Settle(Root, 4, 30f, 0.82f, Plan.FixedStep, true, 1f, 2, 0.35f);
                     Rest = 0;
-                    RequireWarp = false;
+                    Warp.Clear();
+                    ++Settles;
+                    if (Plan.IsZeroStep) ++ZeroStepSettles;
                     return;
                 }
                 if (on)
                 {
-                    bool detected = false;
-                    if (AutoSettle && !RequireWarp && clock.ClassifyZeroIntegration() == L1ZeroIntegration.ZeroStep)
-                    {
-                        float settleTime = Job.LastSettleTime;
-                        detected = Job.DetectPoseSnap(Root, 0.25f, 50f, 55f, out L1Reason first);
-                        if (Job.DetectPoseSnap(Root, 0.25f, 50f, 55f, out L1Reason again) != detected || again != first ||
-                            Job.LastSettleTime != settleTime) ++TrialSideEffects;
-                        ++Trials;
-                    }
+                    clock.Process(Plan);
+                    if (LastSnap == L1Reason.Cooldown) clock.Reasons |= LastSnap;
                     Begin(L1Kind.Normal, clock);
-                    if (detected) History.NoteSnapDetected();
                 }
-                Job.Simulation(Root, RequireWarp ? 0 : -1f, RequireWarp ? 0 : -1f, stopped ? 0 : processed, steps,
-                    Vector3.zero, true, 0f, false, 0f, 0f, 1f, 2, 0.35f);
-                if (RequireWarp)
-                {
-                    if (on) History.NoteWarpConsumed(AutoSettle);
-                    RequireWarp = false;
-                }
+                float limit = Warp.AbsorbsRootMotion ? 0 : -1f;
+                Job.Simulation(Root, limit, limit, Plan.ProcTime, Plan.ScheduledSteps,
+                    Wind, true, 0f, FakeWave, 10f, 0.05f, 1f, 2, 0.35f);
+                var warp = Warp.CompleteSimulation(AutoSettle, Plan.HasIntegration);
+                if (on && warp != SkirtWarpOutcome.None) History.NoteWarpConsumed(AutoSettle, warp == SkirtWarpOutcome.RigidFollowed);
                 Job.PostSimulation(0f);
             }
         }
@@ -117,14 +110,14 @@ namespace SPCRSkirt.JobOfflineTests
                         lane.AutoSettle = f < 600;
                         lane.Paused = f >= 400 && f < 420;
                         lane.Root.position = new Vector3((f / 60) * 0.4f + 0.02f * MathF.Sin(f * 0.1f), 0, 0);
-                        if (f % 97 == 0 || f == 410 || f == 411 || f >= 700 && f < 705) lane.RequireWarp = true;
+                        if (f % 97 == 0 || f == 410 || f == 411 || f >= 700 && f < 705) lane.Warp.Request();
                         lane.Tick(f % 200 == 199 ? 0f : Dt);
                     }
                     off.Job.CaptureSnapshot(ref a);
                     on.Job.CaptureSnapshot(ref b);
                     string diff = CompareSnapshots(f, "clock", ref a, ref b);
                     if (!string.IsNullOrEmpty(diff)) return new CheckResult { Name = Name, Detail = diff };
-                    if (off.Rest != on.Rest || off.RequireWarp != on.RequireWarp || off.Job.SettleCount != on.Job.SettleCount ||
+                    if (off.Rest != on.Rest || off.Warp.Pending != on.Warp.Pending || off.Job.SettleCount != on.Job.SettleCount ||
                         off.Job.LastSettleTime != on.Job.LastSettleTime)
                         return new CheckResult { Name = Name, Detail = "clock, warp or cooldown state differs at f=" + f };
                     var last = on.History.At(on.History.Count - 1);
@@ -133,21 +126,21 @@ namespace SPCRSkirt.JobOfflineTests
                 }
                 var z = on.History.ZeroIntegration;
                 var t = on.History.Clock.Totals;
-                bool ok = on.TrialSideEffects == 0 && on.Trials > 0 && z.ZeroStepSnapMissed > 0 && z.ZeroStepSnapMissed <= z.ZeroStepFrames &&
-                    z.PausedFrames >= 20 && z.PausedWarpAuto >= 2 && z.ZeroStepWarpAuto > 0 && z.ZeroStepWarpManual > 0 &&
+                bool ok = on.ZeroStepSettles > 0 && off.ZeroStepSettles == on.ZeroStepSettles && z.PausedFrames >= 20 && z.ZeroStepFrames > 0 &&
+                    z.PausedWarpAuto + z.PausedWarpManual + z.ZeroStepWarpAuto + z.ZeroStepWarpManual == 0 && z.ZeroStepWarpFollowed > 0 &&
                     z.OtherFrames == 0 && on.History.Settles.Total == on.Job.SettleCount && on.History.Settles.RootMove > 0 &&
                     on.History.Settles.Warp > 0 && on.History.Missing == 0 && on.History.Rejected == 0 && on.History.Wraps > 0 &&
                     t.L1OnlyFrames + t.SettleFrames == 900 && t.SettleFrames == on.Job.SettleCount && t.L1OnlySeconds == expected;
                 var dump = new System.Text.StringBuilder();
                 on.Job.AppendTrace(dump, on.History);
                 string text = dump.ToString();
-                ok &= text.Contains("settle reasons total=") && text.Contains("ZeroStepSnapMissed=") &&
-                    text.Contains("provisional detections") && text.Contains("no common period (drift not measured)");
+                ok &= text.Contains("settle reasons total=") && text.Contains(" seek=") &&
+                    text.Contains("(target 0)") && text.Contains("WarpRigidFollowed") && text.Contains("adaptiveSteps=") && text.Contains("no common period (drift not measured)");
                 return new CheckResult
                 {
                     Name = Name, Passed = ok,
-                    Detail = $"frames=900 trials={on.Trials} snapMissed={z.ZeroStepSnapMissed} zero={z.PausedFrames}/{z.ZeroStepFrames}/{z.OtherFrames} " +
-                        $"warpAuto={z.PausedWarpAuto}/{z.ZeroStepWarpAuto} warpManual={z.PausedWarpManual}/{z.ZeroStepWarpManual} settles={on.History.Settles.Total}/{on.Job.SettleCount}"
+                    Detail = $"frames=900 zeroStepSettles={on.ZeroStepSettles} zero={z.PausedFrames}/{z.ZeroStepFrames}/{z.OtherFrames} " +
+                        $"warpAuto={z.PausedWarpAuto}/{z.ZeroStepWarpAuto} warpManual={z.PausedWarpManual}/{z.ZeroStepWarpManual} warpFollowed={z.PausedWarpFollowed}/{z.ZeroStepWarpFollowed} settles={on.History.Settles.Total}/{on.Job.SettleCount}"
                 };
             }
             finally

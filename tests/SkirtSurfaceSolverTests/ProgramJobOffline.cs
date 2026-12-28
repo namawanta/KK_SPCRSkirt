@@ -112,7 +112,7 @@ internal static partial class Program
             && report.DefinesValid
             && report.ForceNet35ShimsActive == expectedForceNet35
             && report.Checks != null
-            && report.Checks.Length == 8;
+            && report.Checks.Length == 9;
 
         Check("ad6-r11-job-offline-assembly-contract",
             reportHeaderOk,

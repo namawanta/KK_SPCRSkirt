@@ -19,6 +19,14 @@ internal static partial class Program
     {
         private const float Dt = 1f / 144, Step = 1f / 120;
 
+        // The accounting a real 120 Hz controller would produce for one call.
+        private static L1Time OneStep(L1Time time)
+        {
+            var input = SkirtStepClock.Accept(Step, 1f, .05f, false, false, 0);
+            time.Process(SkirtStepClock.Plan(input, 0, 60, 2, 2));
+            return time;
+        }
+
         private static L1Record Call(L1History h, int frame, int id = 12, int order = 0,
             int generation = 1, L1Kind kind = L1Kind.Normal, int iterations = 1)
         {
@@ -26,8 +34,8 @@ internal static partial class Program
             var r = new L1Record { Key = key, Applications = 1, WaitTicks = 3, BoneTicks = 7 };
             r.Job.Key = key;
             r.Time.Input = Dt;
-            r.Time.Accept(Dt, Dt);
-            if (kind == L1Kind.Normal) r.Time.Process(1, 1, Step, Step, 0);
+            r.Time.Accept(SkirtStepClock.Accept(Dt, 1f, .05f, false, false, 0));
+            if (kind == L1Kind.Normal) r.Time = OneStep(r.Time);
             var pin = new L1Pin { Displayed = 1, Input = new Vec3f(.002f, 0, 0), Point = 2, TargetId = 7 };
             for (int i = 0; i < iterations; ++i)
             {
@@ -117,23 +125,26 @@ internal static partial class Program
         public static void ClockAndGate()
         {
             var time = new L1Time { Input = .1f, Before = .003f, Initial = .002f };
-            time.Accept(time.Input * 2, .05f);
-            float available = time.Before + time.Accepted;
-            time.Process((int)(available / Step), 4, available, 4 * Step, 0);
+            var input = SkirtStepClock.Accept(time.Input, 2f, .05f, false, false, 0);
+            time.Accept(input);
+            // 53 ms against 2 x 12.5 ms: 28 ms are left, 3 whole substeps are lost and 3 ms carry over.
+            time.Process(SkirtStepClock.Plan(input, time.Before, 60, 2, 1));
             var exact = new L1Time { Reasons = L1Reason.Recording | L1Reason.ExactCapture };
-            exact.Accept(.1f, .1f);
-            exact.Process(12, 8, .1f, .1f, 0);
-            Check("ad6 clock modes and losses", time.Requested == 6 && time.Steps == 4 &&
-                time.Reasons == (L1Reason.InputCap | L1Reason.StepCap) && Math.Abs(time.InputLoss - .15f) < 1e-6f &&
-                Math.Abs(time.StepLoss - (.053f - 4 * Step)) < 1e-6f && exact.Steps == 8 &&
+            input = SkirtStepClock.Accept(.1f, 1f, .05f, false, true, 10);
+            exact.Accept(input);
+            exact.Process(SkirtStepClock.Plan(input, 0, 60, 2, 2));
+            Check("ad6 clock modes and losses", time.Requested == 6 && time.Steps == 2 &&
+                time.Reasons == (L1Reason.InputCap | L1Reason.StepCap | L1Reason.AdaptiveStep) && Math.Abs(time.InputLoss - .15f) < 1e-6f &&
+                Math.Abs(time.StepLoss - 3 * Step) < 1e-6f && Math.Abs(time.After - .003f) < 1e-6f && exact.Steps == 8 &&
                 exact.Seconds == .1f && exact.StepLoss == 0 && exact.InputLoss == 0,
                 $"inputLoss={time.InputLoss} stepLoss={time.StepLoss}");
 
             var h = new L1History(12);
             var held = Call(h, 20);
             held.Time = new L1Time { Input = Dt };
-            held.Time.Accept(Dt, Dt);
-            held.Time.Process((int)(Dt / Step), 1, Dt, 0, Dt);
+            input = SkirtStepClock.Accept(Dt, 1f, .05f, false, false, 0);
+            held.Time.Accept(input);
+            held.Time.Process(SkirtStepClock.Plan(input, 0, 60, 2, 2));
             held.Job = new L1Execution { Key = held.Key };
             held.Job.FinishIteration(5, 0, 0);
             var pin = held.Pin(0);
@@ -155,7 +166,9 @@ internal static partial class Program
             {
                 var excluded = Call(h, 22 + h.Count);
                 excluded.Time = new L1Time { Reasons = reason };
-                excluded.Time.Process(1, 1, Step, Step, 0);
+                if (reason == L1Reason.Paused)
+                    excluded.Time.Process(SkirtStepClock.Plan(SkirtStepClock.Accept(Step, 1f, .05f, true, false, 0), 0, 60, 2, 2));
+                else excluded.Time = OneStep(excluded.Time);
                 if (reason == L1Reason.Paused) ok &= excluded.Time.Steps == 0 && excluded.Time.Seconds == 0;
                 if (reason == L1Reason.Early || reason == L1Reason.Delay)
                 {

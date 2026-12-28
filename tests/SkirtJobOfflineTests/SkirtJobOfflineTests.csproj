@@ -20,6 +20,7 @@
     <Compile Include="JobTestInspector.cs" />
     <Compile Include="JobOfflineVerification.cs" />
     <Compile Include="JobClockVerification.cs" />
+    <Compile Include="JobStepClockVerification.cs" />
     <Compile Include="JobTimelineVerification.cs" />
     <Compile Include="JobClothPathVerification.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\SPCRJointDynamicsJob.cs" />
@@ -27,6 +28,8 @@
     <Compile Include="..\..\src\SPCRSkirt.Shared\SPCR\KKCompatNativeArray.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtL1Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtLayerClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepExecutionLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtXpbdSolverLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtClothPathLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\SPCR\SkirtColliderCompactLogic.cs" />

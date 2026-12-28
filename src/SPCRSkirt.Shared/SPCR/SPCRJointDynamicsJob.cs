@@ -475,6 +475,21 @@ namespace SPCR
         private int _settleCount;
         private float _previousStepTime;
         private float _lastSettleTime = -10.0f;
+        // 接触計算用の履歴は一時停止中も進むため、姿勢急変の判定には、積分・Settle・リセットでだけ進む別の基準を使う。
+        private Vector3 _snapBaseRootPosition;
+        private Quaternion _snapBaseRootRotation;
+        private SnapColliderBaseline[] _snapBaseColliders = new SnapColliderBaseline[0];
+
+        /// <summary>姿勢急変の判定で比較する、監視対象コライダー 1 つ分の基準姿勢。</summary>
+        private struct SnapColliderBaseline
+        {
+            /// <summary>中心のワールド位置。</summary>
+            public Vector3 Position;
+            /// <summary>カプセル軸のワールド方向。</summary>
+            public Vector3 Axis;
+            /// <summary>基準が記録済みか。無効なコライダーや監視対象外では false。</summary>
+            public bool Valid;
+        }
         private System.Collections.Generic.List<RaisedCapsuleInfo> _settleRaisedCapsules = new System.Collections.Generic.List<RaisedCapsuleInfo>();
         private bool[] _settleResolved;
 
@@ -533,58 +548,126 @@ namespace SPCR
         }
 
         /// <summary>
-        /// ルートの移動・回転、または監視対象のカプセル軸の回転がしきい値を超えたかを判定する。
-        /// 直前の Settle から 0.35 秒以内は検出しない。
+        /// 姿勢の急変を検出したかを、理由とともに返す。直前の Settle から 0.35 秒以内は検出しない。
         /// </summary>
-        /// <param name="rootTransform">ルートの Transform。</param>
-        /// <param name="maxRootDist">ルートの移動距離のしきい値。0 以下は判定しない。</param>
-        /// <param name="maxRootAngleDeg">ルートの回転角のしきい値（度）。0 以下は判定しない。</param>
-        /// <param name="maxColliderAngleDeg">カプセル軸の回転角のしきい値（度）。0 以下は判定しない。</param>
-        /// <param name="reason">検出または抑止の理由。</param>
         internal bool DetectPoseSnap(Transform rootTransform, float maxRootDist, float maxRootAngleDeg,
             float maxColliderAngleDeg, out L1Reason reason)
         {
+            return DetectPoseSnap(rootTransform, maxRootDist, maxRootAngleDeg, maxColliderAngleDeg, false, out reason);
+        }
+
+        /// <summary>
+        /// ルートの移動・回転、または監視対象カプセルの軸の回転・中心の移動が、観測基準からしきい値を超えたかを判定する。
+        /// 基準は積分・Settle・リセットでだけ進むため、積分しないフレームが続く間の変化も累積して検出する。
+        /// </summary>
+        /// <param name="rootTransform">ルートの Transform。</param>
+        /// <param name="maxRootDist">ルートとカプセル中心の移動距離のしきい値。0 以下は判定しない。</param>
+        /// <param name="maxRootAngleDeg">ルートの回転角のしきい値（度）。0 以下は判定しない。</param>
+        /// <param name="maxColliderAngleDeg">カプセル軸の回転角のしきい値（度）。0 以下は判定しない。</param>
+        /// <param name="bypassCooldown">この判定に限り、直前の Settle から 0.35 秒間の抑止を適用しないか。</param>
+        /// <param name="reason">検出または抑止の理由。</param>
+        internal bool DetectPoseSnap(Transform rootTransform, float maxRootDist, float maxRootAngleDeg,
+            float maxColliderAngleDeg, bool bypassCooldown, out L1Reason reason)
+        {
             reason = L1Reason.None;
             if (!_bInitialized || rootTransform == null) return false;
-            if (Time.unscaledTime - _lastSettleTime < 0.35f)
+            TrackPoseSnapColliderActivation();
+            if (!bypassCooldown && Time.unscaledTime - _lastSettleTime < 0.35f)
             {
                 reason = L1Reason.Cooldown;
                 return false;
             }
 
-            if (maxRootDist > 0.0f && (rootTransform.position - _PreviousRootPosition).sqrMagnitude > maxRootDist * maxRootDist)
+            if (maxRootDist > 0.0f && (rootTransform.position - _snapBaseRootPosition).sqrMagnitude > maxRootDist * maxRootDist)
             {
                 reason = L1Reason.RootMove;
                 return true;
             }
 
-            if (maxRootAngleDeg > 0.0f && Quaternion.Angle(rootTransform.rotation, _PreviousRootRotation) > maxRootAngleDeg)
+            if (maxRootAngleDeg > 0.0f && Quaternion.Angle(rootTransform.rotation, _snapBaseRootRotation) > maxRootAngleDeg)
             {
                 reason = L1Reason.RootRotation;
                 return true;
             }
 
-            if (maxColliderAngleDeg > 0.0f && _RefColliders != null && _owned.CollidersR.IsCreated && _owned.CollidersRW.IsCreated)
+            if (maxColliderAngleDeg <= 0.0f && maxRootDist <= 0.0f) return false;
+            for (int i = 0; i < _snapBaseColliders.Length; ++i)
             {
-                int len = Mathf.Min(_RefColliders.Length, ColliderCount);
-                for (int i = 0; i < len; ++i)
+                var baseline = _snapBaseColliders[i];
+                if (!baseline.Valid) continue;
+                var t = _RefColliders[i].transform;
+                if (maxColliderAngleDeg > 0.0f)
                 {
-                    if (_owned.CollidersR[i].MonitorPoseSnap == 0 || _owned.CollidersR[i].Height <= EPSILON || _owned.CollidersRW[i].Enabled == 0) continue;
-                    var refCol = _RefColliders[i];
-                    if (refCol == null || !refCol.isActiveAndEnabled) continue;
-                    Vector3 curAxis = refCol.transform.rotation * Vector3.up;
-                    Vector3 prevAxis = _owned.CollidersRW[i].Direction_CurrentTransform * Vector3.up;
-                    float axisAngle = Vector3.Angle(curAxis, prevAxis);
-                    if (axisAngle > 90.0f) axisAngle = 180.0f - axisAngle;
+                    float axisAngle = Vector3.Angle(t.rotation * Vector3.up, baseline.Axis);
+                    // 両端の半径が等しければ、180 度反転しても同じ形なので軸の向きを区別しない。
+                    bool tapered = Mathf.Abs(_owned.CollidersR[i].RadiusTailScale - 1.0f) > 1e-4f;
+                    if (!tapered && axisAngle > 90.0f) axisAngle = 180.0f - axisAngle;
                     if (axisAngle > maxColliderAngleDeg)
                     {
                         reason = L1Reason.ColliderRotation;
                         return true;
                     }
                 }
+                if (maxRootDist > 0.0f && (t.position - baseline.Position).sqrMagnitude > maxRootDist * maxRootDist)
+                {
+                    reason = L1Reason.ColliderMove;
+                    return true;
+                }
             }
 
             return false;
+        }
+
+        /// <summary>姿勢急変の監視対象として、現在比較できるコライダーか。</summary>
+        private bool IsPoseSnapColliderActive(int index)
+        {
+            var colR = _owned.CollidersR[index];
+            if (colR.MonitorPoseSnap == 0 || colR.Height <= EPSILON) return false;
+            if (index < _ColliderGroupEnabled.Length && _ColliderGroupEnabled[index] == 0) return false;
+            var refCol = _RefColliders[index];
+            return refCol != null && refCol.isActiveAndEnabled;
+        }
+
+        /// <summary>指定したコライダーの観測基準を、現在の姿勢へ合わせる。比較できない場合は基準を無効にする。</summary>
+        private void CapturePoseSnapCollider(int index)
+        {
+            var baseline = new SnapColliderBaseline();
+            if (IsPoseSnapColliderActive(index))
+            {
+                var t = _RefColliders[index].transform;
+                baseline.Position = t.position;
+                baseline.Axis = t.rotation * Vector3.up;
+                baseline.Valid = true;
+            }
+            _snapBaseColliders[index] = baseline;
+        }
+
+        /// <summary>有効状態の変化だけを観測基準へ反映する。新しく有効になったコライダーは、急変とみなさず現在の姿勢を基準にする。</summary>
+        private void TrackPoseSnapColliderActivation()
+        {
+            for (int i = 0; i < _snapBaseColliders.Length; ++i)
+                if (_snapBaseColliders[i].Valid != IsPoseSnapColliderActive(i)) CapturePoseSnapCollider(i);
+        }
+
+        /// <summary>ルートと全コライダーの観測基準を、現在の姿勢へ合わせる。初期化・リセット・Settle・積分の完了時に呼ぶ。</summary>
+        private void SyncPoseSnapBaseline(Vector3 rootPosition, Quaternion rootRotation)
+        {
+            _snapBaseRootPosition = rootPosition;
+            _snapBaseRootRotation = rootRotation;
+            RefreshPoseSnapColliderBaselines();
+        }
+
+        /// <summary>コライダーの観測基準だけを現在の姿勢へ合わせる。体型の再フィットを、姿勢の急変と誤認しないために使う。</summary>
+        internal void RefreshPoseSnapColliderBaselines()
+        {
+            if (!_bInitialized) return;
+            for (int i = 0; i < _snapBaseColliders.Length; ++i) CapturePoseSnapCollider(i);
+        }
+
+        /// <summary>擬似波の位相を初期値へ戻す。通常の Settle とリセットでは位相を維持するため、必要な場合だけ呼ぶ。</summary>
+        internal void ResetFakeWaveCounter()
+        {
+            _FakeWaveCounter = 0.0f;
         }
 
         /// <summary>true の場合 Settle の太もも持ち上げ（unbury）パスを抑止する。</summary>
@@ -931,6 +1014,7 @@ namespace SPCR
 
             _PreviousRootPosition = rootTransform.position;
             _PreviousRootRotation = rootTransform.rotation;
+            SyncPoseSnapBaseline(_PreviousRootPosition, _PreviousRootRotation);
 
             var applyJob = new JobApplySimlationResult();
             applyJob.PointsR = _owned.PointsR;
@@ -1450,6 +1534,7 @@ namespace SPCR
                 var raised = new System.Collections.Generic.List<RaisedCapsuleInfo>(Colliders.Length);
                 var colliderTransforms = new Transform[Colliders.Length];
                 var enabled = new byte[Colliders.Length];
+                var snapBaselines = new SnapColliderBaseline[Colliders.Length];
                 AllocatePoints(ref pending, Points.Length, MovableLimitTargetTransforms.Length,
                     checked(SurfaceConstraints.Length * 6), Colliders.Length, FlatPlanes.Length, Grabbers.Length);
                 for (int i = 0; i < Points.Length; ++i)
@@ -1555,7 +1640,9 @@ namespace SPCR
                 _MaxPointDepth = maxDepth;
                 _AngleLockConfig = AngleLockConfig;
                 _previousStepTime = 0;
+                _snapBaseColliders = snapBaselines;
                 _bInitialized = true;
+                SyncPoseSnapBaseline(position, rotation);
                 return true;
             }
             finally { DisposeOwned(ref pending); }
@@ -1568,6 +1655,7 @@ namespace SPCR
             _retiring = true;
             _bInitialized = false;
             _publishedFrame = -1;
+            _snapBaseColliders = new SnapColliderBaseline[0];
             WaitJob();
             RetireTrace();
 
@@ -1678,6 +1766,7 @@ namespace SPCR
                 _previousStepTime = 0;
                 _PreviousRootRotation = rotation;
                 _PreviousRootPosition = position;
+                SyncPoseSnapBaseline(position, rotation);
             }
             finally { DisposeTable(ref pending); }
         }
@@ -1940,6 +2029,9 @@ namespace SPCR
             {
                 var RootPosition = RootTransform.position;
                 var RootRotation = RootTransform.rotation;
+                // 積分しないフレームでは基準を進めず、急変を累積して観測する。
+                if (IsPaused) TrackPoseSnapColliderActivation();
+                else SyncPoseSnapBaseline(RootPosition, RootRotation);
 
                 {
                     var Job = new JobExecuteSimulation();

@@ -748,6 +748,19 @@ namespace SPCRSkirt.Deform
         }
 
         /// <summary>
+        /// 残留変位の減衰率を 0..1 に収める。経過時間が 0 以下なら減衰させず、
+        /// 速さや時間が非有限で率を求められない場合は、残留変位を残さないよう 0 とする。
+        /// </summary>
+        /// <param name="decay">指数減衰の計算結果。</param>
+        /// <param name="seconds">減衰に使った経過時間（秒）。</param>
+        public static float SanitizeDecay(float decay, float seconds)
+        {
+            if (seconds <= 0f) return 1f;
+            if (float.IsNaN(decay)) return 0f;
+            return decay > 1f ? 1f : decay;
+        }
+
+        /// <summary>
         /// BlendShape の重みを挟む 2 フレームと補間率を求める。
         /// 重み 0 の無変形状態を仮想フレーム（番号 -1）として扱い、範囲外の重みは端の 2 フレームから外挿する。
         /// </summary>
