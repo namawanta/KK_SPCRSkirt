@@ -39,7 +39,8 @@ namespace SPCRSkirt.Hooks
             var chaType = typeof(ChaControl);
             var syncPrefix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.SyncChangePrefix));
             var syncPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.SyncChangePostfix));
-            var accessoryPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AccessoryStateChangePostfix));
+            var accessoryPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AccessoryStructureChangePostfix));
+            var statePostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.StateChangePostfix));
             var asyncPrefix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AsyncChangePrefix));
             var asyncPostfix = new HarmonyMethod(typeof(ChaControlHooks), nameof(ChaControlHooks.AsyncChangePostfix));
 
@@ -102,7 +103,7 @@ namespace SPCRSkirt.Hooks
                 prefix: syncPrefix, postfix: syncPostfix);
             TryPatch(harmony, chaType, nameof(ChaControl.SetClothesState),
                 new[] { typeof(int), typeof(byte), typeof(bool) },
-                postfix: syncPostfix);
+                postfix: statePostfix);
 
             // ChangeShakeAccessory は KK Darkness で追加されたメソッドで、Darkness のない KK には存在しない。
             TryPatch(harmony, chaType, "ChangeShakeAccessory",
@@ -114,13 +115,13 @@ namespace SPCRSkirt.Hooks
                 postfix: accessoryPostfix);
             TryPatch(harmony, chaType, nameof(ChaControl.SetAccessoryState),
                 new[] { typeof(int), typeof(bool) },
-                postfix: accessoryPostfix);
+                postfix: statePostfix);
             TryPatch(harmony, chaType, nameof(ChaControl.SetAccessoryStateAll),
                 new[] { typeof(bool) },
-                postfix: accessoryPostfix);
+                postfix: statePostfix);
             TryPatch(harmony, chaType, nameof(ChaControl.SetAccessoryStateCategory),
                 new[] { typeof(int), typeof(bool) },
-                postfix: accessoryPostfix);
+                postfix: statePostfix);
 
             TryPatch(harmony, chaType, nameof(ChaControl.ChangeClothesAsync),
                 new[] { typeof(bool) },
@@ -151,7 +152,7 @@ namespace SPCRSkirt.Hooks
                 prefix: asyncPrefix, postfix: asyncPostfix);
         }
 
-        /// <summary>Studio の FK 切り替えと、Esc キーによる終了確認へフックを登録する。</summary>
+        /// <summary>Studio の FK 切り替え、アクセサリの表示切り替え、Esc キーによる終了確認へフックを登録する。</summary>
         private static void ApplyStudioHooks(Harmony harmony)
         {
             TryPatch(harmony, typeof(OCIChar), nameof(OCIChar.ActiveFK),
@@ -160,6 +161,11 @@ namespace SPCRSkirt.Hooks
             TryPatch(harmony, typeof(OCIChar), nameof(OCIChar.ActiveKinematicMode),
                 new[] { typeof(OICharInfo.KinematicMode), typeof(bool), typeof(bool) },
                 postfix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ActiveKinematicModePostfix)));
+            // Studio の標準パネルなどは ChaControl.SetAccessoryState を通らず、このメソッドで表示状態を直接書き換える。
+            TryPatch(harmony, typeof(OCIChar), nameof(OCIChar.ShowAccessory),
+                new[] { typeof(int), typeof(bool) },
+                prefix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ShowAccessoryPrefix)),
+                postfix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ShowAccessoryPostfix)));
             TryPatch(harmony, typeof(ShortcutKeyCtrl), "Update",
                 Type.EmptyTypes,
                 prefix: new HarmonyMethod(typeof(StudioHooks), nameof(StudioHooks.ShortcutKeyCtrlUpdatePrefix)));
@@ -233,11 +239,13 @@ namespace SPCRSkirt.Hooks
         }
 
         /// <summary>衣装の変更が落ち着くのを待つため、4 フレーム後の再構築を予約する。</summary>
-        private static void ScheduleCharaRebuild(ChaControl cha)
+        /// <param name="cha">対象キャラ。</param>
+        /// <param name="reason">予約の理由。状態フックの場合だけ、構成が同じなら再構築が省略される。</param>
+        private static void ScheduleCharaRebuild(ChaControl cha, SkirtRebuildReason reason = SkirtRebuildReason.General)
         {
             if (cha == null) return;
             var ctrl = cha.GetComponent<SpcrSkirtCharaController>();
-            ctrl?.ScheduleRebuild(4);
+            ctrl?.ScheduleRebuild(4, reason);
         }
 
         /// <summary>非同期の着替え処理を包み、処理の完了時または例外の発生時に再構築を予約する。</summary>
@@ -317,16 +325,25 @@ namespace SPCRSkirt.Hooks
                 ReleaseChara(__instance);
             }
 
-            /// <summary>同期的な着替えや着衣状態の変更後に、再構築を予約する。</summary>
+            /// <summary>同期的な着替えの後に、再構築を予約する。</summary>
             internal static void SyncChangePostfix(ChaControl __instance)
             {
                 ScheduleCharaRebuild(__instance);
             }
 
-            /// <summary>アクセサリの表示状態や親の変更後に、再構築を予約する。</summary>
-            internal static void AccessoryStateChangePostfix(ChaControl __instance)
+            /// <summary>アクセサリの親や揺れの変更後に、再構築を予約する。</summary>
+            internal static void AccessoryStructureChangePostfix(ChaControl __instance)
             {
                 ScheduleCharaRebuild(__instance);
+            }
+
+            /// <summary>
+            /// 着衣状態やアクセサリの表示状態を設定するメソッドの後に、再構築を予約する。
+            /// 値が変わらない呼び出しも多いため、構成が同じなら省略できる予約にする。
+            /// </summary>
+            internal static void StateChangePostfix(ChaControl __instance)
+            {
+                ScheduleCharaRebuild(__instance, SkirtRebuildReason.StateHook);
             }
 
             /// <summary>非同期の着替えの直前に、旧衣装のインスタンスを破棄する。</summary>
@@ -342,7 +359,7 @@ namespace SPCRSkirt.Hooks
             }
         }
 
-        /// <summary>Studio の FK 切り替えとショートカットキーに対するフック本体。</summary>
+        /// <summary>Studio の FK 切り替え、アクセサリの表示切り替え、ショートカットキーに対するフック本体。</summary>
         internal static class StudioHooks
         {
             /// <summary>スカート FK の変化をキャラのコントローラへ伝える通知先。ボックス化を避けるため構造体とする。</summary>
@@ -419,6 +436,21 @@ namespace SPCRSkirt.Hooks
                     skirtIdx,
                     oi != null ? oi.activeFK : null,
                     ref sink);
+            }
+
+            /// <summary><c>OCIChar.ShowAccessory</c> の実行前に、表示状態の実値が変わるかを記録する。</summary>
+            internal static void ShowAccessoryPrefix(OCIChar __instance, int _id, bool _flag, out bool __state)
+            {
+                var cha = __instance != null ? __instance.charInfo : null;
+                var status = cha != null ? cha.fileStatus : null;
+                __state = status != null &&
+                    SkirtRebuildSkipLogic.IsAccessoryVisibilityChange(status.showAccessory, _id, _flag);
+            }
+
+            /// <summary><c>OCIChar.ShowAccessory</c> の実行後、表示状態の実値が変わった場合だけ再構築を予約する。</summary>
+            internal static void ShowAccessoryPostfix(OCIChar __instance, bool __state)
+            {
+                if (__state) ScheduleCharaRebuild(__instance.charInfo, SkirtRebuildReason.StateHook);
             }
 
             /// <summary>オブジェクト選択の待機中に Esc が押された場合、選択の取り消しだけを行い、Studio の終了確認を開かせない。</summary>

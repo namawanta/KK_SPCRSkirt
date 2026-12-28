@@ -139,6 +139,8 @@ internal static partial class Program
         TestClothPathAf4();
         Console.WriteLine("== (af) Track 3: Timeline operations and Stop reproduction (Wave 3A-2B) ==");
         TestTimelineOperationsAf7();
+        Console.WriteLine("== (ag) v0.2.x backlog 5-8: accessory hook, rebuild skip, attach table, physics-only presets ==");
+        TestBacklogV02xAg();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

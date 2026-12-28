@@ -15,6 +15,9 @@ namespace UnityEngine
         public string name { get { NameReads++; return _name; } set { _name = value; } }
         public static Mesh Instantiate(Mesh mesh) { return mesh.Copy(); }
         public static void Destroy(Object obj) { obj.DestroyCount++; }
+        private static int _nextInstanceId;
+        private readonly int _instanceId = ++_nextInstanceId;
+        public int GetInstanceID() { return _instanceId; }
         public static bool operator ==(Object a, Object b)
         {
             if (ReferenceEquals(a, b)) return true;

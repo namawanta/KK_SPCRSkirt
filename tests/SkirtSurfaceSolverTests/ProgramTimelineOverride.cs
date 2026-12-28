@@ -419,12 +419,12 @@ internal static partial class Program
         public static void Af1SourceContracts()
         {
             string tick = Af6.Body(Chara, "internal void TickLateUpdate()");
-            Af("af1-tick-order-source-contract", Af6.InOrder(tick, "ConfirmTimelineRequests();", "if (_rebuildPending)", "RebuildNow();",
+            Af("af1-tick-order-source-contract", Af6.InOrder(tick, "ConfirmTimelineRequests();", "if (_rebuildReservation.Tick()) RunReservedRebuild();",
                 "if (_rebuildDeferredUntilVisible)", "ApplyTimelineToInstances();", "UpdateGrabTargets();",
                 "RetryPendingMeshReservationsIfSlotAvailable();", ".SyncColliders(Config);"));
 
             string build = Af6.Body(Chara, "private void RebuildNowCore()");
-            Af("af1-rebuild-order-source-contract", Af6.InOrder(build, "ConfirmTimelineRequests();", "_rebuildPending = false;", "EnsureLiveGrabSnapshotsCaptured();",
+            Af("af1-rebuild-order-source-contract", Af6.InOrder(build, "ConfirmTimelineRequests();", "_rebuildReservation.Clear();", "EnsureLiveGrabSnapshotsCaptured();",
                 "HasUnreadyAccessorySlots()", "TimelineOverrides = _timelineOverrides", "ApplyLiveGrabRemapAfterBuild(liveGrabSnapshots);",
                 "ApplyAllWeightCleanup();", "RebuildDeformersCore();", "CompleteTimelineAfterBuild();", ".SyncColliders(Config);",
                 "SkirtSurfaceDeformManager.SyncCharacterSupplier(this);", "TryRunInitialSettle(false);") &&

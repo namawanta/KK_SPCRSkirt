@@ -120,6 +120,23 @@ namespace SPCRSkirt.Core
         public string Reason;
     }
 
+    /// <summary>取り付け先キー 1 件と、その分類済みの部位の組。</summary>
+    /// <typeparam name="TKey">取り付け先キーの型（ゲーム側の列挙型）。</typeparam>
+    public struct SkirtAttachKeyEntry<TKey>
+    {
+        /// <summary>取り付け先キー。</summary>
+        public readonly TKey Key;
+        /// <summary>キーを分類した部位。</summary>
+        public readonly SkirtAttachRegion Region;
+
+        /// <summary>キーと部位を指定して初期化する。</summary>
+        public SkirtAttachKeyEntry(TKey key, SkirtAttachRegion region)
+        {
+            Key = key;
+            Region = region;
+        }
+    }
+
     /// <summary>スロットのアタッチ先・腰との位置関係から、スカート候補としての初期状態を判定する純 C# ロジック。</summary>
     public static class SkirtSlotClassifier
     {
@@ -189,6 +206,31 @@ namespace SPCRSkirt.Core
             }
 
             return SkirtAttachRegion.Unknown;
+        }
+
+        /// <summary>
+        /// 列挙型の全項目を部位へ分類し、部位が決まった項目だけを元の順序で並べた配列を作る。
+        /// 名前で決まらない項目は、ゲーム側の頭判定に当たれば頭とし、それでも不明なら除く。
+        /// </summary>
+        /// <param name="names">項目の名前。<paramref name="keys"/> と同じ順序で並べる。</param>
+        /// <param name="keys">項目の値。</param>
+        /// <param name="isPartsOfHead">ゲーム側の頭判定。null なら使わない。</param>
+        public static SkirtAttachKeyEntry<TKey>[] BuildAttachKeyTable<TKey>(
+            string[] names, TKey[] keys, Func<string, bool> isPartsOfHead)
+        {
+            var entries = new List<SkirtAttachKeyEntry<TKey>>(names.Length);
+            for (int i = 0; i < names.Length; i++)
+            {
+                string n = names[i];
+                SkirtAttachRegion region = n == "HeadParent" || n == "HairParent"
+                    ? SkirtAttachRegion.Head
+                    : ClassifyAttachKey(n);
+                if (region == SkirtAttachRegion.Unknown && isPartsOfHead != null && isPartsOfHead(n))
+                    region = SkirtAttachRegion.Head;
+                if (region != SkirtAttachRegion.Unknown)
+                    entries.Add(new SkirtAttachKeyEntry<TKey>(keys[i], region));
+            }
+            return entries.ToArray();
         }
 
         private static bool StartsWithAny(string s, string[] prefixes)

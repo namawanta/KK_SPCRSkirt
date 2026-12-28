@@ -1163,6 +1163,18 @@ namespace SPCRSkirt.Config
             }
         }
 
+        /// <summary>
+        /// グループ用プリセットとして保存する設定を作る。
+        /// 既定値の設定へ <see cref="CopyPhysicsFrom"/> の対象だけを写すため、Grab、Surface Deform、検出、体コライダーなどの
+        /// キャラ共通の値は既定値になる。自身は変更しない。
+        /// </summary>
+        public SPCRSkirtConfig CreatePhysicsPreset()
+        {
+            var preset = new SPCRSkirtConfig();
+            preset.CopyPhysicsFrom(this);
+            return preset;
+        }
+
 #if !SPCRSKIRT_OFFLINE_TEST
         /// <summary>
         /// 読み取り専用表示用。グループの CustomPhysics が無ければプリセットまたはキャラ共通を返す

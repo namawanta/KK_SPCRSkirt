@@ -311,13 +311,16 @@ namespace SPCRSkirt.Config
             }
         }
 
-        /// <summary>設定をプリセットとして保存し、一覧を更新する。名前が安全でない場合や、既存ファイルが保護対象の場合は失敗する。</summary>
+        /// <summary>
+        /// 設定の物理項目だけをグループ用プリセットとして保存し、一覧を更新する。キャラ共通の値は既定値で書き出す。
+        /// 名前が安全でない場合や、既存ファイルが保護対象の場合は失敗する。
+        /// </summary>
         public static bool SavePreset(string presetName, SPCRSkirtConfig config)
         {
             Replaced = false;
             LastResult = presetName;
             if (!IsSafePresetName(presetName, out string name) || config == null) return false;
-            bool saved = Write(name, config, WriteMode.Save);
+            bool saved = Write(name, config.CreatePhysicsPreset(), WriteMode.Save);
             RefreshPresets();
             return saved;
         }
