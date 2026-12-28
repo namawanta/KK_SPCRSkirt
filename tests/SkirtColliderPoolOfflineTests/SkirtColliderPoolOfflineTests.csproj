@@ -30,6 +30,9 @@
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtGrabMath.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtChainSorter.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtSlotTopology.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtLayerClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepClock.cs" />
+    <Compile Include="..\..\src\SPCRSkirt.Core\Core\SkirtStepExecutionLogic.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtLayer2Diagnostics.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtSurfaceSolver.cs" />
     <Compile Include="..\..\src\SPCRSkirt.Core\Deform\SkirtDeformDisplayState.cs" />

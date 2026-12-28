@@ -571,7 +571,7 @@ namespace SPCRSkirt.Config
         public int Relaxation = 3;
         /// <summary>サブステップの長さを決める基準フレームレート（FPS）。</summary>
         public int StabilizationFrameRate = 60;
-        /// <summary>1 フレームで処理できるサブステップの上限を、<see cref="SubSteps"/> の倍数で指定する。超過した時間は切り捨てる。</summary>
+        /// <summary>1 フレームで処理できるサブステップの上限を、<see cref="SubSteps"/> の倍数で指定する。上限を超える分は回数を増やさずサブステップ幅を広げて処理し、それでも残る時間は切り捨てる。</summary>
         public int MaxLoopCount = 2;
         /// <summary>1 フレームで進める物理時間の上限（秒）。</summary>
         public float MaxDeltaTime = 0.05f;
@@ -599,7 +599,7 @@ namespace SPCRSkirt.Config
         public float SettleFlareAngleDeg = 30.0f;
         /// <summary>Settle 中に、1 ステップごとの移動量へ掛ける倍率。</summary>
         public float SettleDamping = 0.82f;
-        /// <summary>ポーズの急変とみなすルートの移動距離（m）。0 は判定しない。</summary>
+        /// <summary>ポーズの急変とみなす、ルートまたは監視対象コライダーの中心の移動距離（m）。0 は判定しない。</summary>
         public float PoseSnapRootDistance = 0.25f;
         /// <summary>ポーズの急変とみなすルートの回転角（度）。0 は判定しない。</summary>
         public float PoseSnapRootAngleDeg = 50.0f;

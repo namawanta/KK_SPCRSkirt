@@ -11,6 +11,7 @@ using SPCRSkirt.Compat;
 using SPCRSkirt.Config;
 using SPCRSkirt.Deform;
 using SPCRSkirt.Hooks;
+using SPCRSkirt.Timeline;
 using KKAPI;
 using KKAPI.Chara;
 using KKAPI.Maker;
@@ -47,7 +48,11 @@ namespace SPCRSkirt.Core
             private set
             {
                 _config = value;
-                if (_config != null) _config.EnsureGrabSlotsNormalized();
+                if (_config == null) return;
+                _config.EnsureGrabSlotsNormalized();
+                // 差し替えた設定は編集中の値も含めて確定扱いにする（以前の設定に対する保留中の UI 反映は破棄されるため）。
+                ConfirmWeightCleanupStrengths();
+                RegisterTimelineGroups();
             }
         }
 
@@ -175,13 +180,18 @@ namespace SPCRSkirt.Core
         /// </summary>
         private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
         private readonly SkirtGrabUnresolvedReason[] _grabUnresolvedReasons = new SkirtGrabUnresolvedReason[MaxGrabSlots];
-        private readonly bool[] _lastPickWasOutOfRange = new bool[MaxGrabSlots];
+        private readonly SkirtGrabPickFailure[] _lastPickFailure = new SkirtGrabPickFailure[MaxGrabSlots];
         private readonly bool[] _liveGrabNeedsPick = new bool[MaxGrabSlots];
         private SkirtGrabInstanceView[] _grabInstanceViewsScratch = new SkirtGrabInstanceView[8];
         private SkirtGrabAnchorView[] _grabAnchorViewsScratch = new SkirtGrabAnchorView[8];
         private int[] _grabResolvedChainsScratch = new int[8];
         private float[] _grabResolvedDepthsScratch = new float[8];
         private SkirtLiveGrabSlotSnapshot<Transform>[] _pendingLiveGrabSnapshots;
+        /// <summary>
+        /// 保留中の再構築要求について、Grab の対応を採取済みか。
+        /// 有効なスロットがなく結果が null の場合も採取済みとして扱い、待機中の再試行ごとに採取し直さない。
+        /// </summary>
+        private bool _liveGrabSnapshotsCaptured;
         private bool _suppressLiveGrabRemapOnNextRebuild;
 
         /// <summary>FK 解除由来の新規 Build か（待機中も保持し、Build 時に残時間を 0 へリセットする）。</summary>
@@ -225,10 +235,10 @@ namespace SPCRSkirt.Core
             return SkirtGrabUnresolvedReason.None;
         }
 
-        /// <summary>直近の Pick が、保存可能な範囲外として拒否されたままか。</summary>
-        public bool WasLastGrabPickOutOfRange(int slotIndex)
+        /// <summary>直近の Pick が拒否されたままの場合に、その理由を返す。拒否されていなければ <see cref="SkirtGrabPickFailure.None"/>。</summary>
+        public SkirtGrabPickFailure GetLastGrabPickFailure(int slotIndex)
         {
-            return slotIndex >= 0 && slotIndex < MaxGrabSlots && _lastPickWasOutOfRange[slotIndex];
+            return slotIndex >= 0 && slotIndex < MaxGrabSlots ? _lastPickFailure[slotIndex] : SkirtGrabPickFailure.None;
         }
 
         /// <summary>
@@ -336,13 +346,15 @@ namespace SPCRSkirt.Core
         /// <param name="deferPhysics">true なら保存だけを行い、物理への反映は呼び出し側に任せる。</param>
         internal void CommitManualEdit(ManualAction action = ManualAction.Edit, bool deferPhysics = false)
         {
+            RegisterTimelineGroups();
             SaveManualEdit(action);
+            RefreshGrabClothHints();
             if (!deferPhysics) ApplyParametersInPlace(false);
         }
 
         /// <summary>
         /// UI の手動操作で置き換えた設定を保存し、再構築する。
-        /// XML インポート時は、旧構成の Grab 対応を引き継がない。
+        /// XML インポート時は、旧構成の Grab 対応と Timeline の上書きを引き継がない。
         /// </summary>
         /// <param name="config">適用する設定。複製して使う。</param>
         /// <param name="action">操作の種類。保護中データの上書きを許可するかの判定に使う。</param>
@@ -353,15 +365,16 @@ namespace SPCRSkirt.Core
             if (config == null) return;
             if (action == ManualAction.ImportXml)
             {
-                _pendingLiveGrabSnapshots = null;
+                DiscardLiveGrabSnapshots();
                 _suppressLiveGrabRemapOnNextRebuild = true;
                 Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             }
             Config = config.Clone();
+            if (action == ManualAction.ImportXml) ClearTimelineOverrides();
             SaveManualEdit(action);
             if (!Config.Enabled && !rescanSlotsWhenDisabled)
             {
-                _pendingLiveGrabSnapshots = null;
+                DiscardLiveGrabSnapshots();
                 _suppressLiveGrabRemapOnNextRebuild = false;
                 _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
                 if (_instances.Count > 0) ReleaseAllSafe(true);
@@ -393,10 +406,11 @@ namespace SPCRSkirt.Core
             if (sceneConfig == null) return;
             _sceneConfigAppliedFrame = Time.frameCount;
             _sceneConfigSettleFrames = SceneRestoreSettleFrames;
-            _pendingLiveGrabSnapshots = null;
+            DiscardLiveGrabSnapshots();
             _suppressLiveGrabRemapOnNextRebuild = true;
             Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             Config = sceneConfig.Clone();
+            ClearTimelineOverrides();
             Array.Clear(_externalGrabCache, 0, MaxGrabSlots);
             ClearGrabRearmFlags();
             _hasModifiedData = true;
@@ -405,7 +419,7 @@ namespace SPCRSkirt.Core
             RebuildNow();
         }
 
-        /// <summary>設定を複製して適用し、再構築する。</summary>
+        /// <summary>設定を複製して適用し、再構築する。設定の全置換にあたるため、Timeline の上書きは消去する。</summary>
         /// <param name="newConfig">適用する設定。</param>
         /// <param name="markDirty">変更済みとして衣装の ExtData へ保存するか。</param>
         /// <param name="rescanSlotsWhenDisabled">SPCR が無効のときもスロット一覧を再スキャンの対象にするか。false なら既存の一覧を維持し、インスタンスの解放だけを行う。</param>
@@ -417,6 +431,7 @@ namespace SPCRSkirt.Core
                 _sceneConfigSettleFrames = 0;
             }
             Config = newConfig.Clone();
+            ClearTimelineOverrides();
             if (markDirty)
             {
                 _hasModifiedData = true;
@@ -460,7 +475,7 @@ namespace SPCRSkirt.Core
             bool fkActive = EnsureStudioFkStateCurrent();
             bool cleanupChanged = false;
             for (int i = 0; i < _instances.Count; i++)
-                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(Config);
+                cleanupChanged |= _instances[i].HasPendingWeightCleanupChange(ConfirmedCleanupStrength(_instances[i]));
 
             // R07 / FK2: FK 中は全デフォーマ破棄・Weight Cleanup 重み書換・構造変更（InitializeAll 姿勢書戻し）・
             // 新規 L2 非休止登録へ進まずキャラ側先頭で保留し、FK 解除時に単一経路で反映する。
@@ -517,7 +532,10 @@ namespace SPCRSkirt.Core
             SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
         }
 
-        /// <summary>全インスタンスへ Weight Cleanup を適用する。強度 0 のインスタンスを先に処理し、残りを L2 の優先度順に処理する。</summary>
+        /// <summary>
+        /// 全インスタンスへ、確定済みの強度で Weight Cleanup を適用する。UI で編集中の強度は参照しない。
+        /// 強度 0 のインスタンスを先に処理し、残りを L2 の優先度順に処理する。
+        /// </summary>
         private void ApplyAllWeightCleanup()
         {
             GameObject bodyBone = ChaControl != null ? ChaControl.objBodyBone : null;
@@ -528,13 +546,13 @@ namespace SPCRSkirt.Core
                 allCharaSkirtBones.UnionWith(_instances[i].FixedRootBones);
             }
             for (int i = 0; i < _instances.Count; i++)
-                if (_instances[i].GetWeightCleanupStrength(Config) <= 0f)
+                if (ConfirmedCleanupStrength(_instances[i]) <= 0f)
                     _instances[i].ApplyWeightCleanup(allCharaSkirtBones, bodyBone, 0f);
             for (int priority = 3; priority >= 1; priority--)
                 for (int i = 0; i < _instances.Count; i++)
                 {
                     var inst = _instances[i];
-                    float strength = inst.GetWeightCleanupStrength(Config);
+                    float strength = ConfirmedCleanupStrength(inst);
                     if (inst.DeformerPriority == priority && strength > 0f)
                         inst.ApplyWeightCleanup(allCharaSkirtBones, bodyBone, strength);
                 }
@@ -601,7 +619,7 @@ namespace SPCRSkirt.Core
             Outfit.Change();
             SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnOutfitWillChange");
             _fkLifecycle.OnImmediateRelease(invalidatePendingFullBuild: true);
-            _pendingLiveGrabSnapshots = null;
+            DiscardLiveGrabSnapshots();
             Array.Clear(_liveGrabNeedsPick, 0, MaxGrabSlots);
             bool settling = IsSceneConfigSettling();
             if (!settling)
@@ -1014,10 +1032,13 @@ namespace SPCRSkirt.Core
 
         /// <summary>
         /// 再構築の本体。無効時は全解放して終え、非表示・FK 中・アクセサリの準備待ちの間は構築を保留する。
-        /// 構築時は、検出 → インスタンスの Build → Grab の引き継ぎ → Weight Cleanup → L2 構築 → コライダー同期 → 初回 Settle の順に行う。
+        /// 構築時は、検出 → インスタンスの Build → Grab の引き継ぎ → Weight Cleanup → L2 構築 → Timeline の上書きの反映 →
+        /// コライダーと供給者の同期 → 初回 Settle の順に行う。
         /// </summary>
         private void RebuildNowCore()
         {
+            ConfirmTimelineRequests();
+
             // P2-2: デバウンス窓で残留した遅延フレーム値を次回 ScheduleRebuild に持ち越さないよう、対でリセットする。
             _rebuildPending = false;
             _rebuildDelayFrames = 0;
@@ -1030,7 +1051,7 @@ namespace SPCRSkirt.Core
             {
                 _rebuildDeferredUntilVisible = false;
                 _accessoryReadyWaitActive = false;
-                _pendingLiveGrabSnapshots = null;
+                DiscardLiveGrabSnapshots();
                 _pendingFkResumeBuild = false;
                 _suppressLiveGrabRemapOnNextRebuild = false;
                 bool offOutfitRearm = _suppressGrabsOnNextRebuild;
@@ -1049,11 +1070,7 @@ namespace SPCRSkirt.Core
             {
                 _accessoryReadyWaitActive = false;
                 _pendingFkResumeBuild = false;
-                if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
-                    !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
-                {
-                    _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
-                }
+                EnsureLiveGrabSnapshotsCaptured();
                 bool deferredOutfitRearm = _suppressGrabsOnNextRebuild;
                 _suppressGrabsOnNextRebuild = false;
 
@@ -1070,11 +1087,7 @@ namespace SPCRSkirt.Core
             _rebuildDeferredUntilVisible = false;
 
             // C3/R06: 生存中の再構築では B5 事前解放や ReleaseAllSafe の前に原根 Transform スナップショットを採取する。
-            if (_pendingLiveGrabSnapshots == null && _instances.Count > 0 &&
-                !_suppressGrabsOnNextRebuild && !_suppressLiveGrabRemapOnNextRebuild)
-            {
-                _pendingLiveGrabSnapshots = CaptureLiveGrabSnapshotsFromCurrentInstances();
-            }
+            EnsureLiveGrabSnapshotsCaptured();
 
             // B5: Include の除外方向変化は、MoreAccessories の最大 2 秒リトライ待機や FK 保留より前に即座に安全解放する。
             var currentIncludeFlags = CaptureIncludeFlags(Config);
@@ -1113,7 +1126,7 @@ namespace SPCRSkirt.Core
             bool suppressLiveRemap = _suppressLiveGrabRemapOnNextRebuild;
             _suppressLiveGrabRemapOnNextRebuild = false;
             var liveGrabSnapshots = (!outfitRearm && !suppressLiveRemap) ? _pendingLiveGrabSnapshots : null;
-            _pendingLiveGrabSnapshots = null;
+            DiscardLiveGrabSnapshots();
 
             ReleaseAllSafe(true);
             _fkLifecycle.ConsumePendingFullBuild();
@@ -1144,6 +1157,9 @@ namespace SPCRSkirt.Core
                 return;
             }
 
+            // 各実体の Rest 採取時に体型の基準値を保存できるよう、体型ボーンは Build より前に集める。
+            var bodyShapeBones = CollectBodyShapeBones();
+
             // R04: Detect → Build 移管中の途中例外で未移管の DetachedSlotHandle が残留しないよう try/finally で回収する。
             using (var transferScope = new SkirtHandleTransferScope<DetachedSlotHandle>())
             {
@@ -1170,7 +1186,12 @@ namespace SPCRSkirt.Core
                 for (int i = 0; i < groups.Count; i++)
                 {
                     var g = groups[i];
-                    var inst = new SkirtSpcrInstance { OutfitGeneration = Outfit.Generation };
+                    var inst = new SkirtSpcrInstance
+                    {
+                        OutfitGeneration = Outfit.Generation,
+                        TimelineOverrides = _timelineOverrides,
+                        BodyShapeBones = bodyShapeBones
+                    };
                     _instances.Add(inst);
                     if (g != null && g.DetachedHandle != null)
                     {
@@ -1206,12 +1227,16 @@ namespace SPCRSkirt.Core
             if (IsStudioSkirtFkActive)
                 for (int i = 0; i < _instances.Count; i++) _instances[i].SetPausedForFk(true);
 
+            // 以降の最終コライダー同期・供給者同期・初回 Settle が、Timeline の上書きを反映した状態で行われるようにする。
+            CompleteTimelineAfterBuild();
+
             // P1-9: 全優先度の L2 構築・予約確定後に最終コライダー同期を行い、
             // その後 FK 非稼働かつ実効 AutoSettleOnInit == true の成功実体のみ Initial Settle を各 1 回実行する。
             for (int i = 0; i < _instances.Count; i++)
             {
                 _instances[i].SyncColliders(Config);
             }
+            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
             if (!IsStudioSkirtFkActive)
             {
                 for (int i = 0; i < _instances.Count; i++)
@@ -1220,8 +1245,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            SkirtSurfaceDeformManager.SyncCharacterSupplier(this);
-            InitializeBoneWatchers();
+            InitializeBoneWatchers(bodyShapeBones);
         }
 
         /// <summary>FK 休止・復帰の状態機械（FK2/R07）へ、このコントローラーの操作を渡す値型アダプタ。</summary>
@@ -1271,7 +1295,7 @@ namespace SPCRSkirt.Core
                 for (int i = 0; i < _owner._instances.Count; i++)
                 {
                     var inst = _owner._instances[i];
-                    if (inst != null && inst.HasPendingWeightCleanupChange(_owner.Config)) return true;
+                    if (inst != null && inst.HasPendingWeightCleanupChange(_owner.ConfirmedCleanupStrength(inst))) return true;
                 }
                 return false;
             }
@@ -1426,12 +1450,16 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>Studio のスカート FK の切り替え通知を受け、全インスタンスを休止または復帰させる（FK1/FK2/R07）。</summary>
+        /// <summary>
+        /// Studio のスカート FK の切り替え通知を受け、全インスタンスを休止または復帰させる（FK1/FK2/R07）。
+        /// 復帰は <c>TickLateUpdate</c> より先に同期実行されるため、FK 中に届いた Timeline の要求をここで確定してから復帰させる。
+        /// </summary>
         public void OnStudioSkirtFkChanged(bool active)
         {
             IsStudioSkirtFkActive = active;
             // イベントが最新値を直接通知するため、オンデマンド同期側の再クエリは不要（P1-1/FK 初期状態）。
             _slotRefreshState.StudioFkDirty = false;
+            if (!active) PrepareTimelineForFkResume();
 
             var host = new CharaFkHost(this);
             SkirtFkLifecycleState.HandleStudioSkirtFkNotification(ref _fkLifecycle, ref host, active);
@@ -1471,7 +1499,7 @@ namespace SPCRSkirt.Core
         public bool Grab0Enabled
         {
             get { var slot = GetGrabSlot(0); return slot != null && slot.Enabled; }
-            set { var slot = GetGrabSlot(0); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
+            set { var slot = GetGrabSlot(0); if (slot == null || !BeginTimelineGrabEdit(0, SkirtTimelineGrabField.Enabled) || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
         /// <summary>Grab スロット 0 の強さ（0..1 に制限）。</summary>
@@ -1481,7 +1509,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(0);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(0, SkirtTimelineGrabField.Weight)) return;
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
@@ -1496,7 +1524,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(0);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(0, SkirtTimelineGrabField.Depth)) return;
                 float clamped = Mathf.Clamp(value, 0.00f, 1.00f);
                 if (!GctValueGate.FloatChanged(slot.DepthRatio, clamped)) return;
                 slot.DepthRatio = clamped;
@@ -1515,7 +1543,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(0);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(0, SkirtTimelineGrabField.Offset)) return;
                 var offset = slot.LocalOffset;
                 if (offset == null)
                 {
@@ -1537,7 +1565,7 @@ namespace SPCRSkirt.Core
         public bool Grab1Enabled
         {
             get { var slot = GetGrabSlot(1); return slot != null && slot.Enabled; }
-            set { var slot = GetGrabSlot(1); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
+            set { var slot = GetGrabSlot(1); if (slot == null || !BeginTimelineGrabEdit(1, SkirtTimelineGrabField.Enabled) || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
         /// <summary>Grab スロット 1 の強さ（0..1 に制限）。</summary>
@@ -1547,7 +1575,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(1);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(1, SkirtTimelineGrabField.Weight)) return;
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
@@ -1562,7 +1590,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(1);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(1, SkirtTimelineGrabField.Depth)) return;
                 float clamped = Mathf.Clamp(value, 0.00f, 1.00f);
                 if (!GctValueGate.FloatChanged(slot.DepthRatio, clamped)) return;
                 slot.DepthRatio = clamped;
@@ -1581,7 +1609,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(1);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(1, SkirtTimelineGrabField.Offset)) return;
                 var offset = slot.LocalOffset;
                 if (offset == null)
                 {
@@ -1603,7 +1631,7 @@ namespace SPCRSkirt.Core
         public bool Grab2Enabled
         {
             get { var slot = GetGrabSlot(2); return slot != null && slot.Enabled; }
-            set { var slot = GetGrabSlot(2); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
+            set { var slot = GetGrabSlot(2); if (slot == null || !BeginTimelineGrabEdit(2, SkirtTimelineGrabField.Enabled) || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
         /// <summary>Grab スロット 2 の強さ（0..1 に制限）。</summary>
@@ -1613,7 +1641,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(2);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(2, SkirtTimelineGrabField.Weight)) return;
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
@@ -1628,7 +1656,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(2);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(2, SkirtTimelineGrabField.Depth)) return;
                 float clamped = Mathf.Clamp(value, 0.00f, 1.00f);
                 if (!GctValueGate.FloatChanged(slot.DepthRatio, clamped)) return;
                 slot.DepthRatio = clamped;
@@ -1647,7 +1675,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(2);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(2, SkirtTimelineGrabField.Offset)) return;
                 var offset = slot.LocalOffset;
                 if (offset == null)
                 {
@@ -1669,7 +1697,7 @@ namespace SPCRSkirt.Core
         public bool Grab3Enabled
         {
             get { var slot = GetGrabSlot(3); return slot != null && slot.Enabled; }
-            set { var slot = GetGrabSlot(3); if (slot == null || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
+            set { var slot = GetGrabSlot(3); if (slot == null || !BeginTimelineGrabEdit(3, SkirtTimelineGrabField.Enabled) || !GctValueGate.BoolChanged(slot.Enabled, value)) return; slot.Enabled = value; _hasModifiedData = true; }
         }
 
         /// <summary>Grab スロット 3 の強さ（0..1 に制限）。</summary>
@@ -1679,7 +1707,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(3);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(3, SkirtTimelineGrabField.Weight)) return;
                 float clamped = Mathf.Clamp01(value);
                 if (!GctValueGate.FloatChanged(slot.Weight, clamped)) return;
                 slot.Weight = clamped;
@@ -1694,7 +1722,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(3);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(3, SkirtTimelineGrabField.Depth)) return;
                 float clamped = Mathf.Clamp(value, 0.00f, 1.00f);
                 if (!GctValueGate.FloatChanged(slot.DepthRatio, clamped)) return;
                 slot.DepthRatio = clamped;
@@ -1713,7 +1741,7 @@ namespace SPCRSkirt.Core
             set
             {
                 var slot = GetGrabSlot(3);
-                if (slot == null) return;
+                if (slot == null || !BeginTimelineGrabEdit(3, SkirtTimelineGrabField.Offset)) return;
                 var offset = slot.LocalOffset;
                 if (offset == null)
                 {
@@ -1731,324 +1759,13 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>Timeline / GCT 用の風力。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public Vector3 TimelineWindForce
-        {
-            get { var wind = Config.WindForce; return wind != null ? wind.ToVector3() : Vector3.zero; }
-            set
-            {
-                var wind = Config.WindForce;
-                if (wind == null)
-                {
-                    wind = new Vector3Dto(0f, 0f, 0f);
-                    Config.WindForce = wind;
-                }
-                if (!GctValueGate.VectorChanged(wind.X, wind.Y, wind.Z, value.x, value.y, value.z)) return;
-                wind.X = value.x;
-                wind.Y = value.y;
-                wind.Z = value.z;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetRuntimeWind(value);
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の重力。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public Vector3 TimelineGravity
-        {
-            get { var gravity = Config.Gravity; return gravity != null ? gravity.ToVector3() : Vector3.zero; }
-            set
-            {
-                var gravity = Config.Gravity;
-                if (gravity == null)
-                {
-                    gravity = new Vector3Dto(0f, -9.8f, 0f);
-                    Config.Gravity = gravity;
-                }
-                if (!GctValueGate.VectorChanged(gravity.X, gravity.Y, gravity.Z, value.x, value.y, value.z)) return;
-                gravity.X = value.x;
-                gravity.Y = value.y;
-                gravity.Z = value.z;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetRuntimeGravity(value);
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用のアニメーションへのブレンド率（0..1 に制限）。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public float TimelineBlendRatio
-        {
-            get { return Config.BlendRatio; }
-            set
-            {
-                float clamped = Mathf.Clamp01(value);
-                if (!GctValueGate.FloatChanged(Config.BlendRatio, clamped)) return;
-                Config.BlendRatio = clamped;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetRuntimeBlendRatio(clamped);
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の Surface Deform（L2）の有効状態。変更時は稼働中のインスタンスへ設定を反映し直す。</summary>
-        public bool TimelineSurfaceDeformEnabled
-        {
-            get { return Config.EnableSurfaceDeform; }
-            set
-            {
-                if (!GctValueGate.BoolChanged(Config.EnableSurfaceDeform, value)) return;
-                Config.EnableSurfaceDeform = value;
-                _hasModifiedData = true;
-                if (Config.Enabled && _instances.Count > 0)
-                {
-                    if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.StartDeformSwitch();
-                    ApplyParametersInPlace(false);
-                    if (SkirtPipelineDiagnostics.Enabled) SkirtPipelineDiagnostics.EndDeformSwitch();
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の Surface Deform の最大変位（0.005..0.08 に制限）。全インスタンスへ反映する。</summary>
-        public float TimelineSurfaceDeformMaxOffset
-        {
-            get { return Config.SurfaceDeformMaxOffset; }
-            set
-            {
-                float clamped = Mathf.Clamp(value, 0.005f, 0.08f);
-                if (!GctValueGate.FloatChanged(Config.SurfaceDeformMaxOffset, clamped)) return;
-                Config.SurfaceDeformMaxOffset = clamped;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++) _instances[i].SetSurfaceDeformMaxOffsetInPlace(clamped);
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の Surface Deform の余白（0..0.015 に制限）。全インスタンスへ反映する。</summary>
-        public float TimelineSurfaceDeformMargin
-        {
-            get { return Config.SurfaceDeformMargin; }
-            set
-            {
-                float clamped = Mathf.Clamp(value, 0f, 0.015f);
-                if (!GctValueGate.FloatChanged(Config.SurfaceDeformMargin, clamped)) return;
-                Config.SurfaceDeformMargin = clamped;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++) _instances[i].SetSurfaceDeformMarginInPlace(clamped);
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の横方向の伸び剛性（0..1 に制限）。非有限値は 0.65 とみなす。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public float TimelineHorizontalTension
-        {
-            get { return Config.HorizontalTension; }
-            set
-            {
-                value = float.IsNaN(value) || float.IsInfinity(value) ? 0.65f : Mathf.Clamp01(value);
-                if (!GctValueGate.FloatChanged(Config.HorizontalTension, value)) return;
-                Config.HorizontalTension = value;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetHorizontalTensionInPlace(value);
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の横方向の縮み剛性（0..1 に制限）。非有限値は 0.45 とみなす。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public float TimelineHorizontalCompression
-        {
-            get { return Config.HorizontalCompression; }
-            set
-            {
-                value = float.IsNaN(value) || float.IsInfinity(value) ? 0.45f : Mathf.Clamp01(value);
-                if (!GctValueGate.FloatChanged(Config.HorizontalCompression, value)) return;
-                Config.HorizontalCompression = value;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetHorizontalCompressionInPlace(value);
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の擬似波の振幅。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public float TimelineFakeWavePower
-        {
-            get { return Config.FakeWavePower; }
-            set
-            {
-                if (!GctValueGate.FloatChanged(Config.FakeWavePower, value)) return;
-                Config.FakeWavePower = value;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetFakeWavePowerInPlace(value);
-                }
-            }
-        }
-
-        /// <summary>Timeline / GCT 用の擬似波の速さ。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
-        public float TimelineFakeWaveSpeed
-        {
-            get { return Config.FakeWaveSpeed; }
-            set
-            {
-                if (!GctValueGate.FloatChanged(Config.FakeWaveSpeed, value)) return;
-                Config.FakeWaveSpeed = value;
-                _hasModifiedData = true;
-                for (int i = 0; i < _instances.Count; i++)
-                {
-                    if (_instances[i].UsesCustomSlotPhysics) continue;
-                    _instances[i].SetFakeWaveSpeedInPlace(value);
-                }
-            }
-        }
-
-        /// <summary>グループ ID が null または空文字なら、既定グループ（"skirt"）の ID に置き換える。</summary>
-        private void ResolveTimelineGroupId(ref string groupId)
-        {
-            if (string.IsNullOrEmpty(groupId)) groupId = PhysicsGroupIds.Default;
-        }
-
-        /// <summary>
-        /// グループ指定の Timeline 実値を読み出す（F3 反映）。
-        /// 該当グループの稼働インスタンスがあればランタイム実値を優先し、
-        /// なければグループ設定 CustomPhysics → キャラ共通物理の順に参照する。
-        /// </summary>
-        public bool TryGetTimelineGroupFloat(string groupId, string paramId, out float value)
-        {
-            value = 0f;
-            ResolveTimelineGroupId(ref groupId);
-
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
-                if (!inst.TryGetRuntimeFloat(paramId, out value)) return false;
-                return true;
-            }
-
-            var physics = Config.GetEditablePhysicsReadOnly(groupId);
-            if (physics == null) return false;
-
-            switch (paramId)
-            {
-            case "phys.blendRatio": value = physics.BlendRatio; return true;
-            case "phys.horizontalTension": value = physics.HorizontalTension; return true;
-            case "phys.horizontalCompression": value = physics.HorizontalCompression; return true;
-            case "phys.fakeWavePower": value = physics.FakeWavePower; return true;
-            case "phys.fakeWaveSpeed": value = physics.FakeWaveSpeed; return true;
-            case "deform.maxOffset": value = physics.SurfaceDeformMaxOffset; return true;
-            case "deform.margin": value = physics.SurfaceDeformMargin; return true;
-            }
-            return false;
-        }
-
-        /// <summary>
-        /// グループ指定の Timeline ベクトル値（風力・重力）を読み出す。
-        /// 参照順は <see cref="TryGetTimelineGroupFloat"/> と同じ。
-        /// </summary>
-        public bool TryGetTimelineGroupVector(string groupId, string paramId, out Vector3 value)
-        {
-            value = Vector3.zero;
-            ResolveTimelineGroupId(ref groupId);
-
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
-                if (!inst.TryGetRuntimeVector(paramId, out value)) return false;
-                return true;
-            }
-
-            var physics = Config.GetEditablePhysicsReadOnly(groupId);
-            if (physics == null) return false;
-
-            switch (paramId)
-            {
-            case "phys.wind": value = physics.WindForce != null ? physics.WindForce.ToVector3() : Vector3.zero; return true;
-            case "phys.gravity": value = physics.Gravity != null ? physics.Gravity.ToVector3() : Vector3.zero; return true;
-            }
-            return false;
-        }
-
-        /// <summary>
-        /// Timeline 補間を「指定グループに属するインスタンス」へだけ反映する（ISSUE-004 / 6.3）。
-        /// 遅延 CustomPhysics を生成せず、ランタイム値のみを更新する（F3 反映）。
-        /// groupId が空文字のときは既定グループ（"skirt"）として扱う。
-        /// </summary>
-        public void ApplyTimelineGroupFloat(string groupId, string paramId, float value)
-        {
-            ResolveTimelineGroupId(ref groupId);
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
-
-                switch (paramId)
-                {
-                case "phys.blendRatio":
-                    inst.SetRuntimeBlendRatio(Mathf.Clamp01(value));
-                    break;
-                case "phys.horizontalTension":
-                    inst.SetHorizontalTensionInPlace(value);
-                    break;
-                case "phys.horizontalCompression":
-                    inst.SetHorizontalCompressionInPlace(value);
-                    break;
-                case "phys.fakeWavePower":
-                    inst.SetFakeWavePowerInPlace(value);
-                    break;
-                case "phys.fakeWaveSpeed":
-                    inst.SetFakeWaveSpeedInPlace(value);
-                    break;
-                case "deform.maxOffset":
-                    inst.SetSurfaceDeformMaxOffsetInPlace(value);
-                    break;
-                case "deform.margin":
-                    inst.SetSurfaceDeformMarginInPlace(value);
-                    break;
-                }
-            }
-        }
-
-        /// <summary><see cref="ApplyTimelineGroupFloat"/> のベクトル版。風力・重力のランタイム値だけを更新する。</summary>
-        public void ApplyTimelineGroupVector(string groupId, string paramId, Vector3 value)
-        {
-            ResolveTimelineGroupId(ref groupId);
-            for (int i = 0; i < _instances.Count; i++)
-            {
-                var inst = _instances[i];
-                if (inst == null || !string.Equals(inst.PhysicsGroupId, groupId, StringComparison.Ordinal)) continue;
-
-                switch (paramId)
-                {
-                case "phys.wind":
-                    inst.SetRuntimeWind(value);
-                    break;
-                case "phys.gravity":
-                    inst.SetRuntimeGravity(value);
-                    break;
-                }
-            }
-        }
-
         /// <summary>
         /// 全 Grab スロット・全インスタンスのロックおよび第 2 層アンカーを一括クリアする（N9）。
+        /// 着替え・再構築・FK 切替で必ず通るため、Pick 時点の布長ヒントもここで失効させる。
         /// </summary>
         public void ResetGrabLocks()
         {
+            ClearGrabClothHints();
             for (int i = 0; i < MaxGrabSlots; i++)
             {
                 _grabInstanceIndex[i] = -1;
@@ -2057,7 +1774,7 @@ namespace SPCRSkirt.Core
                 _grabActive[i] = false;
                 _grabResolvedGroupId[i] = null;
                 _grabUnresolvedReasons[i] = SkirtGrabUnresolvedReason.None;
-                _lastPickWasOutOfRange[i] = false;
+                _lastPickFailure[i] = SkirtGrabPickFailure.None;
             }
 
             for (int i = 0; i < _instances.Count; i++)
@@ -2170,14 +1887,14 @@ namespace SPCRSkirt.Core
             if (slot == null) return false;
 
             int effectiveChain = overrideChainIndex != int.MinValue ? overrideChainIndex : slot.ChainIndex;
-            if (effectiveChain >= 0 && _liveGrabNeedsPick[slotIndex])
+            if (IsGrabRePickPending(slotIndex, effectiveChain))
             {
                 reason = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
                 return false;
             }
             Vector3 target = Vector3.zero;
             bool haveTarget = !_grabActive[slotIndex] && NeedsNearestGrab(slot, effectiveChain) &&
-                TryGetOffsetGrabTarget(slotIndex, slot, out target);
+                TryGetOffsetGrabTarget(slotIndex, slot, out target, out _);
             int instCount = PopulateGrabInstanceViewsScratch(haveTarget, target);
             int anchorCount = PopulateGrabAnchorViewsScratch(slot.Anchors);
 
@@ -2641,36 +2358,20 @@ namespace SPCRSkirt.Core
             {
                 var rearmSlot = slots != null && s < slots.Count ? slots[s] : null;
 
-                bool nextRearmRequired;
-                bool suppress = SkirtGrabMath.EvaluateGrabRearm(
-                    _grabRearmRequired[s],
-                    rearmSlot != null && rearmSlot.Enabled,
-                    rearmSlot != null ? rearmSlot.Weight : 0f,
-                    GrabWeightEpsilon,
-                    out nextRearmRequired);
+                bool suppress = IsGrabSlotSuppressed(s, rearmSlot, out bool nextRearmRequired);
                 _grabRearmRequired[s] = nextRearmRequired;
 
-                if (suppress || _lastPickWasOutOfRange[s])
+                if (suppress)
                 {
                     ResetGrabSlotLock(s);
                     continue;
                 }
 
                 bool active = false;
-                if (rearmSlot != null && rearmSlot.Enabled && rearmSlot.Weight > GrabWeightEpsilon)
+                if (IsGrabSlotConfigured(rearmSlot))
                 {
-                    Vector3 target;
-                    Transform basis;
-                    if (TryGetGrabTarget(s, rearmSlot, rearmSlot.TargetType, out target, out basis))
+                    if (TryGetOffsetGrabTarget(s, rearmSlot, out Vector3 target, out Transform basis))
                     {
-                        var offsetDto = rearmSlot.LocalOffset;
-                        if (offsetDto != null)
-                        {
-                            Vector3 offset = offsetDto.ToVector3();
-                            if (basis != null) offset = basis.rotation * offset;
-                            target += offset;
-                        }
-
                         if (TryResolveGrabSlot(s, rearmSlot, target))
                         {
                             _grabTargets[s] = target;
@@ -2698,24 +2399,26 @@ namespace SPCRSkirt.Core
             ApplyGrabSlots();
         }
 
-        /// <summary>現在の目標位置に最も近いポイントを選び、Grab スロットの設定へ確定する。成功時は true。</summary>
+        /// <summary>現在の目標位置に最も近いポイントを選び、Grab スロットの設定へ確定する。成功時は布長ヒントも 1 回だけ評価し、true を返す。</summary>
         public bool PickGrabSlot(int slotIndex)
         {
             if (slotIndex < 0 || slotIndex >= MaxGrabSlots) return false;
-            _lastPickWasOutOfRange[slotIndex] = false;
-
             var slot = GetGrabSlot(slotIndex);
+            BeginGrabClothHintPick(slotIndex, slot);
+            _lastPickFailure[slotIndex] = SkirtGrabPickFailure.None;
             if (slot == null) return false;
 
-            if (!TryGetOffsetGrabTarget(slotIndex, slot, out Vector3 target)) return false;
+            if (!TryGetOffsetGrabTarget(slotIndex, slot, out Vector3 target, out _)) return false;
             int instCount = PopulateGrabInstanceViewsScratch(computeNearest: true, target);
-            return TryCommitGrabPick(slotIndex, slot, instCount);
+            if (!TryCommitGrabPick(slotIndex, slot, instCount)) return false;
+            EvaluateGrabClothHint(slotIndex, slot, target);
+            return true;
         }
 
-        /// <summary>ローカルオフセットを加えた掴み位置を求める。オフセットは向きの基準に合わせて回転させる。</summary>
-        private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target)
+        /// <summary>ローカルオフセットを加えた掴み位置と、その向きの基準を求める。オフセットは向きの基準に合わせて回転させる。</summary>
+        private bool TryGetOffsetGrabTarget(int slotIndex, SkirtGrabSlotConfig slot, out Vector3 target, out Transform basis)
         {
-            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out Transform basis)) return false;
+            if (!TryGetGrabTarget(slotIndex, slot, slot.TargetType, out target, out basis)) return false;
             if (slot.LocalOffset != null)
             {
                 Vector3 offset = slot.LocalOffset.ToVector3();
@@ -2765,7 +2468,7 @@ namespace SPCRSkirt.Core
                     return false;
                 }
 
-                if (_liveGrabNeedsPick[slot])
+                if (IsGrabRePickPending(slot, cfg.ChainIndex))
                 {
                     _grabUnresolvedReasons[slot] = SkirtGrabUnresolvedReason.MergedOrSplitRePickRequired;
                     return false;
@@ -2778,25 +2481,9 @@ namespace SPCRSkirt.Core
                 bool shouldCacheGroup;
                 int primaryInstance;
                 SkirtGrabUnresolvedReason reason;
-                bool resolved = SkirtGrabMath.TryResolveManualGrabSlot(
-                    cfg.TargetGroupId,
-                    _grabResolvedGroupId[slot],
-                    cfg.ChainIndex,
-                    cfg.PickChainIndex,
-                    cfg.DepthRatio,
-                    cfg.PickDepthRatio,
-                    cfg.PickOriginSlotKey,
-                    _grabAnchorViewsScratch,
-                    anchorCount,
-                    _grabInstanceViewsScratch,
-                    instCount,
-                    _grabResolvedChainsScratch,
-                    _grabResolvedDepthsScratch,
-                    out resolvedGroupId,
-                    out shouldCacheGroup,
-                    out primaryInstance,
-                    out reason,
-                    activeInstance);
+                bool resolved = TryMapManualGrabChain(slot, cfg, cfg.ChainIndex, instCount, anchorCount, activeInstance,
+                    _grabResolvedChainsScratch, _grabResolvedDepthsScratch,
+                    out resolvedGroupId, out shouldCacheGroup, out primaryInstance, out reason);
 
                 if (!resolved || primaryInstance < 0 || primaryInstance >= instCount)
                 {
@@ -3091,9 +2778,33 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>1 フレーム分の更新。予約された再構築と表示時まで延期した再構築を処理した後、Grab・コライダーの更新、または停止中の再アーム解除を行う。</summary>
+        /// <summary>診断の記録中に、全インスタンスの L1 と L2 の経過時間をフレーム単位で突き合わせて確定する。</summary>
+        /// <param name="session">フレーム開始時に控えたセッション番号。</param>
+        /// <param name="frame">確定するフレーム番号。</param>
+        /// <param name="warmingUp">L1 / L2 共通のウォームアップ中か。</param>
+        internal static void CommitAllLayerClocks(int session, int frame, bool warmingUp)
+        {
+            for (int i = AllControllers.Count - 1; i >= 0; --i)
+            {
+                var ctrl = AllControllers[i];
+                if (ctrl == null) continue;
+                for (int j = 0; j < ctrl._instances.Count; ++j)
+                {
+                    var inst = ctrl._instances[j];
+                    if (inst != null && inst.Controller != null)
+                        inst.Controller.CommitLayerClock(session, frame, warmingUp);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 1 フレーム分の更新。Timeline の要求を確定し、予約された再構築と表示時まで延期した再構築を処理した後、
+        /// Timeline の上書き・Grab・コライダーの更新、または停止中の再アーム解除を行う。
+        /// </summary>
         internal void TickLateUpdate()
         {
+            ConfirmTimelineRequests();
+
             if (_rebuildPending)
             {
                 if (_rebuildDelayFrames > 0)
@@ -3130,6 +2841,7 @@ namespace SPCRSkirt.Core
                     TrackParentBoneEdits();
                 }
 
+                ApplyTimelineToInstances();
                 UpdateGrabTargets();
 
                 // プール側のジオメトリ計算とプロキシ Transform 更新はキャラあたり 1 回だけ行う。
@@ -3159,7 +2871,11 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>予約枠の不足で保留していたメッシュ複製を、空きができた時点で優先度順に再試行する。Weight Cleanup の保留があれば全インスタンスを作り直す。</summary>
+        /// <summary>
+        /// 予約枠の不足で保留していたメッシュ複製を、空きができた時点で優先度順に再試行する。
+        /// Weight Cleanup の保留があれば、確定済みの強度で全インスタンスを作り直す。
+        /// 強度を編集中のグループは、強度が確定するまで L2 の新規構築を待つ。
+        /// </summary>
         private void RetryPendingMeshReservationsIfSlotAvailable()
         {
             bool anyWeightRetry = false;
@@ -3200,6 +2916,7 @@ namespace SPCRSkirt.Core
                     var inst = _instances[i];
                     if (inst != null && inst.DeformerPriority == priority && inst.HasPendingMeshReservationRetry)
                     {
+                        if (IsCleanupStrengthEditing(inst)) continue;
                         if (!SkirtMeshCloneLease.HasFreeSlot) return;
                         inst.RebuildDeformersCore();
                     }
@@ -3255,8 +2972,23 @@ namespace SPCRSkirt.Core
             _bodyShapeCheckCounter = 0;
         }
 
+        /// <summary>体型変化の監視対象になる素体ボーンを集める。素体がなければ空のリストを返す。</summary>
+        private List<Transform> CollectBodyShapeBones()
+        {
+            var bones = new List<Transform>(WatchedBodyShapeBoneNames.Count);
+            if (ChaControl == null || ChaControl.objBodyBone == null) return bones;
+            var transforms = ChaControl.objBodyBone.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < transforms.Length; i++)
+            {
+                var tr = transforms[i];
+                if (tr != null && WatchedBodyShapeBoneNames.Contains(tr.name)) bones.Add(tr);
+            }
+            return bones;
+        }
+
         /// <summary>スカートの親ボーンと体型ボーンを監視対象にし、現在のスケールと位置を基準値として記録する。</summary>
-        private void InitializeBoneWatchers()
+        /// <param name="bodyShapeBones">収集済みの体型ボーン。null の場合は収集し直す。</param>
+        private void InitializeBoneWatchers(List<Transform> bodyShapeBones = null)
         {
             ClearBoneWatchers();
             if (_instances.Count == 0 || ChaControl == null) return;
@@ -3279,18 +3011,7 @@ namespace SPCRSkirt.Core
                 }
             }
 
-            if (ChaControl.objBodyBone != null)
-            {
-                var transforms = ChaControl.objBodyBone.GetComponentsInChildren<Transform>(true);
-                for (int i = 0; i < transforms.Length; i++)
-                {
-                    var tr = transforms[i];
-                    if (tr != null && WatchedBodyShapeBoneNames.Contains(tr.name))
-                    {
-                        _watchedBodyShapeBones.Add(tr);
-                    }
-                }
-            }
+            _watchedBodyShapeBones.AddRange(bodyShapeBones ?? CollectBodyShapeBones());
 
             if (_watchedBodyShapeBones.Count > 0)
             {
@@ -3663,7 +3384,8 @@ namespace SPCRSkirt.Core
             SkirtMeshCloneLease.PurgeRetiredClonesIfSafe("OnDestroy");
             _initialBonePoseCache.Clear();
             _cachedGrabBodyBoneRoot = null;
-            _pendingLiveGrabSnapshots = null;
+            _timelineOverrides.ClearAll();
+            DiscardLiveGrabSnapshots();
             _suppressLiveGrabRemapOnNextRebuild = false;
             _rebuildDeferredUntilVisible = false;
             base.OnDestroy();
@@ -3672,6 +3394,7 @@ namespace SPCRSkirt.Core
         /// <summary>
         /// 衣装の ExtData から設定を読み込み、孤立した外部 Grab 参照を無効化する。
         /// 読み取れない場合は理由を警告して既定設定を使う。元の ExtData はここでは変更しない。
+        /// どちらの場合も設定が別の衣装のものに替わるため、Timeline の上書きを消去する。
         /// </summary>
         private void LoadConfigFromClothesExtData()
         {
@@ -3687,6 +3410,7 @@ namespace SPCRSkirt.Core
                     {
                         loaded.SanitizeOrphanExternalGrabTargets();
                         Config = loaded;
+                        ClearTimelineOverrides();
                         _hasModifiedData = true;
                         return;
                     }
@@ -3699,6 +3423,7 @@ namespace SPCRSkirt.Core
             }
 
             Config = new SPCRSkirtConfig();
+            ClearTimelineOverrides();
             _hasModifiedData = false;
         }
 

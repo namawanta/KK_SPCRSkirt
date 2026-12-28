@@ -15,10 +15,12 @@ namespace SPCRSkirt
 {
     internal static class SpcrSkirtPlugin
     {
+        internal const string GUID = "spcr.skirt";
         internal static readonly TestLog Log = new TestLog();
         internal sealed class TestLog
         {
             internal int Warnings;
+            internal void LogInfo(string message) { }
             internal void LogWarning(string message) { Warnings++; }
             internal void LogError(string message) { throw new Exception(message); }
         }
@@ -47,8 +49,51 @@ namespace HarmonyLib
 {
     internal static class AccessTools
     {
+        internal static Type TypeByName(string name) => name == "Timeline.Timeline" ? typeof(FakeStudioTimeline) : null;
         internal static MethodInfo Method(Type type, string name, Type[] parameters, Type[] generics)
             => type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Static).MakeGenericMethod(generics);
+    }
+
+    internal sealed class HarmonyMethod
+    {
+        internal readonly MethodInfo Method;
+        internal HarmonyMethod(Type type, string name)
+        {
+            Method = type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static) ?? throw new MissingMethodException(name);
+        }
+    }
+
+    /// <summary>Records patches and reproduces the prefix / postfix / finalizer order and the shared __state of Harmony 2.</summary>
+    internal sealed class Harmony
+    {
+        internal sealed class Patched { internal MethodInfo Prefix, Postfix, Finalizer; }
+        internal static readonly Dictionary<string, Patched> Patches = new Dictionary<string, Patched>();
+        internal static bool Active = true;
+
+        internal Harmony(string id) { }
+
+        internal void Patch(MethodBase original, HarmonyMethod prefix = null, HarmonyMethod postfix = null,
+            HarmonyMethod transpiler = null, HarmonyMethod finalizer = null)
+        {
+            Patches.Add(original.Name, new Patched { Prefix = prefix.Method, Postfix = postfix.Method, Finalizer = finalizer.Method });
+        }
+
+        internal static void Run(Type type, object self, string name, object[] args)
+        {
+            var body = type.GetMethod(name, BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static | BindingFlags.Instance);
+            Patches.TryGetValue(name, out Patched p);
+            var state = new object[1];
+            try
+            {
+                if (p != null && Active) p.Prefix.Invoke(null, state);
+                body.Invoke(body.IsStatic ? null : self, args);
+                if (p != null && Active) p.Postfix.Invoke(null, state);
+            }
+            finally
+            {
+                if (p != null && Active) p.Finalizer.Invoke(null, state);
+            }
+        }
     }
 
     internal sealed class Traverse

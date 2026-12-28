@@ -57,7 +57,14 @@ namespace SPCR
         internal bool HasActiveCollidersCreated => _owned.ActiveColliders.IsCreated;
         internal int ActiveCollidersPhysicalLength => _owned.ActiveColliders.Length;
         internal int OwnedColliderCount => _owned.ColliderCount;
+        internal float LastSettleTime => _lastSettleTime;
+        internal int SettleCount => _settleCount;
+        internal float FakeWaveCounter => _FakeWaveCounter;
+        internal int PoseSnapBaselineCount => _snapBaseColliders.Length;
         internal bool HasPointsCreated => _owned.PointsRW.IsCreated;
+        internal Vector3 PointGravity(int index) => _owned.PointsR[index].Gravity;
+        internal float PointTension(int index) => _owned.PointsR[index].HorizontalTension;
+        internal float PointCompression(int index) => _owned.PointsR[index].HorizontalCompression;
 
         internal void ResetOutputsToRest(Vector3[] rest)
         {

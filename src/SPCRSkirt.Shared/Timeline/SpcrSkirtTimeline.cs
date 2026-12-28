@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Xml;
-using SPCRSkirt.Config;
 using SPCRSkirt.Core;
 using SPCRSkirt.Localization;
 using KKAPI.Utilities;
@@ -109,13 +108,49 @@ namespace SPCRSkirt.Timeline
         private static readonly Dictionary<OCIChar, SpcrSkirtCharaController> _controllerCache =
             new Dictionary<OCIChar, SpcrSkirtCharaController>(8);
 
+        private static readonly SkirtTimelineClock _playbackClock = new SkirtTimelineClock();
+
         /// <summary>Timeline を利用でき、補間モデルの登録に成功したか。</summary>
         public static bool IsAvailable { get; private set; }
 
         /// <summary>選択中の送信対象。未選択なら null。</summary>
         public static SelectedTargetInfo SelectedTarget { get { return _selectedTarget; } }
 
-        /// <summary>Timeline が利用できる場合に補間モデルを登録する。2 回目以降の呼び出しでは何もしない。</summary>
+        /// <summary>
+        /// Timeline の再生状態を返す。Timeline が未導入、または時計を取得できない場合は <see cref="TimelinePlaybackState.Unknown"/>。
+        /// Seek の処理中に Timeline が一時的に立てる「再生中」は見せず、操作前の状態を返す。
+        /// </summary>
+        internal static TimelinePlaybackState GetPlaybackState()
+        {
+            return _operations.ResolveState(_playbackClock.ReadState());
+        }
+
+        /// <summary>
+        /// Timeline の再生状態・再生時刻（秒）・長さ（秒）を、Seek 中の一時的な状態も含めてそのまま返す。
+        /// 状態か時刻を取得できない場合は <see cref="TimelinePlaybackState.Unknown"/> と 0。長さだけを取得できない場合は、長さだけを 0 とする。
+        /// </summary>
+        internal static TimelinePlaybackState ReadPlaybackClock(out float playbackTime, out float duration)
+        {
+            TimelinePlaybackState state = _playbackClock.Read(out playbackTime);
+            duration = state == TimelinePlaybackState.Unknown ? 0f : _playbackClock.ReadDuration();
+            return state;
+        }
+
+        /// <summary>診断ダンプに表示する、再生時計・長さ・操作フックの取得状況。</summary>
+        internal static string PlaybackClockStatus
+        {
+            get
+            {
+                string clock = _playbackClock.IsReady ? "ready" : "unavailable(" + (_playbackClock.Error ?? "Timeline not registered") + ")";
+                return clock + (_playbackClock.DurationError == null ? "" : " duration=unavailable(" + _playbackClock.DurationError + ")") +
+                    " hooks=" + _operationHookStatus;
+            }
+        }
+
+        /// <summary>
+        /// Timeline が利用できる場合に補間モデルを登録し、続けて再生時計と操作の観測フックを準備する。2 回目以降の呼び出しでは何もしない。
+        /// 再生時計やフックの準備に失敗しても、モデルの登録は維持する。
+        /// </summary>
         public static void Initialize()
         {
             if (_initialized) return;
@@ -133,7 +168,12 @@ namespace SPCRSkirt.Timeline
             {
                 IsAvailable = false;
                 SpcrSkirtPlugin.Log?.LogWarning("[Timeline] Failed to initialize: " + ex.Message);
+                return;
             }
+
+            if (!_playbackClock.Prepare(() => HarmonyLib.AccessTools.TypeByName("Timeline.Timeline")))
+                SpcrSkirtPlugin.Log?.LogWarning("[Timeline] Playback clock unavailable: " + _playbackClock.Error);
+            InstallOperationHooks();
         }
 
         /// <summary>
@@ -197,13 +237,18 @@ namespace SPCRSkirt.Timeline
             }
         }
 
-        /// <summary>シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュを破棄する。</summary>
-        public static void OnSceneChanged()
+        /// <summary>
+        /// シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュ、再生時刻の比較基準を破棄する。
+        /// 診断の有無に関係なく、インポート以外ではシーン世代も進め、前のシーンの未処理の操作を失効させる。
+        /// </summary>
+        /// <param name="keepOperations">既存キャラが残るインポートのため、未処理の操作とシーン世代を維持するか。</param>
+        public static void OnSceneChanged(bool keepOperations = false)
         {
             _selectedTarget = null;
             _lastCachedOci = null;
             _lastCachedController = null;
             _controllerCache.Clear();
+            _operations.BeginScene(keepOperations);
             if (!IsAvailable) return;
             try
             {
@@ -232,7 +277,10 @@ namespace SPCRSkirt.Timeline
 
         /// <summary>
         /// 値の型ごとに補間モデルを登録する。
-        /// bool は補間せずに左のキーの値を使い、int は線形補間した結果を四捨五入する。float と Vector3 は線形補間する。
+        /// bool と int は補間せず、常に左のキーの値を使う。float と Vector3 は線形補間する。
+        /// 補間の割合はカーブの評価後の値で 1 を超えることもあるため、bool と int の切り替えの判定には使わない。
+        /// キー時刻に達すると、Timeline 側が新しい左のキーの値を渡す。
+        /// 補間の通知では値の記録だけを行い、反映は各コントローラーの更新処理に任せる。
         /// </summary>
         private static void RegisterModels()
         {
@@ -257,7 +305,7 @@ namespace SPCRSkirt.Timeline
                 id: IdInt,
                 name: "SPCR Skirt Int",
                 interpolateBefore: (oci, parameter, leftValue, rightValue, factor) =>
-                    ApplyInt((OCIChar)oci, parameter, Mathf.RoundToInt(Mathf.LerpUnclamped(leftValue, rightValue, factor))),
+                    ApplyInt((OCIChar)oci, parameter, leftValue),
                 interpolateAfter: null,
                 isCompatibleWithTarget: oci => IsCompatible(oci, typeof(int)),
                 getValue: (oci, parameter) => GetInt((OCIChar)oci, parameter),
@@ -403,184 +451,56 @@ namespace SPCRSkirt.Timeline
             return ctrl;
         }
 
-        /// <summary>パラメータが指す Grab スロットの設定を返す。未構築なら設定を正規化して補い、番号が範囲外なら null を返す。</summary>
-        private static SkirtGrabSlotConfig GetGrabSlot(SpcrSkirtCharaController controller, SkirtTimelineParam parameter)
-        {
-            if (controller == null || parameter == null) return null;
-
-            var slots = controller.Config.GrabSlots;
-            if (slots == null)
-            {
-                controller.Config.EnsureGrabSlotsNormalized();
-                slots = controller.Config.GrabSlots;
-            }
-            if (slots == null || parameter.SlotIndex < 0 || parameter.SlotIndex >= slots.Count) return null;
-
-            var slot = slots[parameter.SlotIndex];
-            if (slot == null)
-            {
-                controller.Config.EnsureGrabSlotsNormalized();
-                slot = controller.Config.GrabSlots[parameter.SlotIndex];
-            }
-            return slot;
-        }
-
-        /// <summary>bool の値をキャラへ適用する。</summary>
+        /// <summary>bool の補間通知をキャラの上書き層へ記録する。</summary>
         private static void ApplyBool(OCIChar oci, SkirtTimelineParam parameter, bool value)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabEnabled:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                if (grabSlot != null) grabSlot.Enabled = value;
-                break;
-            case ParamDeformEnabled:
-                controller.TimelineSurfaceDeformEnabled = value;
-                break;
-            }
+            if (controller != null && parameter != null) controller.RecordTimelineBool(parameter, value);
         }
 
-        /// <summary>補間後の float の値をキャラへ適用する。Grab の値は 0〜1 に制限し、物理と Surface Deform の値はグループ単位で反映する。</summary>
+        /// <summary>float の補間通知をキャラの上書き層へ記録する。スロットキーはグループ ID として運用する（6.3 節）。</summary>
         private static void ApplyFloat(OCIChar oci, SkirtTimelineParam parameter, float value)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabWeight:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                if (grabSlot != null) grabSlot.Weight = Mathf.Clamp01(value);
-                break;
-            case ParamGrabDepth:
-                var depthSlot = GetGrabSlot(controller, parameter);
-                if (depthSlot != null) depthSlot.DepthRatio = Mathf.Clamp(value, 0.00f, 1.00f);
-                break;
-            case ParamPhysBlendRatio:
-            case ParamPhysHorizontalTension:
-            case ParamPhysHorizontalCompression:
-            case ParamPhysFakeWavePower:
-            case ParamPhysFakeWaveSpeed:
-            case ParamDeformMaxOffset:
-            case ParamDeformMargin:
-                // ISSUE-004: グループ単位で反映する。
-                // SlotKey はグループ ID として運用する（6.3 節）。
-                controller.ApplyTimelineGroupFloat(parameter.SlotKey, parameter.ParamId, value);
-                break;
-            }
+            if (controller != null && parameter != null) controller.RecordTimelineFloat(parameter, value);
         }
 
-        /// <summary>補間後の Vector3 の値をキャラへ適用する。Grab のオフセットは各軸 ±0.30 に制限し、風力と重力はグループ単位で反映する。</summary>
+        /// <summary>Vector3 の補間通知をキャラの上書き層へ記録する。スロットキーはグループ ID として運用する（6.3 節）。</summary>
         private static void ApplyVector3(OCIChar oci, SkirtTimelineParam parameter, Vector3 value)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabOffset:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                var offset = grabSlot != null ? grabSlot.LocalOffset : null;
-                if (offset != null)
-                {
-                    offset.X = Mathf.Clamp(value.x, -0.30f, 0.30f);
-                    offset.Y = Mathf.Clamp(value.y, -0.30f, 0.30f);
-                    offset.Z = Mathf.Clamp(value.z, -0.30f, 0.30f);
-                }
-                break;
-            case ParamPhysWind:
-            case ParamPhysGravity:
-                // ISSUE-004: グループ単位で反映する（6.3 節）。
-                controller.ApplyTimelineGroupVector(parameter.SlotKey, parameter.ParamId, value);
-                break;
-            }
+            if (controller != null && parameter != null) controller.RecordTimelineVector(parameter, value);
         }
 
-        /// <summary>現在の bool の値を読み出す。取得できなければ false。</summary>
+        /// <summary>現在の bool の値を、未反映の上書き値を優先して読み出す。取得できなければ false。</summary>
         private static bool GetBool(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return false;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabEnabled:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                return grabSlot != null && grabSlot.Enabled;
-            case ParamDeformEnabled:
-                return controller.Config.EnableSurfaceDeform;
-            }
-            return false;
+            return controller != null && parameter != null && controller.GetTimelineBool(parameter);
         }
 
-        /// <summary>現在の int の値を読み出す。対象の Grab スロットがなければ -1、コントローラやパラメータが無効なら 0。</summary>
+        /// <summary>
+        /// 現在の int の値を読み出す。対象の Grab スロットがなければ -1、コントローラやパラメータが無効なら 0。
+        /// 拒否が確定したチェーン番号は -2 として返し、無効な入力値が新しいキーへ登録されるのを防ぐ。
+        /// </summary>
         private static int GetInt(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return 0;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabChain:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                return grabSlot != null ? grabSlot.ChainIndex : -1;
-            }
-            return 0;
+            return controller != null && parameter != null ? controller.GetTimelineInt(parameter) : 0;
         }
 
-        /// <summary>現在の float の値を読み出す。物理と Surface Deform の値はグループ単位で取得する。</summary>
+        /// <summary>現在の float の値を、未反映の上書き値を優先して読み出す。取得できなければ 0。</summary>
         private static float GetFloat(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return 0f;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabWeight:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                return grabSlot != null ? grabSlot.Weight : 0f;
-            case ParamGrabDepth:
-                var depthSlot = GetGrabSlot(controller, parameter);
-                return depthSlot != null ? depthSlot.DepthRatio : 0.85f;
-            case ParamPhysBlendRatio:
-            case ParamPhysHorizontalTension:
-            case ParamPhysHorizontalCompression:
-            case ParamPhysFakeWavePower:
-            case ParamPhysFakeWaveSpeed:
-            case ParamDeformMaxOffset:
-            case ParamDeformMargin:
-                // ISSUE-004: グループ単位で読み出す（F3: 稼働インスタンスのランタイム実値を優先）。
-                float groupValue;
-                if (controller.TryGetTimelineGroupFloat(parameter.SlotKey, parameter.ParamId, out groupValue))
-                    return groupValue;
-                return 0f;
-            }
-            return 0f;
+            return controller != null && parameter != null ? controller.GetTimelineFloat(parameter) : 0f;
         }
 
-        /// <summary>現在の Vector3 の値を読み出す。取得できなければゼロベクトル。</summary>
+        /// <summary>現在の Vector3 の値を、未反映の上書き値を優先して読み出す。取得できなければゼロベクトル。</summary>
         private static Vector3 GetVector3(OCIChar oci, SkirtTimelineParam parameter)
         {
             var controller = GetController(oci);
-            if (controller == null || parameter == null) return Vector3.zero;
-
-            switch (parameter.ParamId)
-            {
-            case ParamGrabOffset:
-                var grabSlot = GetGrabSlot(controller, parameter);
-                return grabSlot != null && grabSlot.LocalOffset != null ? grabSlot.LocalOffset.ToVector3() : Vector3.zero;
-            case ParamPhysWind:
-            case ParamPhysGravity:
-                // ISSUE-004: グループ単位で読み出す（F3: 稼働インスタンスのランタイム実値を優先）。
-                Vector3 groupValue;
-                if (controller.TryGetTimelineGroupVector(parameter.SlotKey, parameter.ParamId, out groupValue))
-                    return groupValue;
-                return Vector3.zero;
-            }
-            return Vector3.zero;
+            return controller != null && parameter != null ? controller.GetTimelineVector(parameter) : Vector3.zero;
         }
 
         /// <summary>補間対象の表示名を、現在の言語で返す。</summary>

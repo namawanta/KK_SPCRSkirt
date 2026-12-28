@@ -178,6 +178,9 @@ internal static partial class Program
         public readonly SkirtMeshDeformer Solver = new SkirtMeshDeformer();
         public readonly SkinnedMeshRenderer Smr = new SkinnedMeshRenderer { TraceWeights = false };
         public readonly bool[] Active, Required;
+        /// <summary>L1 seconds handed to the synchronized Step path; null keeps the standalone path.</summary>
+        public float? L1Seconds;
+        public SPCRSkirtConfig Config => _cfg;
         private readonly SurfaceColliderInfo[] _cols = new SurfaceColliderInfo[4];
         private readonly SPCRSkirtConfig _cfg = new SPCRSkirtConfig {
             SurfaceDeformMargin = .003f, SurfaceDeformMaxOffset = .08f, SurfaceDeformReturnSpeed = 9f,
@@ -340,7 +343,8 @@ internal static partial class Program
                     Required[g] = !reset && Solver.Residual[g].SqrMagnitude > 1e-20f;
             }
             long start = System.Diagnostics.Stopwatch.GetTimestamp();
-            Solver.Step(_cols, count, 0, _cfg, 1f / 60f, reset);
+            if (L1Seconds.HasValue) Solver.Step(_cols, count, 0, _cfg, 1f / 60f, reset, true, L1Seconds.Value);
+            else Solver.Step(_cols, count, 0, _cfg, 1f / 60f, reset);
             long ticks = System.Diagnostics.Stopwatch.GetTimestamp() - start;
             if (oracle) Solver.AddRequired(Required);
             return ticks;

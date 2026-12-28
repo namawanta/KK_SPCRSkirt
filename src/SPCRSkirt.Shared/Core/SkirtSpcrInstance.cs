@@ -4,6 +4,7 @@ using System.Text;
 using SPCRSkirt.Collider;
 using SPCRSkirt.Config;
 using SPCRSkirt.Deform;
+using SPCRSkirt.Timeline;
 using SPCR;
 using UnityEngine;
 
@@ -27,6 +28,10 @@ namespace SPCRSkirt.Core
     {
         /// <summary>このインスタンスを構築した時点の衣装世代。SMR の複製メッシュ貸し出しを照合するために使う。</summary>
         internal int OutfitGeneration { get; set; }
+        /// <summary>所有キャラの Timeline の上書き値。設定を Controller へ反映するたびに合成する。null なら合成しない。</summary>
+        internal SkirtTimelineOverrideState TimelineOverrides { get; set; }
+        /// <summary>Rest 姿勢の採取時に基準値を保存する、キャラの体型ボーン。Build より前に設定する。</summary>
+        internal List<Transform> BodyShapeBones { get; set; }
         private bool _retryMeshReservation;
         private bool _retryWeightReservation;
         /// <summary>複製メッシュの予約枠不足により、L2 デフォーマの構築を再試行する必要があるか。</summary>
@@ -623,6 +628,7 @@ namespace SPCRSkirt.Core
 
             bool resolvedLoop = singleChain ? false : _effectiveConfig.ResolveIsLoop(group.AutoIsLoop);
             _effectiveConfig.ApplyTo(Controller, resolvedLoop, _groupConfig != null ? _groupConfig.MovableLimitRadius : -1f);
+            ComposeTimelineBeforeInit();
 
             // グループの実行順（0=Default / 1=AfterDefault）を反映する。
             if (_groupConfig != null && _groupConfig.ExecutionOrder == 1)
@@ -634,6 +640,7 @@ namespace SPCRSkirt.Core
                 Controller.ExecutionOrder = SPCRJointDynamicsController.eExecutionOrder.Default;
             }
 
+            AssignRestBaselineBones();
             Controller.UpdateJointConnection();
             if (Controller.PointTbl != null)
             {
@@ -766,18 +773,11 @@ namespace SPCRSkirt.Core
             RebuildDeformers(_chaControl, _group, _effectiveConfig);
         }
 
-        /// <summary>所属グループの Weight Cleanup 強度を返す。グループがない場合は 0。</summary>
-        public float GetWeightCleanupStrength(SPCRSkirtConfig config)
-        {
-            var gc = config != null ? config.FindGroup(PhysicsGroupId) : null;
-            return gc != null ? gc.WeightCleanupStrength : 0f;
-        }
-
         /// <summary>Weight Cleanup の再適用が必要か。未適用、予約枠不足による保留、強度の変更のいずれかで true。</summary>
-        public bool HasPendingWeightCleanupChange(SPCRSkirtConfig config)
+        /// <param name="next">所属グループの確定済みの強度。</param>
+        public bool HasPendingWeightCleanupChange(float next)
         {
             if (_tornDown) return false;
-            float next = GetWeightCleanupStrength(config);
             if (float.IsNaN(_appliedWeightCleanupStrength) || _retryWeightReservation) return true;
             return GctValueGate.FloatChanged(_appliedWeightCleanupStrength, next);
         }
@@ -1475,6 +1475,7 @@ namespace SPCRSkirt.Core
             if (!surfaceDeformEnabled)
             {
                 DisposeDeformers();
+                _retryMeshReservation = false;
                 return;
             }
 
@@ -1544,6 +1545,8 @@ namespace SPCRSkirt.Core
         /// N5 反映: <c>EnableSurfaceDeform</c> は
         /// <c>baseConfig.EnableSurfaceDeform &amp;&amp; group.EnableSurfaceDeform</c> の AND で確定させる。
         /// この確定値が、構築・設定同期・FK 復帰の全デフォーマゲートへ一貫して反映される。
+        ///
+        /// 実行時の値を書き込んでも保存元の設定を汚さないよう、常に独立した複製を返す。
         /// </summary>
         private static SPCRSkirtConfig ResolveEffectiveConfig(SPCRSkirtConfig baseConfig, string groupId)
         {
@@ -1552,8 +1555,8 @@ namespace SPCRSkirt.Core
             var group = baseConfig.FindGroup(groupId);
             if (group == null)
             {
-                // グループ未定義（既定グループ等）はキャラ共通物理をそのまま使う。
-                return baseConfig;
+                // グループ未定義（既定グループ等）はキャラ共通物理の複製を使う。
+                return baseConfig.ClonePhysicsSnapshot();
             }
 
             SPCRSkirtConfig source = PresetManager.Resolve(group, baseConfig);
@@ -2162,6 +2165,146 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>数値項目の実行時の値を読み出す。未構築などで取得できない場合は false。</summary>
+        internal bool TryGetRuntimeField(SkirtTimelineField field, out float x, out float y, out float z)
+        {
+            x = y = z = 0f;
+            if (_tornDown || Controller == null) return false;
+            switch (field)
+            {
+            case SkirtTimelineField.BlendRatio: x = Controller._BlendRatio; return true;
+            case SkirtTimelineField.HorizontalTension: x = Controller._HorizontalTension; return true;
+            case SkirtTimelineField.HorizontalCompression: x = Controller._HorizontalCompression; return true;
+            case SkirtTimelineField.FakeWavePower: x = Controller._FakeWavePower; return true;
+            case SkirtTimelineField.FakeWaveSpeed: x = Controller._FakeWaveSpeed; return true;
+            case SkirtTimelineField.Wind:
+                var wind = Controller._WindForce;
+                x = wind.x; y = wind.y; z = wind.z;
+                return true;
+            case SkirtTimelineField.Gravity:
+                var gravity = Controller._Gravity;
+                x = gravity.x; y = gravity.y; z = gravity.z;
+                return true;
+            case SkirtTimelineField.DeformMargin:
+                if (_effectiveConfig == null) return false;
+                x = _effectiveConfig.SurfaceDeformMargin;
+                return true;
+            case SkirtTimelineField.DeformMaxOffset:
+                if (_effectiveConfig == null) return false;
+                x = _effectiveConfig.SurfaceDeformMaxOffset;
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>数値項目の実行時の値を、設定を書き換えずに変更する。値の制限は項目ごとの変更処理に従う。</summary>
+        /// <param name="field">変更する項目。</param>
+        /// <param name="x">スカラー値、または X 成分。</param>
+        /// <param name="y">Y 成分。</param>
+        /// <param name="z">Z 成分。</param>
+        internal void SetRuntimeField(SkirtTimelineField field, float x, float y, float z)
+        {
+            switch (field)
+            {
+            case SkirtTimelineField.BlendRatio: SetRuntimeBlendRatio(x); break;
+            case SkirtTimelineField.HorizontalTension: SetHorizontalTensionInPlace(x); break;
+            case SkirtTimelineField.HorizontalCompression: SetHorizontalCompressionInPlace(x); break;
+            case SkirtTimelineField.FakeWavePower: SetFakeWavePowerInPlace(x); break;
+            case SkirtTimelineField.FakeWaveSpeed: SetFakeWaveSpeedInPlace(x); break;
+            case SkirtTimelineField.Wind: SetRuntimeWind(new Vector3(x, y, z)); break;
+            case SkirtTimelineField.Gravity: SetRuntimeGravity(new Vector3(x, y, z)); break;
+            case SkirtTimelineField.DeformMargin: SetSurfaceDeformMarginInPlace(x); break;
+            case SkirtTimelineField.DeformMaxOffset: SetSurfaceDeformMaxOffsetInPlace(x); break;
+            }
+        }
+
+        /// <summary>指定した項目の Timeline の上書き値を、稼働中の L1 と L2 へ反映する。</summary>
+        /// <param name="fields"><see cref="SkirtTimelineField"/> のマスク。</param>
+        internal void ApplyTimelineFields(int fields)
+        {
+            if (fields == 0 || TimelineOverrides == null) return;
+            for (int f = 0; f < SkirtTimelineOverrideState.FieldCount; f++)
+            {
+                if ((fields & (1 << f)) != 0 &&
+                    TimelineOverrides.TryGetField(PhysicsGroupId, (SkirtTimelineField)f, out float x, out float y, out float z))
+                {
+                    SetRuntimeField((SkirtTimelineField)f, x, y, z);
+                }
+            }
+        }
+
+        /// <summary>
+        /// ジョブの初期化前に、Timeline の上書き値を Controller のフィールドと実効設定へ直接合成する。
+        /// 初期化がこれらのフィールドを読み取るため、ジョブへの反映は行わない。
+        /// </summary>
+        private void ComposeTimelineBeforeInit()
+        {
+            int fields = TimelineOverrides != null ? TimelineOverrides.GetActiveFields(PhysicsGroupId) : 0;
+            for (int f = 0; fields != 0 && f < SkirtTimelineOverrideState.FieldCount; f++)
+            {
+                if (!TimelineOverrides.TryGetField(PhysicsGroupId, (SkirtTimelineField)f, out float x, out float y, out float z)) continue;
+                switch ((SkirtTimelineField)f)
+                {
+                case SkirtTimelineField.BlendRatio: Controller._BlendRatio = x; break;
+                case SkirtTimelineField.HorizontalTension: Controller._HorizontalTension = x; break;
+                case SkirtTimelineField.HorizontalCompression: Controller._HorizontalCompression = x; break;
+                case SkirtTimelineField.FakeWavePower: Controller._FakeWavePower = x; break;
+                case SkirtTimelineField.FakeWaveSpeed: Controller._FakeWaveSpeed = x; break;
+                case SkirtTimelineField.Wind: Controller._WindForce = new Vector3(x, y, z); break;
+                case SkirtTimelineField.Gravity: Controller._Gravity = new Vector3(x, y, z); break;
+                case SkirtTimelineField.DeformMargin: _effectiveConfig.SurfaceDeformMargin = x; break;
+                case SkirtTimelineField.DeformMaxOffset: _effectiveConfig.SurfaceDeformMaxOffset = x; break;
+                }
+            }
+        }
+
+        /// <summary>
+        /// 稼働中の設定の再反映に続けて、Timeline の上書き値を合成する。
+        /// 設定の反映で Controller のフィールドだけが先に変わっているため、ジョブが持つ重力と剛性は
+        /// フィールドとの同値判定を通さず、必ずジョブへ書き込む。
+        /// </summary>
+        private void ComposeTimelineWhileRunning()
+        {
+            int fields = TimelineOverrides != null ? TimelineOverrides.GetActiveFields(PhysicsGroupId) : 0;
+            for (int f = 0; fields != 0 && f < SkirtTimelineOverrideState.FieldCount; f++)
+            {
+                var field = (SkirtTimelineField)f;
+                if (!TimelineOverrides.TryGetField(PhysicsGroupId, field, out float x, out float y, out float z)) continue;
+                switch (field)
+                {
+                case SkirtTimelineField.Gravity: Controller.SetGravityInPlace(new Vector3(x, y, z)); break;
+                case SkirtTimelineField.HorizontalTension: Controller.SetHorizontalTensionInPlace(x); break;
+                case SkirtTimelineField.HorizontalCompression: Controller.SetHorizontalCompressionInPlace(x); break;
+                default: SetRuntimeField(field, x, y, z); break;
+                }
+            }
+        }
+
+        /// <summary>キャラ共通の L2 の有効状態が、この実体へ適用済みの値と異なるか。</summary>
+        internal bool NeedsSurfaceDeformGate(bool enabled)
+        {
+            return !_tornDown && Controller != null && _effectiveConfig != null && _baseEnableSurfaceDeform != enabled;
+        }
+
+        /// <summary>
+        /// キャラ共通の L2 の有効状態だけを切り替え、デフォーマを解放または構築する。
+        /// グループ側の有効状態は、再構築待ちの未適用の設定ではなく適用済みの値を使う。コライダー同期は呼び出し側が行う。
+        /// </summary>
+        internal void SetSurfaceDeformGateInPlace(bool enabled)
+        {
+            if (!NeedsSurfaceDeformGate(enabled)) return;
+            _baseEnableSurfaceDeform = enabled;
+            if (_groupConfig == null) _appliedGroupEnableSurfaceDeform = enabled;
+            _effectiveConfig.EnableSurfaceDeform = enabled && _appliedGroupEnableSurfaceDeform;
+            SyncDeformerConfig(_effectiveConfig);
+        }
+
+        /// <summary>FK による一時停止中に、復帰時の設定の再反映を要求する。停止中でなければ何もしない。</summary>
+        internal void RequestFkResumeConfig()
+        {
+            if (!_tornDown && _pausedForFk) _hasPendingFkConfig = true;
+        }
+
         /// <summary>実際に稼働できる L2 デフォーマが 1 件以上あるか。</summary>
         public bool HasAnyOperationalDeformer()
         {
@@ -2275,6 +2418,52 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// Rest 姿勢の採取時に基準値を保存するボーンとして、スカートの親ボーンと体型ボーンを物理へ渡す。
+        /// 体型ボーンがない場合は、鮮度を確認できないため基準なしとする。
+        /// </summary>
+        private void AssignRestBaselineBones()
+        {
+            if (BodyShapeBones == null || BodyShapeBones.Count == 0)
+            {
+                Controller.SetRestBaselineBones(null);
+                return;
+            }
+            var bones = new List<Transform>();
+            var seen = new HashSet<Transform>();
+            CollectWatchedParentBones(bones, seen);
+            for (int i = 0; i < BodyShapeBones.Count; i++)
+                if (BodyShapeBones[i] != null && seen.Add(BodyShapeBones[i])) bones.Add(BodyShapeBones[i]);
+            Controller.SetRestBaselineBones(bones.ToArray());
+        }
+
+        /// <summary>拘束の基準長を採取した回数（Rest 世代）。物理がなければ 0。</summary>
+        internal int RestGeneration => !_tornDown && Controller != null ? Controller.RestGeneration : 0;
+
+        /// <summary>チェーンが環状につながっているか（実際の横拘束の構成に基づく）。</summary>
+        internal bool IsGrabChainLoop => Controller != null && Controller._IsLoopRootPoints;
+
+        /// <summary>現在の拘束長が、採取時の親・体型のまま使えるかを判定する。</summary>
+        internal SkirtRestFreshness EvaluateRestFreshness()
+        {
+            return !_tornDown && Controller != null ? Controller.EvaluateRestFreshness() : SkirtRestFreshness.Unknown;
+        }
+
+        /// <summary>有効な構造辺と固定ポイントを布長グラフへ書き込む。</summary>
+        /// <param name="graph">書き込み先。以前の内容は消去される。</param>
+        /// <param name="maxReachScale">縦方向の最大到達倍率。</param>
+        /// <returns>物理が構築済みで、書き込めた場合は true。</returns>
+        internal bool TryFillClothPathGraph(SkirtClothPathGraph graph, float maxReachScale)
+        {
+            return !_tornDown && Controller != null && Controller.TryFillClothPathGraph(graph, maxReachScale);
+        }
+
+        /// <summary>ポイントの現在のワールド位置を返す。番号は構築済みの範囲内であること。</summary>
+        internal Vector3 GetGrabPointPosition(int pointIndex)
+        {
+            return Controller.PointTbl[pointIndex].transform.position;
+        }
+
         /// <summary>変化を監視するボーンとして、基準ボーン、チェーンの根、根から最大 6 階層上までの親を収集する。基準ボーンに達したらそこで止める。</summary>
         /// <param name="target">収集先。</param>
         /// <param name="seen">重複を防ぐための収集済み集合。複数インスタンスで共有できる。</param>
@@ -2364,7 +2553,8 @@ namespace SPCRSkirt.Core
                 sb.AppendLine($"      Manager: Last={manager.LastFrameMs:F3}ms Avg={manager.AvgFrameMs:F3}ms Registered={manager.RegisteredCount}" +
                               $" SceneCols={manager.SceneColliderCount} Outer={manager.SceneOuterPusherCount} StudioCols={manager.StudioColliderCount}" +
                               $" ActiveVerts={manager.ActiveVertexCount} Rest={manager.StateRestCount} Active={manager.StateActiveCount}" +
-                              $" Settled={manager.StateSettledCount} Susp={manager.StateSuspendedCount}");
+                              $" Settled={manager.StateSettledCount} Susp={manager.StateSuspendedCount}" +
+                              $" L1ClockMissing={manager.L1ClockMissingCount}");
             }
 
             var l2 = SkirtLayer2Diagnostics.Recorder;
@@ -2423,6 +2613,7 @@ namespace SPCRSkirt.Core
                 Controller._IsComputeBendingHorizontal != cfg.IsComputeBendingHorizontal;
 
             cfg.ApplyTo(Controller, resolvedLoop, _groupConfig != null ? _groupConfig.MovableLimitRadius : -1f);
+            ComposeTimelineWhileRunning();
             Controller.ExecutionOrder = _groupConfig != null && _groupConfig.ExecutionOrder == 1
                 ? SPCRJointDynamicsController.eExecutionOrder.AfterDefault
                 : SPCRJointDynamicsController.eExecutionOrder.Default;

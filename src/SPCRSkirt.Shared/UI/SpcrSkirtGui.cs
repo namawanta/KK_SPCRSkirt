@@ -160,6 +160,9 @@ namespace SPCRSkirt.UI
         private bool _colGlobalExpanded = true;
         private readonly Dictionary<string, bool> _colPartExpanded = new Dictionary<string, bool>(StringComparer.Ordinal);
         private readonly bool[] _grabSlotExpanded = { true, false, false, false };
+        // 布長ヒントの整形済み文字列。通し番号が変わるか、言語が切り替わったときだけ作り直す。
+        private readonly string[] _grabClothHintTexts = new string[SPCRSkirtConfig.MaxGrabSlots];
+        private readonly int[] _grabClothHintTextSerials = new int[SPCRSkirtConfig.MaxGrabSlots];
 
         // ---- Skirt Grab Phase 2: 外部ターゲット [Pick Object] 待機・4 ウィンドウ共通ロック・Pick 直後スティッキー ----
         private static SpcrSkirtGui _activeInstance;
@@ -197,6 +200,7 @@ namespace SPCRSkirt.UI
         /// <summary>言語の変更時に、入力欄・ドロップダウン・ステータス表示を初期化し、Timeline 側へも通知する。</summary>
         private void OnLanguageChanged()
         {
+            Array.Clear(_grabClothHintTextSerials, 0, _grabClothHintTextSerials.Length);
             _numericBuffers.Clear();
             _dropdown.Close();
             _statusMessage = string.Empty;
@@ -247,6 +251,7 @@ namespace SPCRSkirt.UI
             _weightCleanupConfig = null;
             if (pending != null && pending.Outfit.CanFlush(_weightCleanupGeneration, original, pending.Config))
             {
+                pending.ConfirmWeightCleanupStrengths();
                 pending.ApplyParametersInPlace(false);
             }
         }
@@ -1628,6 +1633,7 @@ namespace SPCRSkirt.UI
         /// <param name="changed">設定の確定が必要な変更があった場合に true になる。</param>
         /// <param name="rebuildNeeded">物理の再構築が必要な変更があった場合に true になる。</param>
         /// <param name="sectionRequiresRebuild">貼り付け・リセットの後に、物理の再構築が必要なセクションか。</param>
+        /// <param name="timelineGroupId">Timeline の物理項目の対象グループ。グループに属さないセクションでは null。</param>
         private void DrawSectionCard(
             string sectionId,
             string title,
@@ -1637,8 +1643,12 @@ namespace SPCRSkirt.UI
             Func<bool> drawBody,
             ref bool changed,
             ref bool rebuildNeeded,
-            bool sectionRequiresRebuild = false)
+            bool sectionRequiresRebuild = false,
+            string timelineGroupId = null)
         {
+            var timelineTarget = _lastTarget;
+            int timelineFields = GetSectionTimelineFields(sectionId);
+            bool includeDeformEnabled = sectionId == "SurfaceDeform";
             GUILayout.BeginVertical(_theme.CardStyle);
 
             GUILayout.BeginHorizontal();
@@ -1646,6 +1656,7 @@ namespace SPCRSkirt.UI
             if (GUILayout.Button("C", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(19f)))
             {
                 _sectionClipboard = targetCfg.ClonePhysicsSnapshot();
+                timelineTarget?.WriteTimelineDisplayValues(_sectionClipboard, timelineGroupId, timelineFields);
                 _sectionClipboardId = sectionId;
                 _statusMessage = Loc.F("status.sectionCopied", "Copied section '{0}'.", title);
             }
@@ -1654,7 +1665,7 @@ namespace SPCRSkirt.UI
             GUI.enabled = canPaste;
             if (GUILayout.Button("P", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(19f)) && canPaste)
             {
-                copySection(_sectionClipboard, targetCfg);
+                PasteSection(timelineTarget, _sectionClipboard, targetCfg, timelineGroupId, timelineFields, includeDeformEnabled, copySection);
                 if (string.Equals(sectionId, "Detection", StringComparison.Ordinal))
                 {
                     _excludedBonesInput = targetCfg.ExcludedBoneKeywords != null
@@ -1670,7 +1681,7 @@ namespace SPCRSkirt.UI
 
             if (GUILayout.Button("R", _theme.MiniButtonStyle, GUILayout.Width(22f), GUILayout.Height(19f)))
             {
-                copySection(baselineCfg, targetCfg);
+                PasteSection(timelineTarget, baselineCfg, targetCfg, timelineGroupId, timelineFields, includeDeformEnabled, copySection);
                 if (string.Equals(sectionId, "Detection", StringComparison.Ordinal))
                 {
                     _excludedBonesInput = targetCfg.ExcludedBoneKeywords != null
@@ -1694,6 +1705,30 @@ namespace SPCRSkirt.UI
             }
 
             GUILayout.EndVertical();
+        }
+
+        /// <summary>セクションの項目を複製する。Timeline の対象項目を含む場合は、対象キャラの所有権の調停を通す。</summary>
+        private static void PasteSection(SpcrSkirtCharaController target, SPCRSkirtConfig src, SPCRSkirtConfig dst, string groupId,
+            int timelineFields, bool includeDeformEnabled, Action<SPCRSkirtConfig, SPCRSkirtConfig> copySection)
+        {
+            if (target == null || (timelineFields == 0 && !includeDeformEnabled)) copySection(src, dst);
+            else target.PasteTimelineSection(src, dst, groupId, timelineFields, includeDeformEnabled, copySection);
+        }
+
+        /// <summary>セクションに含まれる Timeline の数値項目を、<see cref="SkirtTimelineField"/> のマスクで返す。</summary>
+        private static int GetSectionTimelineFields(string sectionId)
+        {
+            switch (sectionId)
+            {
+                case "CorePhysics":
+                    return (1 << (int)SkirtTimelineField.Gravity) | (1 << (int)SkirtTimelineField.HorizontalTension) |
+                        (1 << (int)SkirtTimelineField.HorizontalCompression);
+                case "Wind": return 1 << (int)SkirtTimelineField.Wind;
+                case "SolverLimits": return (1 << (int)SkirtTimelineField.BlendRatio) | (1 << (int)SkirtTimelineField.Gravity);
+                case "FakeWave": return (1 << (int)SkirtTimelineField.FakeWaveSpeed) | (1 << (int)SkirtTimelineField.FakeWavePower);
+                case "SurfaceDeform": return SkirtTimelineOverrideState.DeformMask;
+                default: return 0;
+            }
         }
 
         /// <summary>対象キャラに対応する Studio の <c>OCIChar</c> を探す。見つかった結果は、対象が変わるまで使い回す。</summary>
@@ -2414,11 +2449,16 @@ namespace SPCRSkirt.UI
         /// <summary>
         /// Grab セクションの [P] ペースト／[R] リセット適用後に E7 自己参照サニタイズと全ロック／キャッシュリセットを行う
         /// インスタンスラッパ。DrawSectionCard の copySection として渡す（[P]/[R] 両方がこのデリゲートを通る）。
+        /// 停止中は全 4 スロットの Timeline の上書きを解除し、再生中は Timeline が所有する項目を維持する。
         /// </summary>
         private void CopyGrabSectionGuarded(SpcrSkirtCharaController target, SPCRSkirtConfig src, SPCRSkirtConfig dst)
         {
-            CopySection_GrabSettings(src, dst);
-            if (target == null || dst == null) return;
+            if (target == null || src == null || dst == null)
+            {
+                CopySection_GrabSettings(src, dst);
+                return;
+            }
+            target.ReplaceGrabSettings(() => CopySection_GrabSettings(src, dst));
 
             // E7: 貼り込まれた外部 TargetObjectKey が貼り付け先キャラ自身の dicKey と一致する場合、
             // そのままでは自分自身を「他キャラの手」経路で掴む自己参照になるため -1/"" へクリアする。

@@ -9,11 +9,14 @@ namespace SPCRSkirt.Core
     /// <summary>
     /// L1 呼び出しの時間処理や整定に影響した要因（複数同時に成立する）。
     /// <c>Recording</c> = 固定フレームレート録画中、<c>ExactCapture</c> = 録画時の厳密ステップ使用、<c>Paused</c> = 一時停止中、
-    /// <c>Early</c> = 先行 Update 待ちでスキップ、<c>Delay</c> = リセット遅延中でスキップ、<c>Seek</c> = Timeline のシーク検出、
+    /// <c>Early</c> = 先行 Update 待ちでスキップ、<c>Delay</c> = リセット遅延中でスキップ、<c>Seek</c> = Timeline の操作を処理、
     /// <c>Warp</c> = ワープ要求、<c>Cooldown</c> = 直前の整定から間がなく姿勢急変の検出を見送り、
-    /// <c>RootMove</c> / <c>RootRotation</c> / <c>ColliderRotation</c> = ルート移動・ルート回転・コライダー回転の急変、
+    /// <c>RootMove</c> / <c>RootRotation</c> = ルートの移動・回転の急変、<c>ColliderRotation</c> / <c>ColliderMove</c> = 監視カプセルの軸・中心の急変、
     /// <c>Initial</c> = 初期整定、<c>Explicit</c> = 明示的な整定要求、<c>InputCap</c> = 入力時間の上限で切り捨て、
-    /// <c>StepCap</c> = サブステップ数の上限で切り捨て、<c>StoppedClock</c> = スケール後の経過時間が 0 以下。
+    /// <c>StepCap</c> = サブステップ数の上限を超え、実際に時間を失った、<c>StoppedClock</c> = スケール後の経過時間が 0 以下、
+    /// <c>AdaptiveStep</c> = 固定幅より広いサブステップを使用、<c>ModeSwitchDiscard</c> = 厳密ステップへの切替で残り時間を破棄、
+    /// <c>ResetDiscard</c> = リセットの完了や Timeline 操作の開始に伴い、残り時間を破棄、<c>PostActionRecheck</c> = Timeline 操作の直後に遅れて届いた姿勢を補正、
+    /// <c>InvalidClock</c> = 非有限値や負値の時間を安全な値へ置換。
     /// </summary>
     [Flags]
     internal enum L1Reason
@@ -21,8 +24,23 @@ namespace SPCRSkirt.Core
         None = 0, Recording = 1, ExactCapture = 2, Paused = 4, Early = 8, Delay = 16,
         Seek = 32, Warp = 64, Cooldown = 128, RootMove = 256, RootRotation = 512,
         ColliderRotation = 1024, Initial = 2048, Explicit = 4096, InputCap = 8192, StepCap = 16384,
-        StoppedClock = 32768
+        StoppedClock = 32768, AdaptiveStep = 65536, ModeSwitchDiscard = 131072, ResetDiscard = 262144,
+        InvalidClock = 524288, ColliderMove = 1048576, PostActionRecheck = 2097152
     }
+
+    /// <summary>
+    /// Timeline 操作による整定の直後に、もう一度行った整定の分類。
+    /// <c>PostActionRecheck</c> = 遅れて届いた姿勢変化への正当な補正、<c>Duplicate</c> = 姿勢変化も新しい操作もない繰り返し。
+    /// </summary>
+    internal enum L1SettleFollowUp { None, PostActionRecheck, Duplicate }
+
+    /// <summary>
+    /// 通常実行で積分サブステップが 0 回だった理由（排他）。
+    /// <c>Paused</c> = 明示的な一時停止、またはスケール後の経過時間が 0 以下（停止時計）、
+    /// <c>ZeroStep</c> = 通常モードで正の入力があるが、累積がサブステップ 1 回分に満たない、
+    /// <c>Other</c> = 厳密ステップ録画での微小な経過時間など、上記以外。
+    /// </summary>
+    internal enum L1ZeroIntegration { None, Paused, ZeroStep, Other }
 
     /// <summary>L1 呼び出し 1 回分の時間収支。</summary>
     internal struct L1Time
@@ -32,43 +50,73 @@ namespace SPCRSkirt.Core
         /// <summary>
         /// 時間量（秒）。
         /// <c>Input</c> = 入力フレーム時間、<c>Scaled</c> = 時間倍率適用後、<c>Accepted</c> = 上限適用後、<c>Initial</c> = 起動時の加算分、
-        /// <c>Before</c> / <c>After</c> = 処理前後の残り時間、<c>InputLoss</c> / <c>StepLoss</c> = 入力上限・ステップ上限で失われた時間。
+        /// <c>Before</c> / <c>After</c> = 処理前後の残り時間、<c>InputLoss</c> / <c>StepLoss</c> = 入力上限・ステップ上限で失われた時間、
+        /// <c>ModeSwitchLoss</c> / <c>ResetLoss</c> = 厳密ステップへの切替・リセットの完了や Timeline 操作の開始で破棄した時間。
         /// </summary>
-        public float Input, Scaled, Accepted, Initial, Before, After, InputLoss, StepLoss;
+        public float Input, Scaled, Accepted, Initial, Before, After, InputLoss, StepLoss, ModeSwitchLoss, ResetLoss;
         /// <summary>要求されたサブステップ数と、実際に積分したサブステップ数。</summary>
         public int Requested, Steps;
         /// <summary>実際に積分した時間（秒）。</summary>
         public float Seconds;
 
-        /// <summary>時間倍率適用後と上限適用後の入力時間を記録し、差があれば切り捨てとして計上する。</summary>
-        public void Accept(float scaled, float accepted)
+        /// <summary>入口で受理した時間を記録する。上限で切り捨てた時間があれば計上し、停止による 0 秒とは区別する。</summary>
+        public void Accept(SkirtClockInput input)
         {
-            Scaled = scaled;
-            Accepted = accepted;
-            InputLoss = Math.Max(0f, scaled - accepted);
+            Scaled = input.Scaled;
+            Accepted = input.Accepted;
+            InputLoss = input.InputLoss;
             if (InputLoss > 0) Reasons |= L1Reason.InputCap;
+            if (input.ClockStopped) Reasons |= L1Reason.StoppedClock;
+            if (input.Invalid) Reasons |= L1Reason.InvalidClock;
         }
 
-        /// <summary>Controller が実際に決めたサブステップを記録する（積分しない場合の仮の 1 ステップも受け取る）。</summary>
-        /// <param name="requested">要求されたサブステップ数。</param>
-        /// <param name="scheduled">実行するサブステップ数（仮の 1 ステップを含む）。</param>
-        /// <param name="available">処理前に利用可能だった時間（秒）。</param>
-        /// <param name="processed">積分する時間（秒）。0 なら積分しない。</param>
-        /// <param name="remaining">次回へ持ち越す時間（秒）。</param>
-        public void Process(int requested, int scheduled, float available, float processed, float remaining)
+        /// <summary>
+        /// 確定したサブステップの実行計画を記録する。
+        /// Settle やリセットに置き換わったフレームへ仮の計画を残さないよう、通常のシミュレーションを行うと決まった後にだけ呼ぶこと。
+        /// </summary>
+        public void Process(SkirtStepPlan plan)
         {
-            Requested = requested;
-            After = remaining;
-            if ((Reasons & L1Reason.ExactCapture) == 0 && requested > scheduled)
+            Requested = plan.Requested;
+            After = plan.NextRest;
+            StepLoss = plan.StepLoss;
+            ModeSwitchLoss = plan.ModeSwitchLoss;
+            if (StepLoss > 0) Reasons |= L1Reason.StepCap;
+            if (ModeSwitchLoss > 0) Reasons |= L1Reason.ModeSwitchDiscard;
+            if (plan.AdaptiveStep) Reasons |= L1Reason.AdaptiveStep;
+            if (plan.Invalid) Reasons |= L1Reason.InvalidClock;
+            if (plan.HasIntegration)
             {
-                StepLoss = Math.Max(0f, available - processed - remaining);
-                Reasons |= L1Reason.StepCap;
+                Steps = plan.Steps;
+                Seconds = plan.ProcTime;
             }
-            if (processed > 0 && (Reasons & L1Reason.Paused) == 0)
-            {
-                Steps = scheduled;
-                Seconds = processed;
-            }
+        }
+
+        /// <summary>リセットの完了に伴い破棄した時間を記録する。</summary>
+        /// <param name="discarded">前回の残りと、このフレームで受理した時間の合計（秒）。</param>
+        public void DiscardForReset(float discarded)
+        {
+            ResetLoss = discarded;
+            After = 0f;
+            Reasons |= L1Reason.ResetDiscard;
+        }
+
+        /// <summary>Timeline 操作の開始に伴い破棄した、前回の残り時間を記録する。</summary>
+        /// <param name="discarded">破棄した時間（秒）。</param>
+        public void DiscardRest(float discarded)
+        {
+            if (!(discarded > 0f)) return;
+            ResetLoss += discarded;
+            Reasons |= L1Reason.ResetDiscard;
+        }
+
+        /// <summary>この時間収支で積分が行われない理由を分類する。積分する場合は <c>None</c>。</summary>
+        public L1ZeroIntegration ClassifyZeroIntegration()
+        {
+            if (Steps > 0) return L1ZeroIntegration.None;
+            if ((Reasons & (L1Reason.Paused | L1Reason.StoppedClock)) != 0) return L1ZeroIntegration.Paused;
+            return (Reasons & L1Reason.ExactCapture) == 0 && Accepted > 0
+                ? L1ZeroIntegration.ZeroStep
+                : L1ZeroIntegration.Other;
         }
     }
 
@@ -298,6 +346,85 @@ namespace SPCRSkirt.Core
         }
     }
 
+    /// <summary>
+    /// Settle の発火理由別の回数（排他）。履歴リングの一周に影響されないセッション通算値。
+    /// 呼び出しに渡された実際の理由だけで数え、同時に立っている要因フラグ（ワープ要求など）は参照しない。
+    /// </summary>
+    internal struct L1SettleCounts
+    {
+        /// <summary>理由別の回数。<c>Other</c> は、単独の発火理由として定義されていない値を受け取った回数。</summary>
+        public long Initial, RootMove, RootRotation, ColliderRotation, ColliderMove, Warp, Seek, Explicit, Other;
+        /// <summary>理由別の回数とは別に数える、Timeline 整定の直後に行った整定の内訳。<c>Duplicates</c> は正常なら 0。</summary>
+        public long PostActionRechecks, Duplicates;
+
+        /// <summary>全理由の合計回数。</summary>
+        public long Total => Initial + RootMove + RootRotation + ColliderRotation + ColliderMove + Warp + Seek + Explicit + Other;
+
+        /// <summary>1 回の Settle を、その発火理由で数える。</summary>
+        /// <param name="reason">発火理由。</param>
+        /// <param name="followUp">直前の Timeline 整定に対する分類。</param>
+        public void Add(L1Reason reason, L1SettleFollowUp followUp = L1SettleFollowUp.None)
+        {
+            if (followUp == L1SettleFollowUp.PostActionRecheck) ++PostActionRechecks;
+            else if (followUp == L1SettleFollowUp.Duplicate) ++Duplicates;
+            switch (reason)
+            {
+                case L1Reason.Initial: ++Initial; break;
+                case L1Reason.RootMove: ++RootMove; break;
+                case L1Reason.RootRotation: ++RootRotation; break;
+                case L1Reason.ColliderRotation: ++ColliderRotation; break;
+                case L1Reason.ColliderMove: ++ColliderMove; break;
+                case L1Reason.Warp: ++Warp; break;
+                case L1Reason.Seek: ++Seek; break;
+                case L1Reason.Explicit: ++Explicit; break;
+                default: ++Other; break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 通常実行で積分が 0 回だった呼び出しの、理由別のセッション通算値。
+    /// </summary>
+    internal struct L1ZeroIntegrationCounts
+    {
+        /// <summary>理由別のフレーム数。一時停止・停止時計、通常モードの積算不足、その他。</summary>
+        public long PausedFrames, ZeroStepFrames, OtherFrames;
+        /// <summary>自動 Settle が有効なまま、積分も剛体追従もせずにワープ要求が失われた回数（一時停止 / 積算不足 / その他）。正常なら 0。</summary>
+        public long PausedWarpAuto, ZeroStepWarpAuto, OtherWarpAuto;
+        /// <summary>自動 Settle が無効で、積分も剛体追従もせずにワープ要求が失われた回数（一時停止 / 積算不足 / その他）。正常なら 0。</summary>
+        public long PausedWarpManual, ZeroStepWarpManual, OtherWarpManual;
+        /// <summary>積分なしの剛体追従が完了したため、ワープ要求を正規に消費した回数（一時停止 / 積算不足 / その他）。</summary>
+        public long PausedWarpFollowed, ZeroStepWarpFollowed, OtherWarpFollowed;
+
+        /// <summary>積分 0 回が確定した通常実行を 1 件加える。</summary>
+        /// <param name="kind">積分しなかった理由。</param>
+        /// <param name="warpConsumed">この呼び出しでワープ要求が消費されたか。</param>
+        /// <param name="autoSettle">自動 Settle が有効だったか。</param>
+        /// <param name="rigidFollowed">剛体追従の完了に伴う消費か。false なら、処理されずに失われたものとして数える。</param>
+        public void Add(L1ZeroIntegration kind, bool warpConsumed, bool autoSettle, bool rigidFollowed)
+        {
+            bool dropped = warpConsumed && !rigidFollowed, followed = warpConsumed && rigidFollowed;
+            switch (kind)
+            {
+                case L1ZeroIntegration.Paused:
+                    ++PausedFrames;
+                    if (dropped) { if (autoSettle) ++PausedWarpAuto; else ++PausedWarpManual; }
+                    if (followed) ++PausedWarpFollowed;
+                    break;
+                case L1ZeroIntegration.ZeroStep:
+                    ++ZeroStepFrames;
+                    if (dropped) { if (autoSettle) ++ZeroStepWarpAuto; else ++ZeroStepWarpManual; }
+                    if (followed) ++ZeroStepWarpFollowed;
+                    break;
+                default:
+                    ++OtherFrames;
+                    if (dropped) { if (autoSettle) ++OtherWarpAuto; else ++OtherWarpManual; }
+                    if (followed) ++OtherWarpFollowed;
+                    break;
+            }
+        }
+    }
+
     /// <summary>L1 診断の記録状態とセッション番号。</summary>
     internal struct L1Capture
     {
@@ -337,6 +464,9 @@ namespace SPCRSkirt.Core
         private readonly L1Record[] _records;
         private int _next, _sequence, _last;
         private L1Key _pending;
+        private bool _warpConsumed, _warpAutoSettle, _warpRigidFollowed;
+        private L1SettleCounts _settles;
+        private L1ZeroIntegrationCounts _zeroIntegration;
         /// <summary>現在の保持件数。</summary>
         public int Count { get; private set; }
         /// <summary>書き込み位置が先頭へ戻った回数。</summary>
@@ -350,10 +480,17 @@ namespace SPCRSkirt.Core
 
         /// <summary>この履歴が属するセッション番号。</summary>
         public readonly int Session;
+        /// <summary>同じ Controller の L2 と経過時間を突き合わせる領域。履歴と同じセッションに属する。</summary>
+        public readonly SkirtLayerClock Clock;
+        /// <summary>Settle の発火理由別の回数（セッション通算）。</summary>
+        public L1SettleCounts Settles => _settles;
+        /// <summary>積分 0 回だった通常実行の内訳（セッション通算）。</summary>
+        public L1ZeroIntegrationCounts ZeroIntegration => _zeroIntegration;
         /// <summary>保持件数とセッション番号を指定してバッファを確保する。</summary>
         public L1History(int capacity = Capacity, int session = 0)
         {
             Session = session;
+            Clock = new SkirtLayerClock(session);
             _records = new L1Record[capacity];
         }
 
@@ -361,6 +498,7 @@ namespace SPCRSkirt.Core
         public L1Key Begin(int frame, int instance, int generation, int order, L1Kind kind)
         {
             if (_pending.Sequence != 0) ++Missing;
+            ClearNotes();
             _pending = new L1Key { Frame = frame, Instance = instance, Generation = generation,
                 Sequence = ++_sequence, Order = order, Kind = kind };
             return _pending;
@@ -370,7 +508,47 @@ namespace SPCRSkirt.Core
         public void Cancel()
         {
             if (_pending.Sequence != 0) ++Missing;
+            ClearNotes();
             _pending = default;
+        }
+
+        /// <summary>Settle の発火を、その理由で数える。</summary>
+        /// <param name="reason">発火理由。</param>
+        /// <param name="followUp">直前の Timeline 整定に対する分類。</param>
+        public void CountSettle(L1Reason reason, L1SettleFollowUp followUp = L1SettleFollowUp.None)
+        {
+            _settles.Add(reason, followUp);
+        }
+
+        /// <summary>未確定の呼び出しに、ワープ要求の消費を仮記録する。通常実行で積分 0 回と確定した場合だけ数える。</summary>
+        /// <param name="autoSettle">自動 Settle が有効だったか。</param>
+        /// <param name="rigidFollowed">剛体追従の完了に伴う正規の消費か。</param>
+        public void NoteWarpConsumed(bool autoSettle, bool rigidFollowed)
+        {
+            _warpConsumed = true;
+            _warpAutoSettle = autoSettle;
+            _warpRigidFollowed = rigidFollowed;
+        }
+
+        /// <summary>未確定の呼び出しに付いた仮記録を破棄する。</summary>
+        private void ClearNotes()
+        {
+            _warpConsumed = _warpAutoSettle = _warpRigidFollowed = false;
+        }
+
+        /// <summary>受理した記録を、リングに依存しないセッション通算値と L1 / L2 の突き合わせ領域へ反映する。</summary>
+        private void Accumulate(ref L1Record record, bool skipped)
+        {
+            int frame = record.Key.Frame, generation = record.Key.Generation;
+            if (skipped) Clock.NoteL1Skipped(frame, generation);
+            else if (record.Key.Kind == L1Kind.Settle) Clock.NoteL1Settle(frame, generation);
+            else
+            {
+                Clock.NoteL1Normal(frame, generation, record.Job.Seconds);
+                if (record.Job.Steps == 0)
+                    _zeroIntegration.Add(record.Time.ClassifyZeroIntegration(), _warpConsumed, _warpAutoSettle, _warpRigidFollowed);
+            }
+            ClearNotes();
         }
 
         /// <summary>
@@ -380,7 +558,7 @@ namespace SPCRSkirt.Core
         /// <returns>受理した場合は true。</returns>
         public bool Commit(ref L1Record record)
         {
-            bool skipped = (record.Time.Reasons & (L1Reason.Early | L1Reason.Delay)) != 0;
+            bool skipped = (record.Time.Reasons & (L1Reason.Early | L1Reason.Delay | L1Reason.ResetDiscard)) != 0;
             if (!_pending.Matches(record.Key) || record.Key.Sequence == _last ||
                 (skipped ? record.Applications != 0 || record.Job.Executions != 0 :
                     record.Applications != 1 || !record.Job.Key.Matches(record.Key) || record.Job.Executions < 1 ||
@@ -391,6 +569,7 @@ namespace SPCRSkirt.Core
             }
             _last = _pending.Sequence;
             _pending = default;
+            Accumulate(ref record, skipped);
             _records[_next++] = record;
             if (Count < _records.Length) ++Count;
             else ++Overwritten;
@@ -441,12 +620,14 @@ namespace SPCRSkirt.Core
         public int SettleExecutions, SettleApplications, SettleSteps;
         /// <summary>整定のみのジョブ実行時間とボーン反映時間（tick）。</summary>
         public long SettleExecuteTicks, SettleBoneTicks;
-        /// <summary>要求サブステップ数・積分サブステップ数・入力上限の適用数・ステップ上限の適用数・録画時の厳密ステップ使用数。</summary>
-        public int Requested, Integrated, InputCaps, StepCaps, ExactCapture;
+        /// <summary>要求サブステップ数・積分サブステップ数・入力上限の適用数・ステップ上限で時間を失った数・適応サブステップの適用数・録画時の厳密ステップ使用数。</summary>
+        public int Requested, Integrated, InputCaps, StepCaps, AdaptiveSteps, ExactCapture;
         /// <summary>積分時間と起動時加算時間の合計（秒）、および段階別のピンのずれの最大値。</summary>
         public float IntegratedSeconds, Initial, PeakInterpolation, PeakReach, PeakContact, PeakFinal;
         /// <summary>最終目標との差・表示誤差・復帰時の誤差・保持時間（秒）の各最大値と、入力上限・ステップ上限で失われた時間の合計（秒）。</summary>
         public float WorstError, WorstDisplay, WorstRecovery, LongestHold, InputLoss, StepLoss;
+        /// <summary>厳密ステップへの切替と、リセットの完了で破棄した時間の合計（秒）。</summary>
+        public float ModeSwitchLoss, ResetLoss;
         /// <summary>品質判定対象での、入力目標との差の最大値。</summary>
         public float WorstQualityRaw;
         /// <summary>ジョブ実行・待機・ボーン反映・整定の合計時間と、1 反復の最大実行時間（tick）。</summary>
@@ -562,12 +743,15 @@ namespace SPCRSkirt.Core
             if ((flags & L1Reason.ExactCapture) != 0) ++ExactCapture;
             if ((flags & L1Reason.InputCap) != 0) ++InputCaps;
             if ((flags & L1Reason.StepCap) != 0) ++StepCaps;
+            if ((flags & L1Reason.AdaptiveStep) != 0) ++AdaptiveSteps;
             Initial += r.Time.Initial;
             Requested += r.Time.Requested;
             Integrated += r.Job.Steps;
             IntegratedSeconds += r.Job.Seconds;
             InputLoss += r.Time.InputLoss;
             StepLoss += r.Time.StepLoss;
+            ModeSwitchLoss += r.Time.ModeSwitchLoss;
+            ResetLoss += r.Time.ResetLoss;
             Executions += r.Job.Executions;
             Applications += r.Applications;
             Resolutions += r.Job.Resolutions;

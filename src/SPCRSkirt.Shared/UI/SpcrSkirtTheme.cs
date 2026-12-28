@@ -370,10 +370,12 @@ namespace SPCRSkirt.UI
             WarningBannerStyle.fontStyle = FontStyle.Bold;
             WarningBannerStyle.fontSize = 11;
             WarningBannerStyle.alignment = TextAnchor.MiddleCenter;
+            WarningBannerStyle.wordWrap = true;
 
             HintBarStyle = MakeBoxStyle(subCardTex, 7, new RectOffset(8, 8, 4, 4), new RectOffset(0, 0, 4, 4));
             HintBarStyle.normal.textColor = TextMuted;
             HintBarStyle.fontSize = 11;
+            HintBarStyle.wordWrap = true;
 
             FooterStyle = MakeBoxStyle(footerTex, 7, new RectOffset(8, 8, 4, 4), new RectOffset(0, 0, 4, 0));
             TabContainerStyle = MakeBoxStyle(tabBoxTex, 7, new RectOffset(3, 3, 3, 3), new RectOffset(0, 0, 2, 2));

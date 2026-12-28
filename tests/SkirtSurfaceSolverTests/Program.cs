@@ -131,6 +131,14 @@ internal static partial class Program
         Console.WriteLine("== (ad6) L1 diagnostics, Settle, no-integration and branch counts ==");
         TestL1DiagnosticsAd6();
         TestTrack1b2bAe();
+        Console.WriteLine("== (af) Track 3: clock diagnostics (Wave 3A-0) ==");
+        TestClockDiagnosticsAf6();
+        Console.WriteLine("== (af) Track 3: Timeline override layer (Wave 3A-1A) ==");
+        TestTimelineOverrideAf1Af2Af3Af5();
+        Console.WriteLine("== (af) Track 3: cloth length hint at Pick (Wave 3A-1B) ==");
+        TestClothPathAf4();
+        Console.WriteLine("== (af) Track 3: Timeline operations and Stop reproduction (Wave 3A-2B) ==");
+        TestTimelineOperationsAf7();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

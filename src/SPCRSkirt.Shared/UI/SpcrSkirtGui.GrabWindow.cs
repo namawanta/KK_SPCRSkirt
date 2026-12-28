@@ -49,7 +49,9 @@ namespace SPCRSkirt.UI
                     GUILayout.Label(Loc.T("common.wheelHint", "Wheel on slider: Change (Shift:fine / Ctrl:coarse)"), _theme.HintBarStyle);
                     GUILayout.Space(4f);
 
+                    float innerWidth = Mathf.Max(320f, _grabWindowRect.width - 36f);
                     float prevScrollY = BeginSliderScrollPane(_grabScrollGuard, alwaysShowVertical: true);
+                    GUILayout.BeginVertical(GUILayout.Width(innerWidth), GUILayout.MaxWidth(innerWidth));
 
                     DrawSectionCard("Grab", Loc.T("grab.sectionTitle", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]"), cfg, baseline, (src, dst) => CopyGrabSectionGuarded(target, src, dst), () =>
                     {
@@ -90,13 +92,9 @@ namespace SPCRSkirt.UI
                                     c = true;
                                     _statusMessage = Loc.F("status.grabPicked", "Picked nearest skirt point for Grab Slot {0}.", i);
                                 }
-                                else if (target.WasLastGrabPickOutOfRange(i))
-                                {
-                                    _statusMessage = Loc.F("status.grabPickOutOfRange", "Grab Slot {0}: picked chain index exceeds maximum 63; existing grab settings kept.", i);
-                                }
                                 else
                                 {
-                                    _statusMessage = Loc.F("status.grabPickNone", "Grab Slot {0}: no skirt point found.", i);
+                                    _statusMessage = FormatGrabPickFailureStatus(target.GetLastGrabPickFailure(i), i);
                                 }
                             }
                             GUI.enabled = prevHeaderEnabled;
@@ -112,19 +110,32 @@ namespace SPCRSkirt.UI
                                         SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && slot.TargetObjectKey < 0
                                             ? Loc.T("grab.rearmExternal", "External target unassigned. Select a Partner / Object first, then press Pick (or toggle Enabled) to re-arm Grab.")
                                             : Loc.T("grab.rearmOutfit", "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.");
-                                    GUILayout.Label(rearmMessage, _theme.WarningBannerStyle);
+                                    GUILayout.Label(rearmMessage, _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                 }
                                 else if (slot.TargetType != SkirtGrabTargetType.None)
                                 {
+                                    var pickFailure = target.GetLastGrabPickFailure(i);
                                     var unresolved = target.GetGrabSlotUnresolvedReason(i);
-                                    if (unresolved != SkirtGrabUnresolvedReason.None)
+                                    if (pickFailure != SkirtGrabPickFailure.None)
                                     {
-                                        GUILayout.Label(FormatGrabUnresolvedBanner(unresolved), _theme.WarningBannerStyle);
+                                        GUILayout.Label(FormatGrabPickFailureBanner(pickFailure), _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
+                                    }
+                                    else if (unresolved != SkirtGrabUnresolvedReason.None)
+                                    {
+                                        GUILayout.Label(FormatGrabUnresolvedBanner(unresolved), _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                     }
                                 }
 
-                                c |= DrawToggle(Loc.T("grab.enabled", "Enabled"), ref slot.Enabled, false,
-                                    SpcrSkirtTimeline.ParamGrabEnabled, i);
+                                string clothHint = GetGrabClothHintText(target, i);
+                                if (clothHint != null) GUILayout.Label(clothHint, _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
+
+                                bool dispEnabled = slot.Enabled;
+                                if (DrawToggle(Loc.T("grab.enabled", "Enabled"), ref dispEnabled, false,
+                                    SpcrSkirtTimeline.ParamGrabEnabled, i) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Enabled))
+                                {
+                                    slot.Enabled = dispEnabled;
+                                    c = true;
+                                }
 
                                 // ---- Task 2.3.2: Target Type 行 ＋ 外部ターゲット指定行 ＋ Pick 待機バナー ----
                                 DrawGrabTargetTypeRow(target, slot, i);
@@ -137,7 +148,7 @@ namespace SPCRSkirt.UI
                                 if (IsGrabObjectPickWaiting(i))
                                 {
                                     GUILayout.Space(2f);
-                                    GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle);
+                                    GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                     GUILayout.BeginHorizontal();
                                     GUILayout.FlexibleSpace();
                                     if (GUILayout.Button(Loc.T("grab.cancelPickBtn", "Cancel Pick"), _theme.ButtonStyle, GUILayout.Width(118f), GUILayout.Height(20f)))
@@ -149,19 +160,46 @@ namespace SPCRSkirt.UI
 
                                 DrawGrabTargetGroupDropdown(target, cfg, slot, i);
 
-                                c |= DrawFloatSlider(Loc.T("grab.weight", "Weight"), ref slot.Weight, 0f, 1f, 1f,
-                                    "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f);
+                                float dispWeight = slot.Weight;
+                                if (DrawFloatSlider(Loc.T("grab.weight", "Weight"), ref dispWeight, 0f, 1f, 1f,
+                                    "grabWeight" + i, SpcrSkirtTimeline.ParamGrabWeight, i, labelWidth: 124f) &&
+                                    target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Weight))
+                                {
+                                    slot.Weight = dispWeight;
+                                    c = true;
+                                }
                                 c |= DrawGrabChainStepper(target, slot, i);
-                                c |= DrawFloatSlider(Loc.T("grab.depthRatio", "Depth Ratio"), ref slot.DepthRatio, 0f, 1f, 0.85f,
-                                    "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f);
+                                float dispDepth = slot.DepthRatio;
+                                if (DrawFloatSlider(Loc.T("grab.depthRatio", "Depth Ratio"), ref dispDepth, 0f, 1f, 0.85f,
+                                    "grabDepth" + i, SpcrSkirtTimeline.ParamGrabDepth, i, labelWidth: 124f) &&
+                                    target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Depth))
+                                {
+                                    slot.DepthRatio = dispDepth;
+                                    c = true;
+                                }
                                 c |= DrawFloatSlider(Loc.T("grab.pinchSharpness", "Pinch Sharpness"), ref slot.PinchSharpness, 0f, 1f, 0.70f,
                                     "grabPinch" + i, labelWidth: 124f);
-                                c |= DrawFloatSlider(Loc.T("grab.offsetX", "  Offset X"), ref slot.LocalOffset.X, -0.30f, 0.30f, 0f,
-                                    "grabOffsetX" + i, labelWidth: 124f);
-                                c |= DrawFloatSlider(Loc.T("grab.offsetY", "  Offset Y"), ref slot.LocalOffset.Y, -0.30f, 0.30f, 0f,
-                                    "grabOffsetY" + i, labelWidth: 124f);
-                                c |= DrawFloatSlider(Loc.T("grab.offsetZ", "  Offset Z"), ref slot.LocalOffset.Z, -0.30f, 0.30f, 0f,
-                                    "grabOffsetZ" + i, labelWidth: 124f);
+                                float dispOffsetX = slot.LocalOffset.X;
+                                if (DrawFloatSlider(Loc.T("grab.offsetX", "  Offset X"), ref dispOffsetX, -0.30f, 0.30f, 0f,
+                                    "grabOffsetX" + i, labelWidth: 124f) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Offset))
+                                {
+                                    slot.LocalOffset.X = dispOffsetX;
+                                    c = true;
+                                }
+                                float dispOffsetY = slot.LocalOffset.Y;
+                                if (DrawFloatSlider(Loc.T("grab.offsetY", "  Offset Y"), ref dispOffsetY, -0.30f, 0.30f, 0f,
+                                    "grabOffsetY" + i, labelWidth: 124f) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Offset))
+                                {
+                                    slot.LocalOffset.Y = dispOffsetY;
+                                    c = true;
+                                }
+                                float dispOffsetZ = slot.LocalOffset.Z;
+                                if (DrawFloatSlider(Loc.T("grab.offsetZ", "  Offset Z"), ref dispOffsetZ, -0.30f, 0.30f, 0f,
+                                    "grabOffsetZ" + i, labelWidth: 124f) && target.BeginTimelineGrabEdit(i, SkirtTimelineGrabField.Offset))
+                                {
+                                    slot.LocalOffset.Z = dispOffsetZ;
+                                    c = true;
+                                }
                                 DrawTimelineVectorRow(SpcrSkirtTimeline.ParamGrabOffset, Loc.F("timeline.grabOffset", "Grab {0} Offset", i + 1), i);
                             }
 
@@ -180,6 +218,7 @@ namespace SPCRSkirt.UI
                         return c;
                     }, ref changed, ref rebuildNeeded);
 
+                    GUILayout.EndVertical();
                     EndSliderScrollPane(_grabScrollGuard, prevScrollY);
 
                     if (rebuildNeeded)
@@ -315,7 +354,9 @@ namespace SPCRSkirt.UI
                 }
                 else if (!accepted)
                 {
-                    _statusMessage = FormatGrabUnresolvedBanner(target.GetGrabSlotUnresolvedReason(slotIndex));
+                    // 再生中の Timeline が所有しているために見送った入力は、範囲外の番号とは扱わない。
+                    var reason = target.GetGrabSlotUnresolvedReason(slotIndex);
+                    if (reason != SkirtGrabUnresolvedReason.None) _statusMessage = FormatGrabUnresolvedBanner(reason);
                 }
                 else if (pasteClicked)
                 {
@@ -330,6 +371,82 @@ namespace SPCRSkirt.UI
                 GUI.FocusControl(null);
             if (enter) ev.Use();
             return previous != slot.ChainIndex;
+        }
+
+        /// <summary>Pick が失敗した理由を、ステータス行の文へ変換する。失敗の記録がなければ、ポイントが見つからなかったものとして扱う。</summary>
+        private static string FormatGrabPickFailureStatus(SkirtGrabPickFailure failure, int slotIndex)
+        {
+            switch (failure)
+            {
+                case SkirtGrabPickFailure.ChainUnmapped:
+                    return Loc.F("status.grabPickUnmapped", "Grab Slot {0}: nearest point is on a side branch without a chain index; existing grab settings kept.", slotIndex);
+                case SkirtGrabPickFailure.InvalidPoint:
+                    return Loc.F("status.grabPickInvalid", "Grab Slot {0}: nearest point is fixed or outside the built range; existing grab settings kept.", slotIndex);
+                case SkirtGrabPickFailure.ChainLimitExceeded:
+                    return Loc.F("status.grabPickOutOfRange", "Grab Slot {0}: picked chain index exceeds maximum 63; existing grab settings kept.", slotIndex);
+                default:
+                    return Loc.F("status.grabPickNone", "Grab Slot {0}: no skirt point found.", slotIndex);
+            }
+        }
+
+        /// <summary>Pick が失敗した理由を、対処方法を含む警告文へ変換する。</summary>
+        private static string FormatGrabPickFailureBanner(SkirtGrabPickFailure failure)
+        {
+            switch (failure)
+            {
+                case SkirtGrabPickFailure.ChainUnmapped:
+                    return Loc.T("grab.pickFailUnmapped", "The picked point is on a side branch that has no chain index. Move the target closer to a main chain and press Pick again.");
+                case SkirtGrabPickFailure.ChainLimitExceeded:
+                    return Loc.T("grab.pickFailLimit", "The picked chain index exceeds maximum 63. Pick a chain numbered 0 to 63.");
+                default:
+                    return Loc.T("grab.pickFailInvalid", "The picked point is fixed or outside the built range. Move the target closer to a movable bone and press Pick again.");
+            }
+        }
+
+        /// <summary>
+        /// Pick 時点の布長ヒントを表示用の文で返す。表示すべきヒントがなければ null を返す。
+        /// 文字列は内容が変わったときだけ作り直し、描画のたびには生成しない。
+        /// </summary>
+        private string GetGrabClothHintText(SpcrSkirtCharaController target, int slotIndex)
+        {
+            if (!target.TryGetGrabClothHint(slotIndex, out var hint, out int serial)) return null;
+            if (_grabClothHintTextSerials[slotIndex] != serial)
+            {
+                _grabClothHintTexts[slotIndex] = FormatGrabClothHint(hint);
+                _grabClothHintTextSerials[slotIndex] = serial;
+            }
+            return _grabClothHintTexts[slotIndex];
+        }
+
+        /// <summary>布長ヒントを、cm 表記と 0 始まりのスロット番号を使った文へ変換する。</summary>
+        private static string FormatGrabClothHint(SkirtClothHintResult hint)
+        {
+            bool alt = hint.CandidateChain >= 0;
+            if (hint.Kind == SkirtClothHintKind.SamePointConflict)
+            {
+                return alt
+                    ? Loc.F("grab.hintSamePointAlt", "Estimate (at Pick): same bone point as Grab {0}. Only Grab {1} takes effect (higher Weight wins; lower slot number if equal). Alternative: chain {2}", hint.PartnerSlot, hint.WinnerSlot, hint.CandidateChain)
+                    : Loc.F("grab.hintSamePoint", "Estimate (at Pick): same bone point as Grab {0}. Only Grab {1} takes effect (higher Weight wins; lower slot number if equal).", hint.PartnerSlot, hint.WinnerSlot);
+            }
+
+            string available = FormatCentimeters(hint.Available);
+            string required = FormatCentimeters(hint.Required);
+            string shortage = FormatCentimeters(hint.Shortage);
+            if (hint.Kind == SkirtClothHintKind.RootShortage)
+            {
+                return alt
+                    ? Loc.F("grab.hintRootShortAlt", "Estimate (at Pick): cloth to the waist root {0} cm / needed {1} cm ({2} cm short). Alternative: chain {3}", available, required, shortage, hint.CandidateChain)
+                    : Loc.F("grab.hintRootShort", "Estimate (at Pick): cloth to the waist root {0} cm / needed {1} cm ({2} cm short). Body contact and angle limits are not considered.", available, required, shortage);
+            }
+            return alt
+                ? Loc.F("grab.hintPartnerShortAlt", "Estimate (at Pick): cloth to Grab {0} {1} cm / needed {2} cm ({3} cm short). Alternative: chain {4}", hint.PartnerSlot, available, required, shortage, hint.CandidateChain)
+                : Loc.F("grab.hintPartnerShort", "Estimate (at Pick): cloth to Grab {0} {1} cm / needed {2} cm ({3} cm short). Body contact and angle limits are not considered.", hint.PartnerSlot, available, required, shortage);
+        }
+
+        /// <summary>長さ（m）を、小数 1 桁の cm 表記へ変換する。</summary>
+        private static string FormatCentimeters(float meters)
+        {
+            return SkirtClothPathLogic.ToCentimeters(meters).ToString("F1", CultureInfo.InvariantCulture);
         }
 
         /// <summary>掴む点を解決できない理由を、対処方法を含む警告文へ変換する。</summary>

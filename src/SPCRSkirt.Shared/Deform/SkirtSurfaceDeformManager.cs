@@ -138,6 +138,11 @@ namespace SPCRSkirt.Deform
         public int StateSettledCount { get; private set; }
         /// <summary>Suspended 状態のデフォーマ数。</summary>
         public int StateSuspendedCount { get; private set; }
+        /// <summary>
+        /// L1 に所有されているのに、当フレームの有効な時間を受け取れず 0 秒で保留した、デフォーマ単位の累計回数。
+        /// 診断の有無に関係なく数える。
+        /// </summary>
+        public long L1ClockMissingCount { get; private set; }
 
         /// <summary>マネージャがなければ、シーン遷移でも破棄されない GameObject として生成する。</summary>
         public static void EnsureCreated()
@@ -557,6 +562,14 @@ namespace SPCRSkirt.Deform
                         ref registration.LastObservedSettleGeneration,
                         hasController,
                         currentGen);
+                    // 発行値は読み取るだけで消費しないため、同じ Controller の全デフォーマが同じ秒数を受け取る。
+                    SkirtLayer2Clock clock = hasController
+                        ? SkirtStepExecutionLogic.ResolveLayer2Clock(true, registration.Controller.RuntimeClockSample,
+                            Time.frameCount, registration.Controller.JobInitializationGeneration)
+                        : default(SkirtLayer2Clock);
+                    if (clock.Missing) L1ClockMissingCount++;
+                    if (record)
+                        deformer.LayerClock = hasController ? registration.Controller.OpenLayerClock(l2Session) : null;
 
                     try
                     {
@@ -564,7 +577,8 @@ namespace SPCRSkirt.Deform
                             registration.SceneColliders,
                             registration.SceneColliderCount,
                             registration.SceneOuterPusherCount,
-                            registration.Config, Time.deltaTime, forceReset);
+                            registration.Config, Time.deltaTime, forceReset,
+                            clock.HasL1Time, clock.Seconds);
                     }
                     catch (System.Exception ex)
                     {

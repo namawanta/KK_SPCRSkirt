@@ -85,7 +85,8 @@ namespace SPCRSkirt.UI
                 c |= DrawCurveEndpoints(Loc.T("basic.core.resistance", "Resistance (Root->Tip)"), physics.ResistanceCurve, baseline.ResistanceCurve, 0f, 20f, "resistance");
 
                 float dispGravY = ResolveRuntimeVector(target, groupId, SpcrSkirtTimeline.ParamPhysGravity, physics.Gravity.ToVector3()).y;
-                if (DrawFloatSlider(Loc.T("basic.core.gravityY", "Gravity Y"), ref dispGravY, -25f, 25f, baseline.Gravity.Y, "gravity_y"))
+                if (DrawFloatSlider(Loc.T("basic.core.gravityY", "Gravity Y"), ref dispGravY, -25f, 25f, baseline.Gravity.Y, "gravity_y") &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.Gravity))
                 {
                     physics.Gravity.Y = dispGravY;
                     c = true;
@@ -93,7 +94,8 @@ namespace SPCRSkirt.UI
 
                 float dispTension = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysHorizontalTension, physics.HorizontalTension);
                 if (DrawFloatSlider(Loc.T("basic.core.horizontalTension", "Horizontal Tension"), ref dispTension, 0f, 1f, baseline.HorizontalTension, "horizontal_tension",
-                    SpcrSkirtTimeline.ParamPhysHorizontalTension, -1, groupId))
+                    SpcrSkirtTimeline.ParamPhysHorizontalTension, -1, groupId) &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.HorizontalTension))
                 {
                     physics.HorizontalTension = dispTension;
                     c = true;
@@ -101,7 +103,8 @@ namespace SPCRSkirt.UI
 
                 float dispCompression = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysHorizontalCompression, physics.HorizontalCompression);
                 if (DrawFloatSlider(Loc.T("basic.core.horizontalCompression", "Horizontal Compression"), ref dispCompression, 0f, 1f, baseline.HorizontalCompression, "horizontal_compression",
-                    SpcrSkirtTimeline.ParamPhysHorizontalCompression, -1, groupId))
+                    SpcrSkirtTimeline.ParamPhysHorizontalCompression, -1, groupId) &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.HorizontalCompression))
                 {
                     physics.HorizontalCompression = dispCompression;
                     c = true;
@@ -128,30 +131,33 @@ namespace SPCRSkirt.UI
                 c |= DrawToggle(Loc.T("basic.core.autoSettleInit", "Auto Settle on Init"), ref physics.AutoSettleOnInit, baseline.AutoSettleOnInit);
                 c |= DrawToggle(Loc.T("basic.core.autoSettleSnap", "Auto Settle on Pose Snap"), ref physics.AutoSettleOnPoseSnap, baseline.AutoSettleOnPoseSnap);
                 return c;
-            }, ref changed, ref unusedRebuild);
+            }, ref changed, ref unusedRebuild, timelineGroupId: groupId);
 
             DrawSectionCard("Wind", Loc.F("basic.wind.title", "Wind {0}", groupTag), physics, baseline, CopySection_Wind, () =>
             {
                 bool c = false;
                 Vector3 dispWind = ResolveRuntimeVector(target, groupId, SpcrSkirtTimeline.ParamPhysWind, physics.WindForce.ToVector3());
-                if (DrawFloatSlider(Loc.T("basic.wind.x", "Wind X"), ref dispWind.x, -20f, 20f, baseline.WindForce.X, "wind_x"))
+                if (DrawFloatSlider(Loc.T("basic.wind.x", "Wind X"), ref dispWind.x, -20f, 20f, baseline.WindForce.X, "wind_x") &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.Wind))
                 {
                     physics.WindForce.X = dispWind.x;
                     c = true;
                 }
-                if (DrawFloatSlider(Loc.T("basic.wind.y", "Wind Y"), ref dispWind.y, -20f, 20f, baseline.WindForce.Y, "wind_y"))
+                if (DrawFloatSlider(Loc.T("basic.wind.y", "Wind Y"), ref dispWind.y, -20f, 20f, baseline.WindForce.Y, "wind_y") &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.Wind))
                 {
                     physics.WindForce.Y = dispWind.y;
                     c = true;
                 }
-                if (DrawFloatSlider(Loc.T("basic.wind.z", "Wind Z"), ref dispWind.z, -20f, 20f, baseline.WindForce.Z, "wind_z"))
+                if (DrawFloatSlider(Loc.T("basic.wind.z", "Wind Z"), ref dispWind.z, -20f, 20f, baseline.WindForce.Z, "wind_z") &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.Wind))
                 {
                     physics.WindForce.Z = dispWind.z;
                     c = true;
                 }
                 DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysWind, Loc.T("basic.wind.force", "Wind Force"), -1, groupId);
                 return c;
-            }, ref changed, ref unusedRebuild);
+            }, ref changed, ref unusedRebuild, timelineGroupId: groupId);
 
             if (changed)
             {
@@ -181,7 +187,8 @@ namespace SPCRSkirt.UI
 
                 float dispBlend = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysBlendRatio, physics.BlendRatio);
                 if (DrawFloatSlider(Loc.T("adv.solver.blendRatio", "Animation BlendRatio"), ref dispBlend, 0f, 1f, baseline.BlendRatio, "blend_ratio",
-                    SpcrSkirtTimeline.ParamPhysBlendRatio, -1, groupId))
+                    SpcrSkirtTimeline.ParamPhysBlendRatio, -1, groupId) &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.BlendRatio))
                 {
                     physics.BlendRatio = dispBlend;
                     c = true;
@@ -192,12 +199,14 @@ namespace SPCRSkirt.UI
                 c |= DrawFloatSlider(Loc.T("adv.solver.resetDelay", "Reset Delay (sec)"), ref physics.ResetDelaySeconds, 0f, 2f, baseline.ResetDelaySeconds, "reset_delay");
 
                 Vector3 dispGrav = ResolveRuntimeVector(target, groupId, SpcrSkirtTimeline.ParamPhysGravity, physics.Gravity.ToVector3());
-                if (DrawFloatSlider(Loc.T("adv.solver.gravityX", "Gravity X"), ref dispGrav.x, -20f, 20f, baseline.Gravity.X, "gravity_x"))
+                if (DrawFloatSlider(Loc.T("adv.solver.gravityX", "Gravity X"), ref dispGrav.x, -20f, 20f, baseline.Gravity.X, "gravity_x") &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.Gravity))
                 {
                     physics.Gravity.X = dispGrav.x;
                     c = true;
                 }
-                if (DrawFloatSlider(Loc.T("adv.solver.gravityZ", "Gravity Z"), ref dispGrav.z, -20f, 20f, baseline.Gravity.Z, "gravity_z"))
+                if (DrawFloatSlider(Loc.T("adv.solver.gravityZ", "Gravity Z"), ref dispGrav.z, -20f, 20f, baseline.Gravity.Z, "gravity_z") &&
+                    target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.Gravity))
                 {
                     physics.Gravity.Z = dispGrav.z;
                     c = true;
@@ -206,7 +215,7 @@ namespace SPCRSkirt.UI
                 DrawTimelineVectorRow(SpcrSkirtTimeline.ParamPhysGravity, Loc.T("timeline.physGravity", "Gravity"), -1, groupId);
                 c |= DrawToggle(Loc.T("adv.solver.windToAnim", "Wind -> Anim Blend"), ref physics.EnableWindForcePowerToAnimationBlendRatio, baseline.EnableWindForcePowerToAnimationBlendRatio);
                 return c;
-            }, ref changed, ref unusedRebuild);
+            }, ref changed, ref unusedRebuild, timelineGroupId: groupId);
 
             DrawSectionCard("Curves", Loc.F("adv.curves.title", "Curves (Start -> End) {0}", groupTag), physics, baseline, CopySection_Curves, () =>
             {
@@ -275,7 +284,8 @@ namespace SPCRSkirt.UI
                 {
                     float dispSpeed = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysFakeWaveSpeed, physics.FakeWaveSpeed);
                     if (DrawFloatSlider(Loc.T("adv.fakeWave.speed", "Fake Wave Speed"), ref dispSpeed, 0f, 30f, baseline.FakeWaveSpeed, "fake_wave_speed",
-                        SpcrSkirtTimeline.ParamPhysFakeWaveSpeed, -1, groupId))
+                        SpcrSkirtTimeline.ParamPhysFakeWaveSpeed, -1, groupId) &&
+                        target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.FakeWaveSpeed))
                     {
                         physics.FakeWaveSpeed = dispSpeed;
                         c = true;
@@ -283,14 +293,15 @@ namespace SPCRSkirt.UI
 
                     float dispPower = ResolveRuntimeFloat(target, groupId, SpcrSkirtTimeline.ParamPhysFakeWavePower, physics.FakeWavePower);
                     if (DrawFloatSlider(Loc.T("adv.fakeWave.power", "Fake Wave Power"), ref dispPower, 0f, 0.5f, baseline.FakeWavePower, "fake_wave_power",
-                        SpcrSkirtTimeline.ParamPhysFakeWavePower, -1, groupId))
+                        SpcrSkirtTimeline.ParamPhysFakeWavePower, -1, groupId) &&
+                        target.BeginTimelinePhysicsEdit(physics, groupId, SkirtTimelineField.FakeWavePower))
                     {
                         physics.FakeWavePower = dispPower;
                         c = true;
                     }
                 }
                 return c;
-            }, ref changed, ref unusedRebuild);
+            }, ref changed, ref unusedRebuild, timelineGroupId: groupId);
 
             if (changed)
             {
@@ -319,20 +330,26 @@ namespace SPCRSkirt.UI
             DrawSectionCard("SurfaceDeform", Loc.T("settings.deform.title", "Surface Deform (Layer 2) [Character Global]"), cfg, baseline, CopySection_SurfaceDeform, () =>
             {
                 bool c = false;
-                c |= DrawToggle(Loc.T("settings.deform.enable", "Enable Surface Deform (Layer 2)"), ref cfg.EnableSurfaceDeform, baseline.EnableSurfaceDeform,
-                    SpcrSkirtTimeline.ParamDeformEnabled);
+                bool dispDeform = cfg.EnableSurfaceDeform;
+                if (DrawToggle(Loc.T("settings.deform.enable", "Enable Surface Deform (Layer 2)"), ref dispDeform, baseline.EnableSurfaceDeform,
+                    SpcrSkirtTimeline.ParamDeformEnabled) && target.BeginTimelineDeformEnabledEdit())
+                {
+                    cfg.EnableSurfaceDeform = dispDeform;
+                    c = true;
+                }
 
-                float dispMargin = ResolveRuntimeFloat(target, _selectedGroupId, SpcrSkirtTimeline.ParamDeformMargin, cfg.SurfaceDeformMargin);
+                // キャラ共通の項目なので、選択中のグループではなく、キャラ全体の上書き → ルートの設定の順に表示する。
+                float dispMargin = ResolveRuntimeFloat(target, string.Empty, SpcrSkirtTimeline.ParamDeformMargin, cfg.SurfaceDeformMargin);
                 if (DrawFloatSlider(Loc.T("settings.deform.margin", "Surface Deform Margin"), ref dispMargin, 0f, 0.015f, baseline.SurfaceDeformMargin,
-                    "sd_margin", SpcrSkirtTimeline.ParamDeformMargin))
+                    "sd_margin", SpcrSkirtTimeline.ParamDeformMargin) && target.BeginTimelineDeformEdit(SkirtTimelineField.DeformMargin))
                 {
                     cfg.SurfaceDeformMargin = dispMargin;
                     c = true;
                 }
 
-                float dispMaxOffset = ResolveRuntimeFloat(target, _selectedGroupId, SpcrSkirtTimeline.ParamDeformMaxOffset, cfg.SurfaceDeformMaxOffset);
+                float dispMaxOffset = ResolveRuntimeFloat(target, string.Empty, SpcrSkirtTimeline.ParamDeformMaxOffset, cfg.SurfaceDeformMaxOffset);
                 if (DrawFloatSlider(Loc.T("settings.deform.maxOffset", "Surface Deform Max Offset"), ref dispMaxOffset, 0.005f, 0.08f, baseline.SurfaceDeformMaxOffset,
-                    "sd_max_offset", SpcrSkirtTimeline.ParamDeformMaxOffset))
+                    "sd_max_offset", SpcrSkirtTimeline.ParamDeformMaxOffset) && target.BeginTimelineDeformEdit(SkirtTimelineField.DeformMaxOffset))
                 {
                     cfg.SurfaceDeformMaxOffset = dispMaxOffset;
                     c = true;
@@ -721,6 +738,7 @@ namespace SPCRSkirt.UI
                             _selectedGroupId = PhysicsGroupIds.Default;
                             _selectedSlotKey = string.Empty;
                         }
+                        target.RemoveTimelineGroup(removedId);
                         InvalidateScratchPhysics();
                         _statusMessage = Loc.F("status.groupDeleted", "Deleted group '{0}'.", removedId);
                         changed = true;
@@ -825,6 +843,7 @@ namespace SPCRSkirt.UI
                         _weightCleanupApplyPending = false;
                         _weightCleanupPendingTarget = null;
                         _weightCleanupConfig = null;
+                        target.ConfirmWeightCleanupStrengths();
                         target.CommitManualEdit();
                     }
                 }
@@ -836,6 +855,7 @@ namespace SPCRSkirt.UI
                         _weightCleanupApplyPending = false;
                         _weightCleanupPendingTarget = null;
                         _weightCleanupConfig = null;
+                        target.ConfirmWeightCleanupStrengths();
                         target.CommitManualEdit();
                     }
                 }

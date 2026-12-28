@@ -150,6 +150,11 @@ namespace SPCRSkirt.Deform
         private int _activeCount;
         // L2 診断用の作業領域。計測中の Step 内でのみ有効（メインスレッド専用）。
         private bool _diagTiming;
+        /// <summary>
+        /// 所有する L1 Controller と経過時間を突き合わせる領域。診断が有効な間、マネージャが <see cref="Step"/> の直前に設定する。
+        /// 診断が無効なら参照しない。
+        /// </summary>
+        internal SkirtLayerClock LayerClock;
         private long _diagCullTicks, _diagPrepareTicks, _diagSmoothTicks, _diagFinalizeTicks, _diagUploadTicks;
         private float _currentDecay;
 
@@ -1193,7 +1198,7 @@ namespace SPCRSkirt.Deform
             return weight;
         }
 
-        /// <summary>変形を 1 フレーム分進める。診断が有効な場合は、処理段階ごとの時間も記録する。</summary>
+        /// <summary>L1 と同期しない単独運用で、変形を 1 フレーム分進める。減衰時間は <paramref name="dt"/> と録画設定から求める。</summary>
         /// <param name="colliders">このフレームのコライダー。先頭に OuterPusher を並べる。</param>
         /// <param name="colliderCount">有効なコライダー数。</param>
         /// <param name="outerPusherCount">先頭に並ぶ OuterPusher の件数。</param>
@@ -1202,10 +1207,28 @@ namespace SPCRSkirt.Deform
         /// <param name="forceResetResidual">残留変形をリセットするか。非表示中の要求は、再表示時まで保留する。</param>
         public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
         {
+            Step(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual, false, 0f);
+        }
+
+        /// <summary>
+        /// 変形を 1 フレーム分進める。診断が有効な場合は、処理段階ごとの時間も記録する。
+        /// L1 と同期する場合、0 秒では残留変形の減衰だけが止まり、接触・Grab・平滑化・表示の更新は続く。
+        /// </summary>
+        /// <param name="colliders">このフレームのコライダー。先頭に OuterPusher を並べる。</param>
+        /// <param name="colliderCount">有効なコライダー数。</param>
+        /// <param name="outerPusherCount">先頭に並ぶ OuterPusher の件数。</param>
+        /// <param name="cfg">変形に使う設定。null なら何もしない。</param>
+        /// <param name="dt">前フレームからの経過時間（秒）。L1 と同期する場合は使わない。</param>
+        /// <param name="forceResetResidual">残留変形をリセットするか。非表示中の要求は、再表示時まで保留する。</param>
+        /// <param name="hasL1Time">L1 が進めた時間と同期するか。</param>
+        /// <param name="l1Seconds">L1 が進めた有限・非負の時間（秒）。上下限を掛けず、そのまま減衰に使う。</param>
+        public void Step(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt,
+            bool forceResetResidual, bool hasL1Time, float l1Seconds)
+        {
             var diag = SkirtLayer2Diagnostics.Recorder;
             if (!diag.Enabled)
             {
-                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual);
+                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual, hasL1Time, l1Seconds);
                 return;
             }
 
@@ -1215,7 +1238,7 @@ namespace SPCRSkirt.Deform
             _diagTiming = true;
             try
             {
-                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual);
+                StepCore(colliders, colliderCount, outerPusherCount, cfg, dt, forceResetResidual, hasL1Time, l1Seconds);
             }
             finally
             {
@@ -1229,7 +1252,8 @@ namespace SPCRSkirt.Deform
         /// 1 フレーム分の変形処理の本体。所有権と表示の確認、BlendShape とボーン行列の更新、カリングを行い、
         /// 対象があれば投影・平滑化・確定へ進む。対象も残留変形もなければ、元の表示へ戻して終える。
         /// </summary>
-        private void StepCore(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt, bool forceResetResidual)
+        private void StepCore(SurfaceColliderInfo[] colliders, int colliderCount, int outerPusherCount, SPCRSkirtConfig cfg, float dt,
+            bool forceResetResidual, bool hasL1Time, float l1Seconds)
         {
             if (cfg == null) return;
 
@@ -1278,7 +1302,7 @@ namespace SPCRSkirt.Deform
                 return;
             }
 
-            float effDt = SkirtSurfaceSolver.ResolveEffectiveDt(Time.captureFramerate, dt);
+            float effDt = hasL1Time ? l1Seconds : SkirtSurfaceSolver.ResolveEffectiveDt(Time.captureFramerate, dt);
 
             if (!_diagTiming)
             {
@@ -1290,6 +1314,7 @@ namespace SPCRSkirt.Deform
 
             mark = Stopwatch.GetTimestamp();
             PrepareActiveGroups(activeCount, effDt, cfg);
+            LayerClock?.NoteL2(effDt);
             long now = Stopwatch.GetTimestamp();
             _diagPrepareTicks = now - mark;
             mark = now;
@@ -1522,7 +1547,7 @@ namespace SPCRSkirt.Deform
         /// </summary>
         private void PrepareActiveGroups(int activeCount, float effDt, SPCRSkirtConfig cfg)
         {
-            _currentDecay = Mathf.Exp(-cfg.SurfaceDeformReturnSpeed * effDt);
+            _currentDecay = SkirtSurfaceSolver.SanitizeDecay(Mathf.Exp(-cfg.SurfaceDeformReturnSpeed * effDt), effDt);
             _currentConfig = cfg;
             Array.Clear(_groupPrepared, 0, _groupCount);
             Array.Clear(_targetDelta, 0, _groupCount);

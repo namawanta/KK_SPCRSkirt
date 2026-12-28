@@ -37,6 +37,19 @@ namespace SPCRSkirt.Core
         GroupDisallowedOrMissing = 6
     }
 
+    /// <summary>Pick したポイントを保存できなかった理由。None 以外の間は、そのスロットの Grab を適用しない。</summary>
+    public enum SkirtGrabPickFailure
+    {
+        /// <summary>失敗なし。</summary>
+        None = 0,
+        /// <summary>代表の枝から外れたポイントで、チェーン番号を逆引きできない。</summary>
+        ChainUnmapped = 1,
+        /// <summary>掴めないポイント、または構築済みの範囲外。</summary>
+        InvalidPoint = 2,
+        /// <summary>チェーン番号が、保存できる上限の 63 を超えている。</summary>
+        ChainLimitExceeded = 3
+    }
+
     /// <summary>チェーン番号入力の検査結果。</summary>
     public enum SkirtGrabChainInputStatus
     {
@@ -518,6 +531,24 @@ namespace SPCRSkirt.Core
                 && pickedChainIndex <= MaxManualChainIndex
                 && pickedChainIndex < builtChainCount
                 && hasMovablePoint;
+        }
+
+        /// <summary>
+        /// Pick したポイントを保存できない理由を分類する。保存できる場合は <see cref="SkirtGrabPickFailure.None"/> を返す。
+        /// </summary>
+        /// <param name="mapped">ポイントからチェーン番号を逆引きできたか。</param>
+        /// <param name="chainIndex">逆引きしたチェーン番号。</param>
+        /// <param name="builtChainCount">構築済みのチェーン数。</param>
+        /// <param name="validPoint">範囲内にある可動ポイントか。</param>
+        public static SkirtGrabPickFailure ClassifyPickedChain(
+            bool mapped, int chainIndex, int builtChainCount, bool validPoint)
+        {
+            if (!validPoint) return SkirtGrabPickFailure.InvalidPoint;
+            if (!mapped) return SkirtGrabPickFailure.ChainUnmapped;
+            if (chainIndex > MaxManualChainIndex) return SkirtGrabPickFailure.ChainLimitExceeded;
+            return CanCommitPickedChain(chainIndex, builtChainCount, true)
+                ? SkirtGrabPickFailure.None
+                : SkirtGrabPickFailure.InvalidPoint;
         }
 
         // ---- C1: 共通腰 W ローカル座標・環重心偏角・退化フォールバック ----------------------
