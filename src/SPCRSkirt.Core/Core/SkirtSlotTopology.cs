@@ -211,15 +211,22 @@ namespace SPCRSkirt.Core
         /// <summary>
         /// 列挙型の全項目を部位へ分類し、部位が決まった項目だけを元の順序で並べた配列を作る。
         /// 名前で決まらない項目は、ゲーム側の頭判定に当たれば頭とし、それでも不明なら除く。
+        /// 値をキーへ変換できない項目も除く。名前と値の数が違う場合は、短い方に合わせる。
         /// </summary>
-        /// <param name="names">項目の名前。<paramref name="keys"/> と同じ順序で並べる。</param>
-        /// <param name="keys">項目の値。</param>
+        /// <typeparam name="TKey">取り付け先キーの型（列挙型）。</typeparam>
+        /// <param name="names">項目の名前。<paramref name="values"/> と同じ順序で並べる。</param>
+        /// <param name="values">
+        /// 項目の値。他プラグインが <see cref="Enum.GetValues"/> の結果を差し替えることがあるため、
+        /// <typeparamref name="TKey"/> の配列に限らず、基底整数型や object の配列も受け取る。
+        /// </param>
         /// <param name="isPartsOfHead">ゲーム側の頭判定。null なら使わない。</param>
         public static SkirtAttachKeyEntry<TKey>[] BuildAttachKeyTable<TKey>(
-            string[] names, TKey[] keys, Func<string, bool> isPartsOfHead)
+            string[] names, Array values, Func<string, bool> isPartsOfHead)
         {
-            var entries = new List<SkirtAttachKeyEntry<TKey>>(names.Length);
-            for (int i = 0; i < names.Length; i++)
+            if (names == null || values == null) return new SkirtAttachKeyEntry<TKey>[0];
+            int count = Math.Min(names.Length, values.Length);
+            var entries = new List<SkirtAttachKeyEntry<TKey>>(count);
+            for (int i = 0; i < count; i++)
             {
                 string n = names[i];
                 SkirtAttachRegion region = n == "HeadParent" || n == "HairParent"
@@ -227,10 +234,38 @@ namespace SPCRSkirt.Core
                     : ClassifyAttachKey(n);
                 if (region == SkirtAttachRegion.Unknown && isPartsOfHead != null && isPartsOfHead(n))
                     region = SkirtAttachRegion.Head;
-                if (region != SkirtAttachRegion.Unknown)
-                    entries.Add(new SkirtAttachKeyEntry<TKey>(keys[i], region));
+                TKey key;
+                if (region != SkirtAttachRegion.Unknown && TryConvertAttachKey(values.GetValue(i), out key))
+                    entries.Add(new SkirtAttachKeyEntry<TKey>(key, region));
             }
             return entries.ToArray();
+        }
+
+        /// <summary>
+        /// ボックス化された列挙値または整数値をキーへ変換する。null やそれ以外の型では false。
+        /// <see cref="Enum.ToObject(Type, object)"/> は実行環境によって小数なども受け付けるため、先に型を確かめる。
+        /// </summary>
+        private static bool TryConvertAttachKey<TKey>(object raw, out TKey key)
+        {
+            key = default(TKey);
+            if (raw == null) return false;
+            if (raw is TKey)
+            {
+                key = (TKey)raw;
+                return true;
+            }
+            // 列挙値の TypeCode は基底整数型になる。SByte から UInt64 までが整数型。
+            TypeCode code = Type.GetTypeCode(raw.GetType());
+            if (code < TypeCode.SByte || code > TypeCode.UInt64) return false;
+            try
+            {
+                key = (TKey)Enum.ToObject(typeof(TKey), raw);
+                return true;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private static bool StartsWithAny(string s, string[] prefixes)

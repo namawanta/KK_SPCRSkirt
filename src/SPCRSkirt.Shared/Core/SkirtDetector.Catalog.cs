@@ -593,11 +593,27 @@ namespace SPCRSkirt.Core
         /// 実行中のゲームの列挙型から型の初期化時に 1 回だけ作るため、KK と KKS の項目や値の差は自動で反映される。
         /// 頭の判定に <see cref="ValidAccessoryParentKeys"/> を使うので、必ずその宣言より後に置く。
         /// </summary>
-        private static readonly SkirtAttachKeyEntry<ChaReference.RefObjKey>[] AttachKeyTable =
-            SkirtSlotClassifier.BuildAttachKeyTable(
-                Enum.GetNames(typeof(ChaReference.RefObjKey)),
-                (ChaReference.RefObjKey[])Enum.GetValues(typeof(ChaReference.RefObjKey)),
-                TryCheckPartsOfHead);
+        private static readonly SkirtAttachKeyEntry<ChaReference.RefObjKey>[] AttachKeyTable = CreateAttachKeyTable();
+
+        /// <summary>
+        /// <see cref="AttachKeyTable"/> を作る。MoreAccessoryParents などが列挙値の配列を object の配列へ差し替えるため、
+        /// 配列のままキャストせず、要素ごとに変換する。失敗しても型の初期化は止めず、警告を出して空の表を返す。
+        /// </summary>
+        private static SkirtAttachKeyEntry<ChaReference.RefObjKey>[] CreateAttachKeyTable()
+        {
+            try
+            {
+                return SkirtSlotClassifier.BuildAttachKeyTable<ChaReference.RefObjKey>(
+                    Enum.GetNames(typeof(ChaReference.RefObjKey)),
+                    Enum.GetValues(typeof(ChaReference.RefObjKey)),
+                    TryCheckPartsOfHead);
+            }
+            catch (Exception ex)
+            {
+                SpcrSkirtPlugin.Log?.LogWarning("[Detect] Attach key table unavailable; using body bones only: " + ex);
+                return new SkirtAttachKeyEntry<ChaReference.RefObjKey>[0];
+            }
+        }
 
         /// <summary>体のボーン階層から名前で探し、部位を登録する骨の名前。</summary>
         private static readonly string[] AttachBodyBoneNames =

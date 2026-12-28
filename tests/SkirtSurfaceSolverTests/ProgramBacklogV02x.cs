@@ -421,13 +421,34 @@ internal static partial class Program
                 if (region == SkirtAttachRegion.Unknown && head(names[i])) region = SkirtAttachRegion.Head;
                 if (region != SkirtAttachRegion.Unknown) expected.Add(values[i] + "=" + region);
             }
-            var table = SkirtSlotClassifier.BuildAttachKeyTable(names, values, head);
+            var table = SkirtSlotClassifier.BuildAttachKeyTable<AttachKey>(names, values, head);
             var actual = table.Select(e => e.Key + "=" + e.Region).ToList();
             Ag("ag7-table-equals-previous-loop", expected.SequenceEqual(actual), string.Join(" ", actual));
             Ag("ag7-known-regions", actual.Contains("HeadParent=Head") && actual.Contains("HairParent=Head") && actual.Contains("ObjEyeline=Head") &&
                 actual.Contains("a_n_neck=UpperBody") && actual.Contains("a_n_waist=WaistLowerBody") && actual.Contains("k_f_handL_01=UpperBody") &&
                 table.All(e => e.Region != SkirtAttachRegion.Unknown) && !actual.Any(a => a.StartsWith("ObjBody") || a.StartsWith("DB_SKIRT_TOP")));
-            Ag("ag7-no-head-callback", SkirtSlotClassifier.BuildAttachKeyTable(names, values, null).Length == table.Length - 1);
+            Ag("ag7-no-head-callback", SkirtSlotClassifier.BuildAttachKeyTable<AttachKey>(names, values, null).Length == table.Length - 1);
+
+            // Other plugins replace the result of Enum.GetValues, so the array type is not guaranteed.
+            Func<string[], Array, List<string>> build = (n, v) =>
+                SkirtSlotClassifier.BuildAttachKeyTable<AttachKey>(n, v, head).Select(e => e.Key + "=" + e.Region).ToList();
+            Ag("ag7-int-array", build(names, values.Select(v => (int)v).ToArray()).SequenceEqual(expected));
+            Ag("ag7-object-array-of-enum", build(names, values.Cast<object>().ToArray()).SequenceEqual(expected));
+            Ag("ag7-object-array-of-int", build(names, values.Select(v => (object)(int)v).ToArray()).SequenceEqual(expected));
+
+            // Same shape as MoreAccessoryParents: object[] from an ArrayList, with undefined values and their names appended.
+            var extended = new System.Collections.ArrayList(values) { Enum.ToObject(typeof(AttachKey), 1000), Enum.ToObject(typeof(AttachKey), 1001) };
+            Ag("ag7-extended-object-array", build(names.Concat(new[] { "cf_j_waist01", "cf_j_unknown" }).ToArray(), extended.ToArray())
+                .SequenceEqual(expected.Concat(new[] { "1000=WaistLowerBody" })));
+
+            // Bad elements are dropped alone, and the elements after them keep their own names.
+            var mixedNames = new[] { "a_n_waist", "a_n_back", "a_n_neck", "a_n_leg_L", "HeadParent", "a_n_kokan", "a_n_bust_f" };
+            var mixed = build(mixedNames, new object[] { AttachKey.a_n_waist, null, "text", 56, new object(), 1.5, AttachKey.a_n_bust_f });
+            Ag("ag7-bad-elements-skipped", mixed.SequenceEqual(new[] { "a_n_waist=WaistLowerBody", "a_n_leg_L=WaistLowerBody", "a_n_bust_f=UpperBody" }),
+                string.Join(" ", mixed));
+            Ag("ag7-length-mismatch", build(mixedNames, new[] { 55 }).SequenceEqual(new[] { "a_n_waist=WaistLowerBody" }) &&
+                build(new[] { "a_n_waist" }, new[] { 55, 54 }).SequenceEqual(new[] { "a_n_waist=WaistLowerBody" }) &&
+                build(names, null).Count == 0 && build(null, values).Count == 0);
 
             string body = Af6.Body("Core/SkirtDetector.Catalog.cs", "public static Dictionary<Transform, SkirtAttachRegion> BuildAttachNodeMap(");
             Ag("ag7-no-enum-reflection-in-method", body.Contains("chaControl.GetReferenceInfo(AttachKeyTable[i].Key)") && body.Contains("AttachBodyBoneNames[i]") &&
@@ -435,7 +456,13 @@ internal static partial class Program
             // Static initializers run in textual order, and the head check reads ValidAccessoryParentKeys.
             Ag("ag7-table-initialized-after-its-inputs", Af6.InOrder(Source("Core/SkirtDetector.Catalog.cs"),
                 "private static readonly HashSet<string> ValidAccessoryParentKeys", "private static readonly SkirtAttachKeyEntry<ChaReference.RefObjKey>[] AttachKeyTable",
-                "SkirtSlotClassifier.BuildAttachKeyTable(", "TryCheckPartsOfHead);", "BuildAttachNodeMap("));
+                "SkirtSlotClassifier.BuildAttachKeyTable<ChaReference.RefObjKey>(", "TryCheckPartsOfHead);", "BuildAttachNodeMap("));
+
+            string catalog = string.Concat(Source("Core/SkirtDetector.Catalog.cs").Where(c => !char.IsWhiteSpace(c)));
+            Ag("ag7-no-direct-enum-array-cast", catalog.Contains("Enum.GetValues(typeof(ChaReference.RefObjKey))") && !catalog.Contains("[])Enum.GetValues"));
+            Ag("ag7-initializer-cannot-throw", catalog.Contains("AttachKeyTable=CreateAttachKeyTable();") && Af6.InOrder(
+                Af6.Body("Core/SkirtDetector.Catalog.cs", "private static SkirtAttachKeyEntry<ChaReference.RefObjKey>[] CreateAttachKeyTable("),
+                "try", "Enum.GetNames(", "Enum.GetValues(", "catch (Exception ex)", "LogWarning(", "return new SkirtAttachKeyEntry<ChaReference.RefObjKey>[0];"));
         }
 
         // ---- Backlog-8 --------------------------------------------------------------------------
