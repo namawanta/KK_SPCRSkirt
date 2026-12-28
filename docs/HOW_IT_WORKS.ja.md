@@ -112,6 +112,10 @@
   - `Ring Anti-Twist` と `Surface Collision` は、これらの拘束と併用されます。
 - **プリセット**: 内蔵 4 プリセットは、新しいパラメータに合わせて調整し直しています（[内蔵プリセット 4 種の比較](PARAMETERS_REFERENCE.ja.md#9-内蔵プリセット-4-種の比較) を参照）。
 - **ジッター抑制**: 接触・角度制限・可動域制限による補正変位を、独立した 3 段階で速度の再構成から取り除き、座り／しゃがみ／逆立ち姿勢でのプルプル振動を抑えます。
+- **フレーム時間収支と姿勢急変の観測基準**:
+  - 累積時間が `MaxLoopCount × SubSteps` の固定回数を超える低 FPS 時（3 人・20〜35 FPS 等）は、計算回数を増やして悪循環させるのではなく、回数を上限に保ったままサブステップ幅を `min(1.5 × fixedStep, 0.025 s)` まで広げて時間を消化します。それでも超過した分は固定幅の整数倍だけ `StepCap` 損失に計上し、1 回未満の端数は次回へ持ち越します。録画用の `Exact Capture`（`Time.captureFramerate > 0`）は専用分岐で扱い、切替時の端数破棄は `ModeSwitchDiscard` として分離します。
+  - 高 FPS のゼロステップフレーム（正の入力はあるが固定 1 回分に満たない状態）でも、`Warp` と `Auto Settle` の判定を通します。観測基準は初期化・リセット・整定・実積分完了でのみ更新される独立基準を使うため、複数フレームにまたがる急変も取りこぼさず、`Refit Colliders` の形状変更は誤検知しません。テーパーカプセルは有向角（180° 折り返しなし）、中心移動は `Pose Snap Root Distance > 0` のときに検査します。
+  - ユーザーによる明示停止（`_IsPaused`）中は残り時間・フェード・遅延・`Warp`・Timeline `Stop` をすべて保持し、`Time.timeScale == 0` 等の時計停止のみの場合は通常積分を止めつつ明示 `Stop` だけを実行します。遅延および即時の `ResetPhysics` は共通の完了経路で残り時間と `Warp` を失効させ、`SettleGeneration` を進めて同フレームの重複実行・反映を抑止します。
 - **`Movable Limit Radius`**: グループ単位で `0.01〜0.50 m` を指定すると、各物理点が元アニメ姿勢（`PointRW.Position_CurrentTransform`）からその半径以内に拘束されます。`OFF`（既定）では無効です（ダミー GameObject を生成しないゼロ GO 方式）。
 - **マルチスレッドと安全性の両立**: KKS ビルドでは重い物理シミュレーション本体（`JobExecuteSimulation`）を Unity JobSystem のワーカースレッドで並列実行し、KK ビルドでは互換配列＋非 Job 直列パスで安全に実行します。ボーン `Transform` の読み書き 4 箇所は両環境ともメインスレッドで親→子配列順に実行することで、複数コントローラ（グループ併用時等）の競合・ボーン爆発を防いでいます。
 
@@ -143,6 +147,7 @@
    - 距離 `0.1〜2.5mm` かつ逆法線の非接続メッシュ層（裏地）を自動ペアリングし、外層変位へ元ギャップ保持で追従させます。
    - 初期化前に全頂点のウェイト・ボーン参照・`bindposes`・三角形添字の有限性と整合性を検証し、問題のある `SkinnedMeshRenderer`（SMR）だけを安全にスキップします。主な理由は、非可読メッシュ、`negative-weight`（負ウェイト）、`non-finite-weight`、`invalid-positive-bone-index`（不正ボーン添字）、`null-positive-bone`、`zero-or-tiny-weight-sum` です。他のメッシュと第1層は動作を続け、スキップしたメッシュ名と理由をログと診断へ出力します。混合ウェイト境界は全正重み骨の保守的 AABB 展開で候補漏れを防ぎます。
    - シーン内の他キャラの腕・手・太もも・ふくらはぎは独立した供給レジストリで管理され、相手キャラが L2 OFF やスカート FK 中でも共有コライダープール（SPCR OFF 時はバニラ `DynamicBoneCollider`）経由で重複なく反応します。Studio アイテムの `DynamicBoneCollider` にも対応します。
+  - **第1層との時計同期**: 第1層 Controller に所有される第2層デフォーマは、第1層が実際に積分した秒数をそのまま受け取ります（`0.001〜0.05 s` での再クランプや `1/captureFramerate` による上書きはしません）。`0 s` フレームでは残留変位の指数減衰のみが停止し、接触投影・Grab つまみ更新・平滑化・表示更新は継続します。当フレーム・当世代の有効値が欠けている場合は `0 s` で保留し、`L1ClockMissing` を加算します。
    - 静止時は `Settle Skip` / `Rest Mode` により GPU アップロードを 0 回へ抑止し、表面コライダーの構築も可能な範囲で省略・共有します（`P-3a` / `P-3b`、[2.5](#25-軽量化と診断ダンプの見方) を参照）。高ポリゴン衣装（アクティブグループ `>= 1024`）は常駐ワーカースレッドで並列計算します。
 
 ### 2.4 ウェイトクリーンアップ（`Weight Cleanup`・グループ別オプトイン）
@@ -216,8 +221,10 @@ MOD 衣装によっては、自動ウェイト付けの漏れにより太もも�
 - **第2層頂点つまみ尖り＋干渉除外**:
   - 対象ボーンに対応する溶接グループをバインド空間基準で特定し、平滑化の各パス後にアンカー変位を再固定することで指先がキュッと尖って持ち上がります。
   - つまみ点から半径 `Grab Exclude Push Radius` 以内はパス 1（手コライダー押し込み）を自動除外し、掴んでいる指と布の押し返し干渉を防ぎます。
-- **決定論的アンカー（`Pick`）と衣装変更時の安全抑止**:
+- **決定論的アンカー（`Pick`）・布長ヒント・衣装変更時の安全抑止**:
   - **`Pick` ボタン**を押すと、現在位置から最寄りの裾ポイントを `(TargetGroupId, ChainIndex, PickOriginSlotKey, DepthRatio, Anchors)` として腰ローカル基準で確定保存するため、Timeline シークや `VideoExport` 再録画、チェーン本数変化や左右反転衣装でも同じ方向を再現できます。
+  - `Pick` 確定時に 1 回だけ（`LateUpdate` 負荷 0・自動強制クランプなし）、有効な構造辺の長さから同一グループ内の他アクティブ枠との最短布長を計算し、同一点競合または `5 mm` 超の不足がある場合は 0 始まり表記（例：`Grab 0`）で目安と代替鎖候補（全対象実体で有効な候補がある場合）を `Grab` ウィンドウに表示します。`Grab Max Reach Scale` や枠設定の変更・再構築でキャッシュヒントは失効します。
+  - Pick 失敗理由は「分岐鎖で代表鎖番号へ逆引きできない」「無効点・構築範囲外」「実際の鎖番号が 64 以上」の 3 種に分離表示します。
   - 衣装・アクセ変更が起きた場合はコーデ保存値を壊さずにランタイム抑止フラグ（`RearmRequired`）を立てて自動誤掴みを防ぎます。新衣装で `Pick` を押すか、`Weight = 0` / `Enabled = OFF` を経由すると再アームされます（Studio シーンロード直後の自動再適用は 30 フレームのセトリング保護により誤抑止されません）。
 
 ---
@@ -236,6 +243,16 @@ MOD 衣装によっては、自動ウェイト付けの漏れにより太もも�
    - 値の読み出しは Timeline の保持値、該当グループの稼働インスタンスのランタイム実値の順に優先し、補間中に遅延 `CustomPhysics` を自動生成しません。
    - `Surface Deform` の項目はキャラ全体に適用されます。
    - `grab.*` はスロット番号（`SlotIndex` 0〜3）で識別されます。
+5. **再生観測・`Stop`・自然ループ・スクラブ制御**:
+   - 診断 OFF の間も `SpcrSkirtPipelineRunner` が毎フレーム 1 回だけ Timeline の再生時計（`playbackTime` / `isPlaying` / `duration`）を観測し、`Stop` / `Play` / `Pause` / `NextFrame` / `PreviousFrame` / `SeekPlaybackTime` / `ApplyPlaybackTime` / `OnGridTopMouse` への観測専用フックと組み合わせて操作を識別します（フック取得不可時はポーリング推定へ縮退し、曖昧な遷移を強制 `Stop` にしません）。
+   - 操作はシーン世代ごとの単調増加通番（および独立した `LatestStopSeq`）で管理され、各 Controller が Stage B と Grab 更新後に個別に消費します（`VideoExport` のフレーム末 `Stop` 等、ランナー通過後に届いた操作は次周期で回収します）。`SeekPlaybackTime` / `ApplyPlaybackTime` の処理中は `GetPlaybackState()` が操作前の再生状態を返し、Timeline 側の一時フラグ書換で T-1 の UI/GCT 優先権を誤判定させません。
+   - `Auto Settle on Pose Snap` が ON の場合：
+     - 明示 **`Stop`**（`0 → 0` の同値停止や `Time.timeScale == 0` 中も含む）は `Settle`（`L1Reason.Seek`）を 1 回実行し、録画開始時の再現性を高めるため Stop 専用で `FakeWave` 位相と `CollisionScale` をフェード・風反映後の基準値へ初期化します（通常の姿勢急変では触りません）。
+     - 同位置での **`Pause`** は強制 `Settle`・残時間破棄・第2層リセットを行いません（Unity の時計が動いていれば物理は継続して揺れます）。
+     - **自然ループ折り返し**（`loopWrap`）は速度と残時間を維持し、`0.35 s` 冷却のみ迂回して `DetectPoseSnap` へ委ねます（シームレスループは途切れず、不連続ループは即座に整定）。
+     - **1 コマ送り**（`NextFrame` / `PreviousFrame`）は連続小移動の途中で残時間を切り直さず冷却迂回の `DetectPoseSnap` へ委ねます。**グリッドの連続スクラブ**は先頭の大移動で 1 回整定したあと、押下中は途中の整定を抑止し、離した時点で未反映の最終姿勢だけを 1 回整定します。
+     - Timeline 整定の直後の有効 1 フレームのみ、アニメ姿勢の遅着に備えて冷却迂回の再確認（`postActionRecheck`）を許可し、無意味な重複（`duplicate`）と分けて記録します。
+   - `Auto Settle on Pose Snap` が OFF の場合、Timeline 操作由来の強制 `Settle`・合成 `Warp`・`SettleGeneration` 更新は一切行わず、`Stop` や単発 Seek 開始時の旧残時間整理だけを行います。
 
 ### 4.2 VNGE Clip（VNAnime2 / Clip2）連携（GCT 経由）
 VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本体を無改造のまま Clip2 でキーフレーム補間できます。
@@ -245,7 +262,7 @@ VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本
 3. `SpcrSkirtCharaController` を展開して追跡したいプロパティ（`Grab0*`〜`Grab3*`〔各 `Enabled` / `Weight` / `Chain` / `Depth` / `Offset`〕、`TimelineWindForce`、`TimelineGravity`、`TimelineBlendRatio`、`TimelineSurfaceDeform*` 等）にチェックを入れ、**`Update`** を押します（一覧に `+GCT` が付与されます）。
 4. **VNAnime2（Clip2）** でキャラを追加し、`gct_data` プロパティにキーフレームを登録して再生・補間します（同値書き込みは内部で自動スキップされます）。
 
-Timeline がグループ単位の値を扱うのに対し、GCT の `Timeline*` プロパティは**キャラ共通の設定**を直ちに書き換え、物理項目・`Surface Deform` 項目ともに全グループへランタイム反映します（各グループの個別物理設定 `CustomPhysics` 自体は書き換えません）。グループごとに別の物理値を動かしたい場合は Timeline の `[O]` を使ってください。プリセットの読み込みはグループの物理設定全体を置き換える操作で、GCT のプロパティでは行えません。
+Timeline がグループ単位の値を扱うのに対し、GCT の `Timeline*` プロパティは**キャラ共通の設定**を直ちに書き換え、物理項目・`Surface Deform` 項目ともに全グループへランタイム反映します（各グループの個別物理設定 `CustomPhysics` 自体は書き換えません）。物理 7 項目の読み出しは実効値（既定 `skirt` の稼働実体 → FK 停止中でない先頭稼働実体 → `skirt` の保存済み `CustomPhysics` → ルート `Config` の順。ゼロ GC 維持のため名前指定プリセットは読み出し時に遅延ロードしません）を返します。グループごとに別の物理値を動かしたい場合は Timeline の `[O]` を使ってください。プリセットの読み込みはグループの物理設定全体を置き換える操作で、GCT のプロパティでは行えません。
 
 ### 4.3 保存の優先順位・XML・Studio FK 連携
 - **保存優先順位**: **Studio シーン自動保存 ＞ キャラカード／コーデ自動保存**（シーン読込時はシーン側が最優先で復元され、キャラ複製時も設定が引き継がれます）。
