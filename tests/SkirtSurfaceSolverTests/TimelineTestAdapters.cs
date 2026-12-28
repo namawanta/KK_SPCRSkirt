@@ -203,6 +203,8 @@ namespace SPCRSkirt.Core
         internal string GateLabel = "gate:inst";
         internal string PhysicsGroupId = "skirt";
         internal bool UsesCustomSlotPhysics, IsPausedForFk, FkConfigRequested, ThrowOnSwitch;
+        /// <summary>Same failure as a torn-down instance or one without a Controller.</summary>
+        internal bool RuntimeUnavailable;
         internal int DeformerPriority = 3;
         /// <summary>L2 gate applied to this instance; deliberately separate from Config.EnableSurfaceDeform.</summary>
         internal bool Gate;
@@ -214,6 +216,8 @@ namespace SPCRSkirt.Core
 
         internal bool TryGetRuntimeField(SkirtTimelineField field, out float x, out float y, out float z)
         {
+            x = y = z = 0f;
+            if (RuntimeUnavailable) return false;
             int at = (int)field * SkirtTimelineOverrideState.AxisCount;
             x = Runtime[at];
             y = Runtime[at + 1];

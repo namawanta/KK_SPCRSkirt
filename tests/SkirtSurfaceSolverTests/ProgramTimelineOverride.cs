@@ -47,6 +47,7 @@ internal static partial class Program
         AfT.PriorityAndEdits();
         AfT.Cards();
         AfT.Gct();
+        AfT.GctGet();
         AfT.Lifecycle();
         AfT.Guards();
         AfT.SnapshotCapture();
@@ -715,6 +716,82 @@ internal static partial class Program
             Af("af2-gct-playing-skips-only-owned-group", two.Inst[F.Wind, 0] == 1 && two.Inst[F.Wind, 2] == 0 && free[F.Wind, 2] == 5);
         }
 
+        /// <summary>Distinct values for all seven items; every value is inside the range of its setter.</summary>
+        private static SPCRSkirtConfig FillGct(SPCRSkirtConfig c, float wind, float scalar)
+        {
+            c.WindForce = new Vector3Dto(wind, wind + 1f, wind + 2f);
+            c.Gravity = new Vector3Dto(wind + 3f, wind + 4f, wind + 5f);
+            c.BlendRatio = scalar;
+            c.HorizontalTension = scalar + 0.01f;
+            c.HorizontalCompression = scalar + 0.02f;
+            c.FakeWavePower = scalar + 0.03f;
+            c.FakeWaveSpeed = scalar + 0.04f;
+            return c;
+        }
+
+        /// <summary>All seven GCT getters return the values written by <see cref="FillGct"/>.</summary>
+        private static bool GctIs(SpcrSkirtCharaController c, float wind, float scalar)
+            => Is(c.TimelineWindForce, wind, wind + 1f, wind + 2f) && Is(c.TimelineGravity, wind + 3f, wind + 4f, wind + 5f) &&
+                c.TimelineBlendRatio == scalar && c.TimelineHorizontalTension == scalar + 0.01f &&
+                c.TimelineHorizontalCompression == scalar + 0.02f && c.TimelineFakeWavePower == scalar + 0.03f &&
+                c.TimelineFakeWaveSpeed == scalar + 0.04f;
+
+        /// <summary>GCT getters follow the effective values instead of the character-wide settings.</summary>
+        public static void GctGet()
+        {
+            // Reported case: only the "skirt" group has its own physics, the character-wide wind stays 0.
+            var r = new TimelineRig(0);
+            var own = r.Cfg.ClonePhysicsSnapshot();
+            own.WindForce = new Vector3Dto(12.21f, 0f, 0f);
+            r.Cfg.GetOrCreateGroup("skirt").CustomPhysics = own;
+            r.C.AddRuntime("a", "skirt");
+            r.C._hasModifiedData = false;
+            bool shown = r.Cfg.WindForce.X == 0f && Is(r.C.TimelineWindForce, 12.21f, 0f, 0f) && !r.C._hasModifiedData;
+            r.C.TimelineWindForce = new Vector3(0f, 0f, 0f);
+            Af("af2-gct-get-follows-custom-physics-and-set", shown && Is(r.C.TimelineWindForce, 0f, 0f, 0f) &&
+                r.Inst[F.Wind] == 0f && own.WindForce.X == 12.21f && r.Cfg.FindGroup("skirt").CustomPhysics == own);
+
+            // Root, "skirt", "grp_1" and "grp_2" all differ in all seven items; "skirt" is built last.
+            var m = new TimelineRig(0);
+            FillGct(m.Cfg, 10f, 0.1f);
+            m.Cfg.GetOrCreateGroup("skirt").CustomPhysics = FillGct(m.Cfg.ClonePhysicsSnapshot(), 20f, 0.2f);
+            m.Cfg.GetOrCreateGroup("grp_1").CustomPhysics = FillGct(m.Cfg.ClonePhysicsSnapshot(), 30f, 0.3f);
+            m.Cfg.GetOrCreateGroup("grp_2").CustomPhysics = FillGct(m.Cfg.ClonePhysicsSnapshot(), 40f, 0.4f);
+            m.C.RegisterGroups();
+            var first = m.C.AddRuntime("b", "grp_1");
+            var second = m.C.AddRuntime("c", "grp_2");
+            Af("af2-gct-get-first-instance-without-default-group", GctIs(m.C, 30f, 0.3f));
+            first.RuntimeUnavailable = true;
+            Af("af2-gct-get-skips-unreadable-instance", GctIs(m.C, 40f, 0.4f));
+            first.RuntimeUnavailable = false;
+
+            var skirt = m.C.AddRuntime("a", "skirt");
+            bool preferred = GctIs(m.C, 20f, 0.2f);
+            // The runtime value wins over the saved one, including a value held by Timeline.
+            m.Float("phys.blendRatio", 0.9f);
+            m.Tick();
+            preferred &= m.C.TimelineBlendRatio == 0.9f && m.Cfg.FindGroup("skirt").CustomPhysics.BlendRatio == 0.2f;
+            Af("af2-gct-get-prefers-default-group-instance", preferred);
+            skirt.RuntimeUnavailable = true;
+            Af("af2-gct-get-unreadable-default-uses-first-other", GctIs(m.C, 30f, 0.3f));
+            skirt.RuntimeUnavailable = false;
+
+            // Paused instances keep stale runtime values, so FK reads the saved settings.
+            m.C.SetFk(true);
+            bool fk = GctIs(m.C, 20f, 0.2f);
+            m.C.SetFk(false);
+            Af("af2-gct-get-fk-uses-saved-settings", fk && m.C.TimelineBlendRatio == 0.9f);
+
+            m.C.Instances.Clear();
+            bool off = GctIs(m.C, 20f, 0.2f);
+            m.Cfg.FindGroup("skirt").CustomPhysics = null;
+            off &= GctIs(m.C, 10f, 0.1f);
+            m.Cfg.Groups.Clear();
+            off &= GctIs(m.C, 10f, 0.1f);
+            m.Cfg.WindForce = null;
+            Af("af2-gct-get-without-instances-custom-then-root", off && Is(m.C.TimelineWindForce, 0f, 0f, 0f));
+        }
+
         public static void Lifecycle()
         {
             var r = new TimelineRig();
@@ -896,11 +973,46 @@ internal static partial class Program
             long switching = Frames(808, 64, false, true);
             Af("af2-l2-switch-path-zero-gc", switching == 0,
                 "bytes=" + switching + " for 64 switches; deformer construction itself is outside this offline measurement");
+
+            // GCT getters: running instances, then the "skirt" CustomPhysics, then the character-wide settings.
+            long Reads(int count)
+            {
+                long at = allocated();
+                for (int f = 0; f < count; f++)
+                {
+                    sink += r.C.TimelineWindForce.x + r.C.TimelineGravity.y + r.C.TimelineBlendRatio + r.C.TimelineHorizontalTension +
+                        r.C.TimelineHorizontalCompression + r.C.TimelineFakeWavePower + r.C.TimelineFakeWaveSpeed;
+                }
+                return allocated() - at;
+            }
+            Reads(32);
+            long running = Reads(256);
+            r.Cfg.GetOrCreateGroup("skirt").CustomPhysics = r.Cfg.ClonePhysicsSnapshot();
+            r.C.Instances.Clear();
+            Reads(32);
+            long custom = Reads(256);
+            r.Cfg.FindGroup("skirt").CustomPhysics = null;
+            long root = Reads(256);
+            Af("af2-gct-get-zero-gc", running == 0 && custom == 0 && root == 0, "running=" + running + " custom=" + custom + " root=" + root);
             if (float.IsNaN(sink)) throw new InvalidOperationException();
         }
 
         public static void Af2SourceContracts()
         {
+            // The offline config has no preset files, so the product rules that the stubs cannot show are pinned here.
+            const string TimelinePart = "Core/SpcrSkirtCharaController.Timeline.cs";
+            string read = Af6.Body(TimelinePart, "private void ReadGctPhysics(");
+            string runtime = Af6.Body("Core/SkirtSpcrInstance.cs", "internal bool TryGetRuntimeField(");
+            string gct = CleanupSource("src/SPCRSkirt.Shared/" + TimelinePart);
+            bool getters = gct.Contains("get { return GetGctVector(SkirtTimelineField.Wind); }") &&
+                gct.Contains("get { return GetGctVector(SkirtTimelineField.Gravity); }");
+            foreach (string f in new[] { "BlendRatio", "HorizontalTension", "HorizontalCompression", "FakeWavePower", "FakeWaveSpeed" })
+                getters &= gct.Contains("get { return GetGctFloat(SkirtTimelineField." + f + "); }") &&
+                    runtime.Contains("case SkirtTimelineField." + f + ": x = Controller._" + f + "; return true;");
+            Af("af2-gct-get-source-contract", getters && read.Contains("inst.IsPausedForFk") && !read.Contains("Preset") &&
+                !read.Contains("GetEditablePhysics") && !read.Contains("GetOrCreate") &&
+                Af6.InOrder(runtime, "if (_tornDown || Controller == null) return false;", "Controller._WindForce", "Controller._Gravity"));
+
             string load = Af6.Body(Chara, "private void LoadConfigFromClothesExtData()");
             string scene = Af6.Body(Chara, "public void ApplySceneConfig(SPCRSkirtConfig sceneConfig)");
             string manual = Af6.Body(Chara, "internal void RebuildManualEdit(");

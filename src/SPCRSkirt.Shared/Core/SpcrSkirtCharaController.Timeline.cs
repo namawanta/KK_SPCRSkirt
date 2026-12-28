@@ -685,6 +685,55 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>
+        /// GCT へ返す物理項目の実効値を、ヒープ確保なしで読み出す。
+        /// 稼働中の実体の実行時の値を、既定グループ、その他のグループの先頭の順に優先する。
+        /// 稼働中の実体から取得できない場合（SPCR OFF・FK による一時停止中・構築前など）は、既定グループの個別物理設定、ルート設定の順に参照する。
+        /// 名前で指定されたプリセットは、読み込みでヒープ確保やファイル読込が起こり得るため、この代替経路では参照しない。
+        /// </summary>
+        /// <param name="field">読み出す項目。</param>
+        /// <param name="x">X 成分、またはスカラー値。</param>
+        /// <param name="y">Y 成分。</param>
+        /// <param name="z">Z 成分。</param>
+        private void ReadGctPhysics(SkirtTimelineField field, out float x, out float y, out float z)
+        {
+            x = y = z = 0f;
+            bool found = false;
+            for (int i = 0; i < _instances.Count; i++)
+            {
+                var inst = _instances[i];
+                // FK による一時停止中は設定の反映が保留され、実行時の値が古い場合があるため使わない。
+                if (inst == null || inst.IsPausedForFk) continue;
+                bool isDefault = string.Equals(inst.PhysicsGroupId, PhysicsGroupIds.Default, StringComparison.Ordinal);
+                if (found && !isDefault) continue;
+                if (!inst.TryGetRuntimeField(field, out float rx, out float ry, out float rz)) continue;
+                x = rx;
+                y = ry;
+                z = rz;
+                if (isDefault) return;
+                found = true;
+            }
+            if (found) return;
+
+            var config = Config;
+            var group = config.FindGroup(PhysicsGroupIds.Default);
+            ReadPhysicsField(group != null && group.CustomPhysics != null ? group.CustomPhysics : config, field, out x, out y, out z);
+        }
+
+        /// <summary>GCT のスカラーの物理項目の実効値を返す。</summary>
+        private float GetGctFloat(SkirtTimelineField field)
+        {
+            ReadGctPhysics(field, out float x, out _, out _);
+            return x;
+        }
+
+        /// <summary>GCT の 3 軸の物理項目の実効値を返す。</summary>
+        private Vector3 GetGctVector(SkirtTimelineField field)
+        {
+            ReadGctPhysics(field, out float x, out float y, out float z);
+            return new Vector3(x, y, z);
+        }
+
         /// <summary>GCT のスカラーの物理項目を適用する。</summary>
         private void SetGctPhysics(SkirtTimelineField field, float value)
         {
@@ -703,24 +752,24 @@ namespace SPCRSkirt.Core
             if (BeginTimelineDeformEdit(field, out bool released)) CommitGctField(field, released, value);
         }
 
-        /// <summary>GCT 用の風力。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用の風力。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public Vector3 TimelineWindForce
         {
-            get { var wind = Config.WindForce; return wind != null ? wind.ToVector3() : default(Vector3); }
+            get { return GetGctVector(SkirtTimelineField.Wind); }
             set { SetGctPhysics(SkirtTimelineField.Wind, value); }
         }
 
-        /// <summary>GCT 用の重力。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用の重力。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public Vector3 TimelineGravity
         {
-            get { var gravity = Config.Gravity; return gravity != null ? gravity.ToVector3() : default(Vector3); }
+            get { return GetGctVector(SkirtTimelineField.Gravity); }
             set { SetGctPhysics(SkirtTimelineField.Gravity, value); }
         }
 
-        /// <summary>GCT 用のアニメーションへのブレンド率（0..1 に制限）。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用のアニメーションへのブレンド率（0..1 に制限）。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineBlendRatio
         {
-            get { return Config.BlendRatio; }
+            get { return GetGctFloat(SkirtTimelineField.BlendRatio); }
             set { SetGctPhysics(SkirtTimelineField.BlendRatio, Mathf.Clamp01(value)); }
         }
 
@@ -754,10 +803,10 @@ namespace SPCRSkirt.Core
             set { SetGctDeform(SkirtTimelineField.DeformMargin, Mathf.Clamp(value, 0f, 0.015f)); }
         }
 
-        /// <summary>GCT 用の横方向の伸び剛性（0..1 に制限）。非有限値は 0.65 とみなす。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用の横方向の伸び剛性（0..1 に制限）。非有限値は 0.65 とみなす。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineHorizontalTension
         {
-            get { return Config.HorizontalTension; }
+            get { return GetGctFloat(SkirtTimelineField.HorizontalTension); }
             set
             {
                 SetGctPhysics(SkirtTimelineField.HorizontalTension,
@@ -765,10 +814,10 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>GCT 用の横方向の縮み剛性（0..1 に制限）。非有限値は 0.45 とみなす。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用の横方向の縮み剛性（0..1 に制限）。非有限値は 0.45 とみなす。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineHorizontalCompression
         {
-            get { return Config.HorizontalCompression; }
+            get { return GetGctFloat(SkirtTimelineField.HorizontalCompression); }
             set
             {
                 SetGctPhysics(SkirtTimelineField.HorizontalCompression,
@@ -776,17 +825,17 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>GCT 用の擬似波の振幅。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用の擬似波の振幅。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineFakeWavePower
         {
-            get { return Config.FakeWavePower; }
+            get { return GetGctFloat(SkirtTimelineField.FakeWavePower); }
             set { SetGctPhysics(SkirtTimelineField.FakeWavePower, value); }
         }
 
-        /// <summary>GCT 用の擬似波の速さ。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
+        /// <summary>GCT 用の擬似波の速さ。読み出しは既定グループを優先した実効値を返し、書き込みは全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineFakeWaveSpeed
         {
-            get { return Config.FakeWaveSpeed; }
+            get { return GetGctFloat(SkirtTimelineField.FakeWaveSpeed); }
             set { SetGctPhysics(SkirtTimelineField.FakeWaveSpeed, value); }
         }
     }

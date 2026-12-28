@@ -102,7 +102,7 @@ namespace SPCRSkirt.Core
         private readonly SkirtGrabAnchorView[] _grabAnchorViewsScratch = new SkirtGrabAnchorView[8];
         private readonly string[] _grabResolvedGroupId = new string[MaxGrabSlots];
         private readonly SkirtGrabUnresolvedReason[] _grabUnresolvedReasons = new SkirtGrabUnresolvedReason[MaxGrabSlots];
-        private readonly SkirtGrabInstanceView[] _grabInstanceViewsScratch = new SkirtGrabInstanceView[2];
+        private readonly SkirtGrabInstanceView[] _grabInstanceViewsScratch = new SkirtGrabInstanceView[4];
         private SkirtLiveGrabSlotSnapshot<object>[] _pendingLiveGrabSnapshots = new SkirtLiveGrabSlotSnapshot<object>[MaxGrabSlots];
         private readonly List<SkirtSpcrInstance> _instances = new List<SkirtSpcrInstance>();
         internal int _sceneConfigSettleFrames;
