@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.IsolatedStorage;
 using System.Linq;
 using BepInEx;
 using SPCRSkirt.Compat;
@@ -238,6 +239,33 @@ namespace SPCRSkirt.Config
                 return reader.ReadToEnd();
         }
 
+        /// <summary>既存プリセットの内容を読む処理。オフラインテストで KK 固有の例外を再現するときだけ差し替える。</summary>
+        internal static Func<string, byte[]> ReadFileBytes = File.ReadAllBytes;
+
+        /// <summary>
+        /// 書き込み前の検査に使う既存ファイルの内容を読む。新規作成を許可するのは、ファイルが本当に存在しない場合だけである。
+        /// KK（Mono 2.0）の mscorlib は、ファイル不在でも <see cref="FileNotFoundException"/> ではなく
+        /// <see cref="IsolatedStorageException"/> を送出するため、パスに何も存在しないことを確認できたときだけ不在として扱う。
+        /// </summary>
+        /// <returns>ファイルの内容。ファイルが存在しなければ null。実在するファイルを読めない場合は例外をそのまま送出する。</returns>
+        private static byte[] ReadExisting(string path)
+        {
+            try
+            {
+                return ReadFileBytes(path);
+            }
+            catch (FileNotFoundException)
+            {
+                return null;
+            }
+            catch (IsolatedStorageException)
+            {
+                // 実在するファイルを不在と誤認すると保護対象を上書きし得るため、必ず再送出する。
+                if (File.Exists(path) || Directory.Exists(path)) throw;
+                return null;
+            }
+        }
+
         /// <summary>
         /// 一時ファイルを経由してプリセットを原子的に書き込む。
         /// 新規作成は上書きしない Move で行い、置き換えは呼び出し元が検査した内容と現在のファイルが完全に一致する場合だけ行う。
@@ -277,10 +305,7 @@ namespace SPCRSkirt.Config
             {
                 Directory.CreateDirectory(PresetsDirectory);
                 string path = Path.Combine(PresetsDirectory, name + ".xml");
-                byte[] observed = null;
-                try { observed = File.ReadAllBytes(path); }
-                // 新規作成を許可するのは、ファイルが本当に存在しない場合だけである。
-                catch (FileNotFoundException) { } // Only genuine absence permits creation.
+                byte[] observed = ReadExisting(path);
 
                 if (observed != null)
                 {

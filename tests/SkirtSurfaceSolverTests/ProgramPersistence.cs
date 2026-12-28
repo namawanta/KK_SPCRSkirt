@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.IsolatedStorage;
 using ExtensibleSaveFormat;
 using KKAPI.Studio.SaveLoad;
 using SPCRSkirt.Core;
@@ -21,6 +22,7 @@ internal static partial class Program
         Persistence.Scenes();
         Persistence.Events();
         Persistence.Presets();
+        Persistence.PresetsOnMono20();
     }
 
     private static partial class Persistence
@@ -487,6 +489,98 @@ internal static partial class Program
             }
             finally
             {
+                if (Directory.Exists(root)) Directory.Delete(root, true);
+            }
+        }
+
+        // KK's Mono 2.0 mscorlib reports a missing file as IsolatedStorageException (not an IOException).
+        internal static void PresetsOnMono20()
+        {
+            string root = Path.Combine(Path.GetTempPath(), "SPCRSkirt-ad1-mono20-" + Guid.NewGuid().ToString("N"));
+            string dir = Path.Combine(root, "SPCRSkirt", "Presets");
+            string PathFor(string name) => Path.Combine(dir, name + ".xml");
+            string[] names = { "MMDD_PleatedSkirt", "MMDD_FlareSkirt", "TightSkirt", "SoftCloth" };
+            string previousConfigPath = BepInEx.Paths.ConfigPath;
+            var previousReader = PresetManager.ReadFileBytes;
+            int thrown = 0;
+            byte[] MissingAsIsolated(string path)
+            {
+                if (File.Exists(path)) return File.ReadAllBytes(path);
+                thrown++;
+                throw new IsolatedStorageException("Could not find file \"" + path + "\".");
+            }
+            byte[] AlwaysIsolated(string path)
+            {
+                thrown++;
+                throw new IsolatedStorageException("simulated " + path);
+            }
+            bool AllCurrent()
+            {
+                foreach (string name in names)
+                    if (!File.Exists(PathFor(name)) || !SPCRSkirtConfig.TryParseXml(File.ReadAllText(PathFor(name)),
+                        out var cfg, out _, out int version, out _) || version != 14 || cfg.PresetName != name) return false;
+                return true;
+            }
+            bool NoTemporaryFiles() => Directory.GetFiles(dir, "*.tmp").Length == 0;
+
+            try
+            {
+                BepInEx.Paths.ConfigPath = root;
+
+                // Absent files: creation is allowed for every write mode.
+                PresetManager.ReadFileBytes = MissingAsIsolated;
+                PresetManager.Initialize();
+                Assert("mono20-startup-creates", thrown == names.Length && AllCurrent() && NoTemporaryFiles());
+                foreach (string name in names) File.Delete(PathFor(name));
+                thrown = 0;
+                Assert("mono20-restore-creates", PresetManager.ResetDefaultPresets() &&
+                    PresetManager.LastResult == "" && thrown == names.Length && AllCurrent() && NoTemporaryFiles());
+                thrown = 0;
+                Assert("mono20-save-creates", PresetManager.SavePreset("mine", new SPCRSkirtConfig()) && !PresetManager.Replaced &&
+                    thrown == 1 && PresetManager.LoadPreset("mine")?.SchemaVersion == 14 && NoTemporaryFiles());
+                Assert("mono20-save-replaces", PresetManager.SavePreset("mine", new SPCRSkirtConfig()) && PresetManager.Replaced &&
+                    thrown == 1 && PresetManager.LoadPreset("mine")?.SchemaVersion == 14 && NoTemporaryFiles());
+
+                // Existing files: the exception must never be mistaken for absence.
+                PresetManager.ReadFileBytes = AlwaysIsolated;
+                string originalV13 = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", "v13", names[0] + ".xml"));
+                var contents = new Dictionary<string, string>
+                {
+                    { "v13", Alpha }, { "original-v13", originalV13 }, { "v15", Beta },
+                    { "broken", "<broken" }, { "empty", "" }, { "current", Edited }
+                };
+                foreach (var pair in contents)
+                {
+                    byte[] before = System.Text.Encoding.UTF8.GetBytes(pair.Value);
+                    bool Kept(string name) => SameBytes(before, File.ReadAllBytes(PathFor(name)));
+                    bool AllKept() { foreach (string name in names) if (!Kept(name)) return false; return true; }
+
+                    foreach (string name in names) File.WriteAllBytes(PathFor(name), before);
+                    File.WriteAllBytes(PathFor("mine"), before);
+                    thrown = 0;
+                    int warnings = SPCRSkirt.SpcrSkirtPlugin.Log.Warnings;
+                    PresetManager.Initialize();
+                    Assert("mono20-startup-keeps-" + pair.Key, thrown == names.Length &&
+                        SPCRSkirt.SpcrSkirtPlugin.Log.Warnings >= warnings + names.Length && AllKept() && NoTemporaryFiles());
+                    thrown = 0;
+                    bool restored = PresetManager.ResetDefaultPresets();
+                    bool listed = true;
+                    foreach (string name in names) listed &= PresetManager.LastResult.Contains(name + " [simulated");
+                    Assert("mono20-restore-keeps-" + pair.Key, !restored && listed && thrown == names.Length && AllKept() && NoTemporaryFiles());
+                    thrown = 0;
+                    Assert("mono20-save-keeps-" + pair.Key, !PresetManager.SavePreset("mine", new SPCRSkirtConfig()) &&
+                        thrown == 1 && Kept("mine") && NoTemporaryFiles());
+                }
+
+                // A directory occupying the path is not absence either.
+                Directory.CreateDirectory(PathFor("folder"));
+                Assert("mono20-directory-kept", !PresetManager.SavePreset("folder", new SPCRSkirtConfig()) &&
+                    PresetManager.LastResult.Contains("[simulated") && Directory.Exists(PathFor("folder")) && NoTemporaryFiles());
+            }
+            finally
+            {
+                PresetManager.ReadFileBytes = previousReader;
+                BepInEx.Paths.ConfigPath = previousConfigPath;
                 if (Directory.Exists(root)) Directory.Delete(root, true);
             }
         }
