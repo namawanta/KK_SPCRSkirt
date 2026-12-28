@@ -607,8 +607,8 @@ namespace SPCRSkirt.Core
         // ---- GCT 用プロパティ -----------------------------------------------------------------
 
         /// <summary>
-        /// GCT による物理項目の編集を、同値判定より前に始める。対象は個別の物理設定を持たないグループ。
-        /// 停止中は対象グループの上書きを解除する。Timeline が優先される間は維持する。
+        /// GCT による物理項目の編集を、同値判定より前に始める。個別の物理設定の有無を問わず全グループを対象とする。
+        /// 停止中は全グループの上書きを解除する。Timeline が優先される間は所有中のグループを維持する。
         /// </summary>
         /// <param name="field">編集する項目。</param>
         /// <param name="released">解除した上書きがあるか。true なら設定値が同じでも実体へ配布し直す。</param>
@@ -632,7 +632,7 @@ namespace SPCRSkirt.Core
                 }
                 else
                 {
-                    if (groups[i] == null || groups[i].CustomPhysics != null) continue;
+                    if (groups[i] == null) continue;
                     groupId = groups[i].GroupId;
                 }
 
@@ -651,8 +651,9 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// GCT の値を設定へ書き込み、対象の実体へ直ちに配布する。
-        /// 設定値が変わらず、解除した上書きもなければ何もしない。Timeline が所有し続けるグループには配布しない。
+        /// GCT の値をルート設定へ書き込み、Timeline が所有し続けていない全実体へ直ちにランタイム配布する。
+        /// 各グループの個別物理設定（CustomPhysics）自体は書き換えない。
+        /// ルート設定と同値でも実体の現在値と異なる場合（個別物理やプリセット由来）はその実体へ配布し、全実体とも一致していればスキップする。
         /// </summary>
         /// <param name="field">編集した項目。</param>
         /// <param name="released">この編集で上書きを解除したか。</param>
@@ -663,19 +664,23 @@ namespace SPCRSkirt.Core
         {
             ReadPhysicsField(Config, field, out float currentX, out float currentY, out float currentZ);
             bool changed = GctValueGate.VectorChanged(currentX, currentY, currentZ, x, y, z);
-            if (!changed && !released) return;
             if (changed)
             {
                 WritePhysicsField(Config, field, x, y, z);
                 _hasModifiedData = true;
             }
 
-            bool physics = ((1 << (int)field) & SkirtTimelineOverrideState.PhysicsMask) != 0;
+            bool forceDistribute = changed || released;
             for (int i = 0; i < _instances.Count; i++)
             {
                 var inst = _instances[i];
-                if (inst == null || (physics && inst.UsesCustomSlotPhysics) ||
-                    _timelineOverrides.IsGroupActive(inst.PhysicsGroupId, field)) continue;
+                if (inst == null || _timelineOverrides.IsGroupActive(inst.PhysicsGroupId, field)) continue;
+                if (!forceDistribute &&
+                    inst.TryGetRuntimeField(field, out float rx, out float ry, out float rz) &&
+                    !GctValueGate.VectorChanged(rx, ry, rz, x, y, z))
+                {
+                    continue;
+                }
                 inst.SetRuntimeField(field, x, y, z);
             }
         }
@@ -698,21 +703,21 @@ namespace SPCRSkirt.Core
             if (BeginTimelineDeformEdit(field, out bool released)) CommitGctField(field, released, value);
         }
 
-        /// <summary>GCT 用の風力。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用の風力。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public Vector3 TimelineWindForce
         {
             get { var wind = Config.WindForce; return wind != null ? wind.ToVector3() : default(Vector3); }
             set { SetGctPhysics(SkirtTimelineField.Wind, value); }
         }
 
-        /// <summary>GCT 用の重力。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用の重力。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public Vector3 TimelineGravity
         {
             get { var gravity = Config.Gravity; return gravity != null ? gravity.ToVector3() : default(Vector3); }
             set { SetGctPhysics(SkirtTimelineField.Gravity, value); }
         }
 
-        /// <summary>GCT 用のアニメーションへのブレンド率（0..1 に制限）。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用のアニメーションへのブレンド率（0..1 に制限）。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineBlendRatio
         {
             get { return Config.BlendRatio; }
@@ -749,7 +754,7 @@ namespace SPCRSkirt.Core
             set { SetGctDeform(SkirtTimelineField.DeformMargin, Mathf.Clamp(value, 0f, 0.015f)); }
         }
 
-        /// <summary>GCT 用の横方向の伸び剛性（0..1 に制限）。非有限値は 0.65 とみなす。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用の横方向の伸び剛性（0..1 に制限）。非有限値は 0.65 とみなす。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineHorizontalTension
         {
             get { return Config.HorizontalTension; }
@@ -760,7 +765,7 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>GCT 用の横方向の縮み剛性（0..1 に制限）。非有限値は 0.45 とみなす。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用の横方向の縮み剛性（0..1 に制限）。非有限値は 0.45 とみなす。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineHorizontalCompression
         {
             get { return Config.HorizontalCompression; }
@@ -771,14 +776,14 @@ namespace SPCRSkirt.Core
             }
         }
 
-        /// <summary>GCT 用の擬似波の振幅。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用の擬似波の振幅。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineFakeWavePower
         {
             get { return Config.FakeWavePower; }
             set { SetGctPhysics(SkirtTimelineField.FakeWavePower, value); }
         }
 
-        /// <summary>GCT 用の擬似波の速さ。個別の物理設定を持つグループのインスタンスには反映しない。</summary>
+        /// <summary>GCT 用の擬似波の速さ。全グループへランタイム反映する（各グループの個別物理設定自体は書き換えない）。</summary>
         public float TimelineFakeWaveSpeed
         {
             get { return Config.FakeWaveSpeed; }

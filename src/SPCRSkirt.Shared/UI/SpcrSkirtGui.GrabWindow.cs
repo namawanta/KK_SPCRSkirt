@@ -49,7 +49,9 @@ namespace SPCRSkirt.UI
                     GUILayout.Label(Loc.T("common.wheelHint", "Wheel on slider: Change (Shift:fine / Ctrl:coarse)"), _theme.HintBarStyle);
                     GUILayout.Space(4f);
 
+                    float innerWidth = Mathf.Max(320f, _grabWindowRect.width - 36f);
                     float prevScrollY = BeginSliderScrollPane(_grabScrollGuard, alwaysShowVertical: true);
+                    GUILayout.BeginVertical(GUILayout.Width(innerWidth), GUILayout.MaxWidth(innerWidth));
 
                     DrawSectionCard("Grab", Loc.T("grab.sectionTitle", "Skirt Grab (Layer 1 Pin + Layer 2 Pinch) [Character Global]"), cfg, baseline, (src, dst) => CopyGrabSectionGuarded(target, src, dst), () =>
                     {
@@ -108,7 +110,7 @@ namespace SPCRSkirt.UI
                                         SPCRSkirtConfig.IsExternalGrabTargetType(slot.TargetType) && slot.TargetObjectKey < 0
                                             ? Loc.T("grab.rearmExternal", "External target unassigned. Select a Partner / Object first, then press Pick (or toggle Enabled) to re-arm Grab.")
                                             : Loc.T("grab.rearmOutfit", "Outfit changed. Press Pick (or set Weight 0 / toggle Enabled) to re-arm Grab.");
-                                    GUILayout.Label(rearmMessage, _theme.WarningBannerStyle);
+                                    GUILayout.Label(rearmMessage, _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                 }
                                 else if (slot.TargetType != SkirtGrabTargetType.None)
                                 {
@@ -116,16 +118,16 @@ namespace SPCRSkirt.UI
                                     var unresolved = target.GetGrabSlotUnresolvedReason(i);
                                     if (pickFailure != SkirtGrabPickFailure.None)
                                     {
-                                        GUILayout.Label(FormatGrabPickFailureBanner(pickFailure), _theme.WarningBannerStyle);
+                                        GUILayout.Label(FormatGrabPickFailureBanner(pickFailure), _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                     }
                                     else if (unresolved != SkirtGrabUnresolvedReason.None)
                                     {
-                                        GUILayout.Label(FormatGrabUnresolvedBanner(unresolved), _theme.WarningBannerStyle);
+                                        GUILayout.Label(FormatGrabUnresolvedBanner(unresolved), _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                     }
                                 }
 
                                 string clothHint = GetGrabClothHintText(target, i);
-                                if (clothHint != null) GUILayout.Label(clothHint, _theme.WarningBannerStyle);
+                                if (clothHint != null) GUILayout.Label(clothHint, _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
 
                                 bool dispEnabled = slot.Enabled;
                                 if (DrawToggle(Loc.T("grab.enabled", "Enabled"), ref dispEnabled, false,
@@ -146,7 +148,7 @@ namespace SPCRSkirt.UI
                                 if (IsGrabObjectPickWaiting(i))
                                 {
                                     GUILayout.Space(2f);
-                                    GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle);
+                                    GUILayout.Label(GrabPickStatus, _theme.WarningBannerStyle, GUILayout.ExpandWidth(true));
                                     GUILayout.BeginHorizontal();
                                     GUILayout.FlexibleSpace();
                                     if (GUILayout.Button(Loc.T("grab.cancelPickBtn", "Cancel Pick"), _theme.ButtonStyle, GUILayout.Width(118f), GUILayout.Height(20f)))
@@ -216,6 +218,7 @@ namespace SPCRSkirt.UI
                         return c;
                     }, ref changed, ref rebuildNeeded);
 
+                    GUILayout.EndVertical();
                     EndSliderScrollPane(_grabScrollGuard, prevScrollY);
 
                     if (rebuildNeeded)

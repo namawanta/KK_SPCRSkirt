@@ -244,7 +244,7 @@ Works with VNGE's built-in **Generic Component Tracker (GCT)** without modifying
 3. Expand `SpcrSkirtCharaController`, check the properties you want to track (`Grab0*`–`Grab3*` [`Enabled`, `Weight`, `Chain`, `Depth`, `Offset`], `TimelineWindForce`, `TimelineGravity`, `TimelineBlendRatio`, `TimelineSurfaceDeform*`, etc.), and click **`Update`** (`+GCT` appears in the list).
 4. Add the character in **VNAnime2 (Clip2)** and keyframe `gct_data` (redundant same-value writes are skipped automatically).
 
-While Timeline works per group, the GCT `Timeline*` properties immediately rewrite the **character-wide settings**. Physics items reach only groups without their own physics settings (`CustomPhysics`); `Surface Deform` items reach every group. Loading a preset replaces a group's whole physics settings and cannot be done through GCT properties.
+While Timeline works per group, the GCT `Timeline*` properties immediately rewrite the **character-wide settings** and distribute both physics and `Surface Deform` values at runtime to every group (without overwriting each group's saved `CustomPhysics`). Use Timeline's `[O]` button when separate groups need independent physics tracks. Loading a preset replaces a group's whole physics settings and cannot be done through GCT properties.
 
 ### 4.3 Save Priority, XML Schema & Studio FK Integration
 - **Save Priority**: **Studio scene auto-save > Character card / outfit auto-save** (scene data takes priority on load, and duplicating a character preserves its configuration).

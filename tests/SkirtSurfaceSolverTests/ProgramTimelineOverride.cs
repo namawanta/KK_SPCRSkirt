@@ -645,7 +645,10 @@ internal static partial class Program
         public static void Gct()
         {
             var r = new TimelineRig();
-            r.Cfg.GetOrCreateGroup("custom").CustomPhysics = r.Cfg.ClonePhysicsSnapshot();
+            var customPhys = r.Cfg.ClonePhysicsSnapshot();
+            customPhys.BlendRatio = 0.7f;
+            customPhys.WindForce = new Vector3Dto(2f, 0f, 0f);
+            r.Cfg.GetOrCreateGroup("custom").CustomPhysics = customPhys;
             r.C.RegisterGroups();
             var custom = r.C.AddRuntime("c", "custom");
             r.Float("phys.blendRatio", 0.9f);
@@ -654,16 +657,30 @@ internal static partial class Program
 
             FakeStudioTimeline.Playing = true;
             r.C.TimelineBlendRatio = 0.2f;
-            bool kept = r.Inst[F.BlendRatio] == 0.9f && r.C.Overrides.IsGroupActive("skirt", F.BlendRatio) && !r.C._hasModifiedData;
+            bool kept = r.Inst[F.BlendRatio] == 0.9f && custom[F.BlendRatio] == 0.8f &&
+                r.C.Overrides.IsGroupActive("skirt", F.BlendRatio) && r.C.Overrides.IsGroupActive("custom", F.BlendRatio) &&
+                !r.C._hasModifiedData;
             FakeStudioTimeline.Playing = false;
-            // Equal to the saved config: ownership is resolved before the same-value gate.
+            // Equal to the saved config: ownership is resolved for all groups (including CustomPhysics) before the same-value gate,
+            // and saved CustomPhysics itself is not overwritten.
             r.C.TimelineBlendRatio = r.Cfg.BlendRatio;
             Af("af2-gct-same-value-takes-over-when-stopped", kept && r.Inst[F.BlendRatio] == r.Cfg.BlendRatio &&
-                custom[F.BlendRatio] == 0.8f && r.C.Overrides.IsGroupActive("custom", F.BlendRatio) && !r.C._hasModifiedData);
+                custom[F.BlendRatio] == r.Cfg.BlendRatio && customPhys.BlendRatio == 0.7f &&
+                !r.C.Overrides.IsGroupActive("custom", F.BlendRatio) && !r.C._hasModifiedData);
 
-            int writes = r.Inst.FieldWrites;
+            int writes = r.Inst.FieldWrites + custom.FieldWrites;
             r.C.TimelineBlendRatio = r.Cfg.BlendRatio;
-            Af("af2-gct-repeated-same-value-is-skipped", r.Inst.FieldWrites == writes);
+            Af("af2-gct-repeated-same-value-is-skipped", r.Inst.FieldWrites + custom.FieldWrites == writes);
+
+            // Root wind equals GCT input (0,0,0), while custom runtime wind is (2,0,0): first call updates custom without dirtying root,
+            // saved CustomPhysics stays (2,0,0), and second call is skipped with zero writes.
+            r.C._hasModifiedData = false;
+            r.C.TimelineWindForce = new Vector3(0f, 0f, 0f);
+            int windWritesAfterFirst = r.Inst.FieldWrites + custom.FieldWrites;
+            bool customWindSynced = custom[F.Wind, 0] == 0f && customPhys.WindForce.X == 2f && !r.C._hasModifiedData;
+            r.C.TimelineWindForce = new Vector3(0f, 0f, 0f);
+            Af("af2-gct-applies-to-custom-physics-and-skips-repeat", customWindSynced &&
+                r.Inst.FieldWrites + custom.FieldWrites == windWritesAfterFirst);
 
             r.Float("deform.margin", 0.010f);
             r.Float("deform.margin", 0.004f, "custom");
@@ -685,9 +702,9 @@ internal static partial class Program
             Af("af2-gct-l2-switch-pending-same-value-syncs",
                 !r.Inst.Gate && !custom.Gate && !r.Cfg.EnableSurfaceDeform && !r.C.Overrides.IsDeformEnabledActive && r.C._hasModifiedData);
 
-            // Two shared-physics groups, one owned while playing: the free one still follows GCT.
+            // Two groups (including CustomPhysics), one owned while playing: the free one still follows GCT.
             var two = new TimelineRig();
-            two.Cfg.GetOrCreateGroup("grp_1");
+            two.Cfg.GetOrCreateGroup("grp_1").CustomPhysics = two.Cfg.ClonePhysicsSnapshot();
             two.C.RegisterGroups();
             var free = two.C.AddRuntime("b", "grp_1");
             FakeStudioTimeline.Playing = true;

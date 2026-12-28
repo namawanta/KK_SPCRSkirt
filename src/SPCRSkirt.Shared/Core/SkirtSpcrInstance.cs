@@ -2165,6 +2165,38 @@ namespace SPCRSkirt.Core
             }
         }
 
+        /// <summary>数値項目の実行時の値を読み出す。未構築などで取得できない場合は false。</summary>
+        internal bool TryGetRuntimeField(SkirtTimelineField field, out float x, out float y, out float z)
+        {
+            x = y = z = 0f;
+            if (_tornDown || Controller == null) return false;
+            switch (field)
+            {
+            case SkirtTimelineField.BlendRatio: x = Controller._BlendRatio; return true;
+            case SkirtTimelineField.HorizontalTension: x = Controller._HorizontalTension; return true;
+            case SkirtTimelineField.HorizontalCompression: x = Controller._HorizontalCompression; return true;
+            case SkirtTimelineField.FakeWavePower: x = Controller._FakeWavePower; return true;
+            case SkirtTimelineField.FakeWaveSpeed: x = Controller._FakeWaveSpeed; return true;
+            case SkirtTimelineField.Wind:
+                var wind = Controller._WindForce;
+                x = wind.x; y = wind.y; z = wind.z;
+                return true;
+            case SkirtTimelineField.Gravity:
+                var gravity = Controller._Gravity;
+                x = gravity.x; y = gravity.y; z = gravity.z;
+                return true;
+            case SkirtTimelineField.DeformMargin:
+                if (_effectiveConfig == null) return false;
+                x = _effectiveConfig.SurfaceDeformMargin;
+                return true;
+            case SkirtTimelineField.DeformMaxOffset:
+                if (_effectiveConfig == null) return false;
+                x = _effectiveConfig.SurfaceDeformMaxOffset;
+                return true;
+            }
+            return false;
+        }
+
         /// <summary>数値項目の実行時の値を、設定を書き換えずに変更する。値の制限は項目ごとの変更処理に従う。</summary>
         /// <param name="field">変更する項目。</param>
         /// <param name="x">スカラー値、または X 成分。</param>

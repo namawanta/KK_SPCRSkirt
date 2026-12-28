@@ -245,7 +245,7 @@ VNGE 標準の **Generic Component Tracker (GCT)** を使うことで、VNGE 本
 3. `SpcrSkirtCharaController` を展開して追跡したいプロパティ（`Grab0*`〜`Grab3*`〔各 `Enabled` / `Weight` / `Chain` / `Depth` / `Offset`〕、`TimelineWindForce`、`TimelineGravity`、`TimelineBlendRatio`、`TimelineSurfaceDeform*` 等）にチェックを入れ、**`Update`** を押します（一覧に `+GCT` が付与されます）。
 4. **VNAnime2（Clip2）** でキャラを追加し、`gct_data` プロパティにキーフレームを登録して再生・補間します（同値書き込みは内部で自動スキップされます）。
 
-Timeline がグループ単位の値を扱うのに対し、GCT の `Timeline*` プロパティは**キャラ共通の設定**を直ちに書き換えます。物理項目は個別の物理設定（`CustomPhysics`）を持たないグループだけに、`Surface Deform` の項目は全グループに反映されます。プリセットの読み込みはグループの物理設定全体を置き換える操作で、GCT のプロパティでは行えません。
+Timeline がグループ単位の値を扱うのに対し、GCT の `Timeline*` プロパティは**キャラ共通の設定**を直ちに書き換え、物理項目・`Surface Deform` 項目ともに全グループへランタイム反映します（各グループの個別物理設定 `CustomPhysics` 自体は書き換えません）。グループごとに別の物理値を動かしたい場合は Timeline の `[O]` を使ってください。プリセットの読み込みはグループの物理設定全体を置き換える操作で、GCT のプロパティでは行えません。
 
 ### 4.3 保存の優先順位・XML・Studio FK 連携
 - **保存優先順位**: **Studio シーン自動保存 ＞ キャラカード／コーデ自動保存**（シーン読込時はシーン側が最優先で復元され、キャラ複製時も設定が引き継がれます）。

@@ -141,6 +141,15 @@ namespace SPCRSkirt.Core
         internal float this[SkirtTimelineField field, int axis = 0]
             => Runtime[(int)field * SkirtTimelineOverrideState.AxisCount + axis];
 
+        internal bool TryGetRuntimeField(SkirtTimelineField field, out float x, out float y, out float z)
+        {
+            int at = (int)field * SkirtTimelineOverrideState.AxisCount;
+            x = Runtime[at];
+            y = Runtime[at + 1];
+            z = Runtime[at + 2];
+            return true;
+        }
+
         internal void SetRuntimeField(SkirtTimelineField field, float x, float y, float z)
         {
             int at = (int)field * SkirtTimelineOverrideState.AxisCount;
