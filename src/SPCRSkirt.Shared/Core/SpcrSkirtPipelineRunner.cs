@@ -98,20 +98,22 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// 1 フレーム分の処理を、キャラ単位の更新 → UI のオンデマンド同期 → L1 物理 → 解決済み Grab の同期 → L2 変形の順に実行する。
-        /// 診断の記録中は、フレーム時計の観測、各段階の実時間の計測、L1 と L2 の経過時間の突き合わせも行う。
+        /// 1 フレーム分の処理を、Timeline の時計と操作の確定 → キャラ単位の更新 → UI のオンデマンド同期 → L1 物理 → 解決済み Grab の同期 → L2 変形の順に実行する。
+        /// 時計と操作の確定は診断の有無に関係なく 1 回だけ行い、以後に届いた操作は次のフレームで処理する。
+        /// 診断の記録中は、フレーム時計の集計、各段階の実時間の計測、L1 と L2 の経過時間の突き合わせも行う。
         /// </summary>
         private void LateUpdate()
         {
             LastLateUpdateFrame = Time.frameCount;
             LateUpdateTickCount++;
+            var playback = Timeline.SpcrSkirtTimeline.ObserveRuntimeClock();
 
             // L2 のフレーム記録は、最初の Build フレームを取りこぼさないよう、HasTraceWork ではなく Enabled と Session を基準にする。
             bool recordL2 = SkirtPipelineDiagnostics.Enabled;
             int l2Session = SkirtPipelineDiagnostics.Session;
             if (recordL2)
             {
-                SkirtPipelineDiagnostics.ObserveFrameClock();
+                SkirtPipelineDiagnostics.CountFrameClock(playback);
                 SkirtLayer2Diagnostics.Recorder.BeginFrame(l2Session);
             }
 

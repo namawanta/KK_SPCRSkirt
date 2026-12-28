@@ -11,7 +11,18 @@ using UnityEngine;
 
 namespace UnityEngine
 {
-    internal static class Time { internal static int frameCount = 1; }
+    internal static class Time
+    {
+        internal static int frameCount = 1;
+        internal static float time;
+    }
+
+    internal static class Input
+    {
+        internal static bool Held;
+        internal static int Reads;
+        internal static bool GetMouseButton(int button) { Reads++; return button == 0 && Held; }
+    }
 
     public partial struct Vector3
     {
@@ -20,12 +31,73 @@ namespace UnityEngine
     }
 }
 
-/// <summary>Stands in for Timeline.Timeline; the product binds its getters through SkirtTimelineClock.</summary>
-internal static class FakeStudioTimeline
+/// <summary>
+/// Stands in for Timeline.Timeline. The product binds its getters through SkirtTimelineClock and patches its methods.
+/// The bodies follow the control flow of Timeline.dll 1.6.0.0 (KK and KKS are identical there).
+/// </summary>
+internal sealed class FakeStudioTimeline
 {
+    private static readonly FakeStudioTimeline Self = new FakeStudioTimeline();
     internal static bool Playing;
-    public static float playbackTime => 0f;
+    internal static float Now, Length = 10f, Rate = 60f;
+    internal static Action Interpolating;
+    private static float _start;
+
+    public static float playbackTime => Now;
     public static bool isPlaying => Playing;
+    public static float duration => Length;
+
+    public static void Play()
+    {
+        if (Playing) { Hooked("Pause"); return; }
+        Playing = true;
+        _start = Time.time - Now;
+    }
+    public static void Pause() { Playing = false; }
+    public static void Stop()
+    {
+        Now = 0f;
+        Interpolating?.Invoke();
+        Playing = false;
+    }
+    public static void NextFrame() { Hooked("SeekPlaybackTime", Math.Min(Grid() + 1f / Rate, Length)); }
+    public static void PreviousFrame() { Hooked("SeekPlaybackTime", Math.Max(Grid() - 1f / Rate, 0f)); }
+    private static float Grid()
+    {
+        float s = 1f / Rate, t = Now % Length, r = t % s;
+        return r / s < .5f ? t - r : t + (s - r);
+    }
+
+    private void SeekPlaybackTime(float t)
+    {
+        if (t == Now) return;
+        ApplyPlaybackTime(t);
+    }
+    private void ApplyPlaybackTime(float t)
+    {
+        Now = t;
+        _start = Time.time - t;
+        bool outer = Playing;
+        Playing = true;
+        Interpolating?.Invoke(); // the real method has no try/finally: an exception leaves the flag set
+        Playing = outer;
+    }
+    private void OnGridTopMouse(object eventData)
+    {
+        if (eventData is float t) Hooked("SeekPlaybackTime", t);
+    }
+
+    /// <summary>Calls one method the way the patched game would. Without patches only the body runs.</summary>
+    internal static void Hooked(string name, params object[] args) { HarmonyLib.Harmony.Run(typeof(FakeStudioTimeline), Self, name, args); }
+
+    /// <summary>One Timeline.Update: game time advances, then the playing clock follows it.</summary>
+    internal static void Advance(float seconds)
+    {
+        Time.time += seconds;
+        if (!Playing) return;
+        Now = (Time.time - _start) % Length;
+        Interpolating?.Invoke();
+    }
 }
 
 namespace SPCRSkirt.Localization
@@ -114,7 +186,6 @@ namespace SPCRSkirt.Core
         internal static int Started, Ended;
         internal static void StartDeformSwitch() { Started++; }
         internal static void EndDeformSwitch() { Ended++; }
-        internal static void NotifySceneChanged() { }
     }
 
     internal static class OfflineConfigExtensions

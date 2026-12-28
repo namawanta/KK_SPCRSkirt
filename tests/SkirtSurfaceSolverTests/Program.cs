@@ -137,6 +137,8 @@ internal static partial class Program
         TestTimelineOverrideAf1Af2Af3Af5();
         Console.WriteLine("== (af) Track 3: cloth length hint at Pick (Wave 3A-1B) ==");
         TestClothPathAf4();
+        Console.WriteLine("== (af) Track 3: Timeline operations and Stop reproduction (Wave 3A-2B) ==");
+        TestTimelineOperationsAf7();
         Console.WriteLine(_failures == 0 ? "ALL TESTS PASS" : _failures + " TEST(S) FAILED");
         Environment.Exit(_failures == 0 ? 0 : 1);
     }

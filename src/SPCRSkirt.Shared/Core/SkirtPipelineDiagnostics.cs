@@ -33,8 +33,8 @@ namespace SPCRSkirt.Core
         internal static bool Enabled => Capture.Enabled;
         /// <summary>現在の記録セッション番号。有効化のたびに 1 増える。</summary>
         internal static int Session => Capture.Session;
-        /// <summary>記録中に Timeline の Seek が呼ばれた累計回数。</summary>
-        internal static int Seek { get; private set; }
+        /// <summary>記録中に Timeline の公開 <c>Seek</c> が呼ばれた累計回数。診断ダンプの参考値で、物理の制御には使わない。</summary>
+        internal static int PublicSeekCalls { get; private set; }
         /// <summary>再生時刻の不連続と入力換算 FPS の、現在のセッションでの集計。</summary>
         private static SkirtFrameClockDiagnostics _frameClock;
         private static bool _seekHook;
@@ -77,6 +77,7 @@ namespace SPCRSkirt.Core
         /// 診断の記録を開始または停止する。状態が変わらない場合は何もしない。
         /// 開始時は L2 の記録・段階別の累計・フレーム時計の集計を初期化し、L1 の記録と Timeline の Seek フックも有効にする。
         /// L1 の通算値と L1 / L2 の突き合わせ領域は、セッションごとに履歴と一緒に作り直される。
+        /// Timeline の再生時計の基準と操作の通番は物理の制御に使うため、ここでは変更しない。
         /// </summary>
         internal static void Configure(bool enabled)
         {
@@ -109,20 +110,14 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>
-        /// 1 フレーム分の入力時間と Timeline の再生時刻を観測する。
-        /// <c>SpcrSkirtPipelineRunner</c> が記録中のフレームで 1 回だけ呼ぶ。メモリは確保しない。
+        /// 1 フレーム分の入力時間と、ランナーが観測済みの再生時刻の変化を集計する。
+        /// <c>SpcrSkirtPipelineRunner</c> が記録中のフレームで 1 回だけ呼ぶ。Timeline の再観測とメモリの確保は行わない。
         /// </summary>
-        internal static void ObserveFrameClock()
+        /// <param name="playback">このフレームの再生時刻の観測結果。</param>
+        internal static void CountFrameClock(SkirtPlaybackObservation playback)
         {
             _frameClock.InputRate.Observe(Time.deltaTime, Time.captureFramerate);
-            var state = Timeline.SpcrSkirtTimeline.ReadPlaybackClock(out float playbackTime);
-            _frameClock.Playback.Observe(state, playbackTime, Time.time);
-        }
-
-        /// <summary>シーンの切り替わりに合わせて、再生時刻の比較に使う前回値を破棄する。</summary>
-        internal static void NotifySceneChanged()
-        {
-            if (Enabled) _frameClock.Playback.DiscardPrevious();
+            _frameClock.Playback.Add(playback);
         }
 
         /// <summary>
@@ -154,7 +149,7 @@ namespace SPCRSkirt.Core
         /// <summary><c>Seek</c> の Harmony Prefix。記録中だけ呼び出し回数を数える。</summary>
         private static void OnSeek()
         {
-            if (Enabled) ++Seek;
+            if (Enabled) ++PublicSeekCalls;
         }
 
         /// <summary>Timeline による L2 切り替えの計測を開始する。対応環境ではスレッドの割り当てバイト数も控える。</summary>
@@ -183,7 +178,7 @@ namespace SPCRSkirt.Core
             sb.AppendLine($"  Wall(count/totalMs/peakMs): early={Early} chara={Chara} ui={Ui} default={Default} afterDefault={AfterDefault} resolvedGrab={Resolved} L2={Layer2}");
             string bytes = _allocated == null ? "unavailable" : _switchTotal.ToString();
             sb.AppendLine($"  Timeline L2 switches (separate, includes deformer build)={DeformSwitch} allocatedBytes={bytes}");
-            _frameClock.Append(sb, Timeline.SpcrSkirtTimeline.PlaybackClockStatus, Seek);
+            _frameClock.Append(sb, Timeline.SpcrSkirtTimeline.PlaybackClockStatus, PublicSeekCalls);
             SkirtLayer2Diagnostics.Recorder.AppendSummary(sb, 1000.0 / Stopwatch.Frequency);
         }
     }

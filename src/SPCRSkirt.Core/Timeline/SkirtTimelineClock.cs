@@ -11,14 +11,15 @@ namespace SPCRSkirt.Timeline
     internal enum TimelinePlaybackState { Unknown, Stopped, Playing }
 
     /// <summary>
-    /// Timeline の再生時刻と再生状態を読み取る、型付きデリゲートの保持役。
+    /// Timeline の再生時刻・再生状態・長さを読み取る、型付きデリゲートの保持役。
     /// 準備は一度だけ試み、失敗しても例外を外へ出さない。以後は再試行せず <see cref="TimelinePlaybackState.Unknown"/> を返す。
-    /// 読み取りは boxing もメモリ確保も行わない。
+    /// 読み取りは boxing もメモリ確保も行わない。長さだけの失敗は、時刻と状態の読み取りへ影響しない。
     /// </summary>
     internal sealed class SkirtTimelineClock
     {
         private Func<float> _playbackTime;
         private Func<bool> _isPlaying;
+        private Func<float> _duration;
         private bool _attempted;
 
         /// <summary>再生時刻と再生状態の両方を読み取れるか。</summary>
@@ -27,8 +28,12 @@ namespace SPCRSkirt.Timeline
         /// <summary>準備または読み取りに失敗した理由。失敗していなければ null。</summary>
         public string Error { get; private set; }
 
+        /// <summary>長さの準備または読み取りに失敗した理由。失敗していなければ null。</summary>
+        public string DurationError { get; private set; }
+
         /// <summary>
-        /// Timeline の型から <c>get_playbackTime</c> と <c>get_isPlaying</c>（どちらも public static）のデリゲートを作成する。
+        /// Timeline の型から <c>get_playbackTime</c>・<c>get_isPlaying</c>・<c>get_duration</c>（いずれも public static）のデリゲートを作成する。
+        /// <c>get_duration</c> だけが使えない場合も、残りの 2 つで準備を完了する。
         /// 2 回目以降の呼び出しでは何もせず、最初の結果を返す。
         /// </summary>
         /// <param name="resolveType">Timeline 本体の型を返す処理。例外や null は準備の失敗として扱う。</param>
@@ -45,6 +50,7 @@ namespace SPCRSkirt.Timeline
                 var isPlaying = (Func<bool>)Bind(typeof(Func<bool>), type, "get_isPlaying");
                 _playbackTime = playbackTime;
                 _isPlaying = isPlaying;
+                PrepareDuration(type);
             }
             catch (Exception ex)
             {
@@ -84,6 +90,45 @@ namespace SPCRSkirt.Timeline
                 Fail(ex);
                 return TimelinePlaybackState.Unknown;
             }
+        }
+
+        /// <summary>
+        /// Timeline の長さ（秒）を返す。取得できない場合、または有限の正の値でない場合は 0。
+        /// 失敗した後は再試行せず、例外を繰り返さない。
+        /// </summary>
+        public float ReadDuration()
+        {
+            if (_duration == null) return 0f;
+            try
+            {
+                float value = _duration();
+                return value > 0f && !float.IsInfinity(value) ? value : 0f;
+            }
+            catch (Exception ex)
+            {
+                FailDuration(ex);
+                return 0f;
+            }
+        }
+
+        /// <summary>長さの getter だけを独立して準備する。失敗しても例外を外へ出さない。</summary>
+        private void PrepareDuration(Type type)
+        {
+            try
+            {
+                _duration = (Func<float>)Bind(typeof(Func<float>), type, "get_duration");
+            }
+            catch (Exception ex)
+            {
+                FailDuration(ex);
+            }
+        }
+
+        /// <summary>長さの取得だけを失効させる。</summary>
+        private void FailDuration(Exception ex)
+        {
+            DurationError = ex.GetType().Name + ": " + ex.Message;
+            _duration = null;
         }
 
         /// <summary>public static の getter を、指定した型のデリゲートへ変換する。署名が一致しなければ例外を投げる。</summary>

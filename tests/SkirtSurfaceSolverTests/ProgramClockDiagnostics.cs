@@ -60,6 +60,7 @@ internal static partial class Program
             public static float Now;
             public static float playbackTime { get { Calls++; if (Throw) throw new NullReferenceException(); return Now; } }
             public static bool isPlaying { get { Calls++; return Playing; } }
+            public static float duration => 1000f;
         }
         private static class WrongReturn { public static double playbackTime => 0; public static bool isPlaying => true; }
         private static class NotPublic { public static float playbackTime => 0; internal static bool isPlaying => true; }
@@ -147,22 +148,42 @@ internal static partial class Program
 
         // ---- Playback discontinuities ----------------------------------------------------------
 
+        /// <summary>The runtime monitor feeding the diagnostic counters, as the pipeline runner does while recording.</summary>
+        private sealed class PlaybackRig
+        {
+            private SkirtPlaybackMonitor _monitor;
+            private SkirtPlaybackCounts _counts;
+            public long Frames => _counts.Frames;
+            public long UnknownFrames => _counts.UnknownFrames;
+            public long StopTransitions => _counts.StopTransitions;
+            public long JumpsBackward => _counts.JumpsBackward;
+            public long JumpsForward => _counts.JumpsForward;
+            public long LoopWraps => _counts.LoopWraps;
+            public void DiscardPrevious() { _monitor.DiscardPrevious(); }
+            public PlaybackDiscontinuity Observe(TimelinePlaybackState state, float playback, float game, float duration = 10f)
+            {
+                var seen = _monitor.Observe(state, playback, duration, game, false);
+                _counts.Add(seen);
+                return seen.Kind;
+            }
+        }
+
         public static void Playback()
         {
             const PlaybackDiscontinuity None = PlaybackDiscontinuity.None, Back = PlaybackDiscontinuity.JumpBackward,
-                Forward = PlaybackDiscontinuity.JumpForward, Halt = PlaybackDiscontinuity.StopTransition;
+                Forward = PlaybackDiscontinuity.JumpForward, Halt = PlaybackDiscontinuity.StopTransition, Wrap = PlaybackDiscontinuity.LoopWrap;
 
-            var m = new SkirtPlaybackMonitor();
+            var m = new PlaybackRig();
             Af("af6-playback-first-frame-and-same-time-seek", m.Observe(Stop, 7f, 1f) == None && m.Observe(Stop, 7f, 1.5f) == None &&
                 m.Frames == 2 && m.JumpsForward + m.JumpsBackward + m.StopTransitions == 0);
 
             // Stopped: expected progress is 0, so game time never hides a one-frame seek.
-            m = new SkirtPlaybackMonitor();
+            m = new PlaybackRig();
             m.Observe(Stop, 1f, 1f);
             Af("af6-playback-stopped-expects-zero", m.Observe(Stop, 1.0049f, 2f) == None && m.Observe(Stop, 1.0100f, 3f) == Forward &&
                 m.Observe(Stop, 1.0266f, 3.0166f) == Forward && m.Observe(Stop, 1.02f, 4f) == Back);
 
-            m = new SkirtPlaybackMonitor();
+            m = new PlaybackRig();
             m.Observe(Play, 1f, 10f);
             bool inside = m.Observe(Play, 1.0209f, 10.016f) == None;
             m.DiscardPrevious();
@@ -173,16 +194,16 @@ internal static partial class Program
             bool slow = m.Observe(Play, 1.5f, 10.5f) == None; // long frame: Time.time advanced equally
             Af("af6-playback-continuing-tolerance-both-sides", inside && outside && slow);
 
-            m = new SkirtPlaybackMonitor();
+            m = new PlaybackRig();
             m.Observe(Play, 9.99f, 20f);
-            bool loop = m.Observe(Play, 0.006f, 20.016f) == Back;
+            bool loop = m.Observe(Play, 0.006f, 20.016f) == Wrap; // expected progress across the end is not a jump
             bool halt = m.Observe(Stop, 0f, 20.032f) == Halt; // stop wins over the simultaneous rewind
-            bool resume = m.Observe(Play, 4f, 21f) == None && m.Observe(Play, 4.016f, 21.016f) == None;
+            bool resume = m.Observe(Play, .9f, 21f) == None && m.Observe(Play, .916f, 21.016f) == None;
             bool seek = m.Observe(Play, 6f, 21.032f) == Forward;
             Af("af6-playback-exclusive-order-loop-stop-resume", loop && halt && resume && seek &&
-                m.StopTransitions == 1 && m.JumpsBackward == 1 && m.JumpsForward == 1);
+                m.StopTransitions == 1 && m.LoopWraps == 1 && m.JumpsBackward == 0 && m.JumpsForward == 1);
 
-            m = new SkirtPlaybackMonitor();
+            m = new PlaybackRig();
             m.Observe(Play, 5f, 1f);
             m.DiscardPrevious(); // scene change
             bool scene = m.Observe(Play, 90f, 1.016f) == None;
@@ -190,14 +211,14 @@ internal static partial class Program
             m.Observe(Stop, float.NaN, 1.06f);
             Af("af6-playback-scene-and-unknown-discard-baseline", scene && unknown && m.UnknownFrames == 2 && m.Frames == 3 && m.StopTransitions == 0);
 
-            m = new SkirtPlaybackMonitor();
+            m = new PlaybackRig();
             float start = 80000f - 3f;
             for (int i = 0; i < 2000; i++)
             {
                 float now = (float)(80000.0 + i / 144.0);
-                m.Observe(Play, (now - start) % 1000f, now);
+                m.Observe(Play, (now - start) % 1000f, now, 1000f);
             }
-            Af("af6-playback-long-uptime-float-rounding", m.JumpsForward == 0 && m.JumpsBackward == 0);
+            Af("af6-playback-long-uptime-float-rounding", m.JumpsForward == 0 && m.JumpsBackward == 0 && m.LoopWraps == 0 && m.Frames == 2000);
         }
 
         // ---- Input rate ------------------------------------------------------------------------
@@ -470,6 +491,7 @@ internal static partial class Program
             GoodTimeline.Playing = true;
             clock.Prepare(() => typeof(GoodTimeline));
             var frameClock = new SkirtFrameClockDiagnostics();
+            var monitor = new SkirtPlaybackMonitor();
             var h = new L1History(L1History.Capacity, 1);
             long start = 0;
             for (int f = 0; f < 3000; f++)
@@ -477,7 +499,7 @@ internal static partial class Program
                 if (f == 500) start = allocated();
                 GoodTimeline.Now = f * .008f;
                 frameClock.InputRate.Observe(.008f, f % 3 == 0 ? 60 : 0);
-                frameClock.Playback.Observe(clock.Read(out float t), t, f * .008f);
+                frameClock.Playback.Add(monitor.Observe(clock.Read(out float t), t, clock.ReadDuration(), f * .008f, false));
                 var r = Begin(h, f, f % 2 == 0 ? Clock(.008f, .016f) : Clock(.008f, 0), f % 50 == 0 ? L1Kind.Settle : L1Kind.Normal);
                 if (f % 50 == 0) h.CountSettle(L1Reason.Warp);
                 h.NoteWarpConsumed(f % 4 == 0, f % 8 == 0);
@@ -602,14 +624,13 @@ internal static partial class Program
             Af("af6-controller-one-real-decision-then-simulation-source-contract",
                 InOrder(run, "if (_DelayTime > 0.0f || IsSuppressedByReset) return;", "SkirtStepClock.Plan(_clockInput, _RestDeltaTime,",
                     "_clockInput = default(SkirtClockInput);", "_RestDeltaTime = plan.NextRest;",
-                    "if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();", "L1Reason snap = L1Reason.Warp;",
-                    "SkirtStepExecutionLogic.ResolveAction(plan, _warp, _AutoSettleOnPoseSnap);", "_Job.DetectPoseSnap(",
+                    "if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();", "SkirtTimelineArbitration.ResolveAction(plan, _warp, _AutoSettleOnPoseSnap, timeline);", "_Job.DetectPoseSnap(", "timeline.BypassCooldown, out snap",
                     "SettlePhysics(-1, snap);", "return;", "if (SkirtPipelineDiagnostics.Enabled)\n            {", "_clock.Process(plan);",
                     "BeginTrace(L1Kind.Normal);", "_Job.Simulation(", "PublishRuntimeClock(SkirtRuntimeClockKind.Normal, plan.ProcTime);",
                     "_warp.CompleteSimulation(_AutoSettleOnPoseSnap, plan.HasIntegration);", "&& SkirtPipelineDiagnostics.Enabled)",
                     "_history?.NoteWarpConsumed(") &&
-                Occurrences(run, "DetectPoseSnap(") == 1 && Occurrences(run, "_clock.") == 2 && Occurrences(run, "_history") == 1 &&
-                Occurrences(run, "SkirtPipelineDiagnostics.Enabled") == 2 && !run.Contains("_lastSettleTime"));
+                Occurrences(run, "DetectPoseSnap(") == 1 && Occurrences(run, "_clock.") == 4 && Occurrences(run, "_history") == 1 &&
+                Occurrences(run, "SkirtPipelineDiagnostics.Enabled") == 4 && !run.Contains("_lastSettleTime"));
 
             string begin = Body(Controller, "public void GetCurrentBoneTransform()");
             Af("af6-controller-input-early-return-and-delay-source-contract",
@@ -640,32 +661,38 @@ internal static partial class Program
 
             string settle = Body("SPCR/SPCRJointDynamicsController.cs", "internal void SettlePhysics(int overrideSteps, L1Reason reason)");
             Af("af6-controller-counts-passed-settle-reason-source-contract",
-                InOrder(settle, "if (SkirtPipelineDiagnostics.Enabled)", "BeginTrace(L1Kind.Settle);", "_history?.CountSettle(reason);", "\n            }\n", "_Job.Settle(",
+                InOrder(settle, "if (SkirtPipelineDiagnostics.Enabled)", "BeginTrace(L1Kind.Settle);", "_history?.CountSettle(reason, followUp);", "\n            }\n", "_Job.Settle(",
                     "_RestDeltaTime = 0.0f;", "_warp.Clear();", "SettleGeneration++;", "PublishRuntimeClock(SkirtRuntimeClockKind.Settle, 0.0f);") &&
                 Occurrences(settle, "CountSettle") == 1);
 
             string late = Body("Core/SpcrSkirtPipelineRunner.cs", "private void LateUpdate()");
             Af("af6-runner-commit-after-layer2-and-off-guard-source-contract",
-                InOrder(late, "bool recordL2 = SkirtPipelineDiagnostics.Enabled;", "if (recordL2)\n            {\n                SkirtPipelineDiagnostics.ObserveFrameClock();",
-                    "Recorder.BeginFrame(l2Session);", "SPCRJointDynamicsJobManager.TickLateUpdateIfAlive();", "SkirtSurfaceDeformManager.TickLateUpdateIfAlive();",
+                InOrder(late, "Timeline.SpcrSkirtTimeline.ObserveRuntimeClock();", "bool recordL2 = SkirtPipelineDiagnostics.Enabled;",
+                    "if (recordL2)\n            {\n                SkirtPipelineDiagnostics.CountFrameClock(playback);",
+                    "Recorder.BeginFrame(l2Session);", "SpcrSkirtCharaController.TickAllLateUpdate();",
+                    "SPCRJointDynamicsJobManager.TickLateUpdateIfAlive();", "SkirtSurfaceDeformManager.TickLateUpdateIfAlive();",
                     "if (recordL2)\n            {", "SpcrSkirtCharaController.CommitAllLayerClocks(", "Recorder.IsWarmingUp);", "Recorder.CommitFrame(l2Session);") &&
-                Occurrences(late, "ObserveFrameClock") == 1 && Occurrences(late, "CommitAllLayerClocks") == 1);
+                Occurrences(late, "ObserveRuntimeClock") == 1 && Occurrences(late, "CountFrameClock") == 1 && Occurrences(late, "CommitAllLayerClocks") == 1);
 
-            string configure = Body("Core/SkirtPipelineDiagnostics.cs", "internal static void Configure(bool enabled)");
-            string notify = Body("Core/SkirtPipelineDiagnostics.cs", "internal static void NotifyOptimizationFlagsChanged()");
-            string scene = Body("Core/SkirtPipelineDiagnostics.cs", "internal static void NotifySceneChanged()");
-            string changed = Body("Timeline/SpcrSkirtTimeline.cs", "public static void OnSceneChanged()");
+            const string Pipeline = "Core/SkirtPipelineDiagnostics.cs";
+            string configure = Body(Pipeline, "internal static void Configure(bool enabled)");
+            string notify = Body(Pipeline, "internal static void NotifyOptimizationFlagsChanged()");
+            string count = Body(Pipeline, "internal static void CountFrameClock(");
+            string changed = Body("Timeline/SpcrSkirtTimeline.cs", "public static void OnSceneChanged(");
+            // Sessions reset statistics only; scenes reset the runtime baseline whether or not diagnostics record.
             Af("af6-session-and-scene-reset-source-contract",
                 InOrder(configure, "Recorder.ResetForSession(", "_frameClock = default;", "SPCRJointDynamicsJobManager.EnableTraces();") &&
+                !configure.Contains("BeginScene") && !configure.Contains("SpcrSkirtTimeline") &&
                 InOrder(notify, "if (!Enabled) return;", "Configure(false);", "Configure(true);") &&
-                scene.Contains("if (Enabled) _frameClock.Playback.DiscardPrevious();") &&
-                InOrder(changed, "SkirtPipelineDiagnostics.NotifySceneChanged();", "if (!IsAvailable) return;"));
+                InOrder(count, "_frameClock.InputRate.Observe(", "_frameClock.Playback.Add(playback);") && !count.Contains("SpcrSkirtTimeline") &&
+                InOrder(changed, "_operations.BeginScene(keepOperations);", "if (!IsAvailable) return;") &&
+                !changed.Contains("SkirtPipelineDiagnostics"));
 
             string init = Body("Timeline/SpcrSkirtTimeline.cs", "public static void Initialize()");
             string timeline = CleanupSource("src/SPCRSkirt.Shared/Timeline/SpcrSkirtTimeline.cs");
             Af("af6-timeline-initialize-isolation-source-contract",
                 InOrder(init, "if (_initialized) return;", "IsTimelineAvailable()) return;", "RegisterModels();", "IsAvailable = true;",
-                    "catch (Exception ex)", "IsAvailable = false;", "return;", "_playbackClock.Prepare(") &&
+                    "catch (Exception ex)", "IsAvailable = false;", "return;", "_playbackClock.Prepare(", "InstallOperationHooks();") &&
                 Occurrences(init, "IsAvailable = false;") == 1 && Occurrences(timeline, "_playbackClock.Prepare(") == 1);
         }
     }

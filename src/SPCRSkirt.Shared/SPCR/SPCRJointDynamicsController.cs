@@ -13,6 +13,7 @@
 
 using System;
 using SPCRSkirt.Core;
+using SPCRSkirt.Timeline;
 using Xpbd = SPCRSkirt.Core.SkirtXpbdSolverLogic;
 using System.Linq;
 using System.Collections.Generic;
@@ -354,18 +355,23 @@ namespace SPCR
         private int _poseSnapInitGeneration, _poseSnapFitGeneration;
         private float _initialDelta;
         private L1Time _clock;
-        private int _lastSeek;
+        private SkirtTimelineConsumer _timeline;
         private L1History _history;
 
-        /// <summary>診断履歴の記録を有効にし、現在のシーク番号を基準として記録する。</summary>
+        /// <summary>診断履歴の記録を有効にする。</summary>
         internal void EnableTrace()
         {
             SkirtPipelineDiagnostics.Capture.Attach(ref _history);
-            _lastSeek = SkirtPipelineDiagnostics.Seek;
         }
 
-        /// <summary>L1 診断の集計を <paramref name="sb"/> へ追記する。</summary>
-        internal void AppendTrace(System.Text.StringBuilder sb) => _Job.AppendTrace(sb, _history);
+        /// <summary>L1 診断の集計と Timeline 操作の消費状況を <paramref name="sb"/> へ追記する。</summary>
+        internal void AppendTrace(System.Text.StringBuilder sb)
+        {
+            _Job.AppendTrace(sb, _history);
+            if (_history == null) return;
+            var ops = SpcrSkirtTimeline.OperationSnapshot;
+            sb.AppendLine($"      Timeline operations scene={_timeline.SceneGeneration}/{ops.SceneGeneration} action={_timeline.LastConsumedActionSeq}/{ops.LatestActionSeq} stop={_timeline.LastConsumedStopSeq}/{ops.LatestStopSeq} (consumed/latest) latest={ops.LatestKind} {ops.StartTime:F3}->{ops.TargetTime:F3}s pendingStop={_timeline.HasPendingStop(ops)} scrub={_timeline.ScrubActive}");
+        }
 
         /// <summary>
         /// 同じ Controller に属する L2 の時間を記録する領域を、現在のフレームと Job の初期化世代に合わせて返す。
@@ -396,7 +402,7 @@ namespace SPCR
             _Job.BeginTrace(_history, call, _clock);
         }
 
-        /// <summary>診断用の時間情報を初期化し、ワープ・一時停止・録画・シークなどの要因を記録する。</summary>
+        /// <summary>診断用の時間情報を初期化し、ワープ・一時停止・録画などの要因を記録する。</summary>
         private void StartClock()
         {
             _clock = new L1Time
@@ -412,11 +418,6 @@ namespace SPCR
             {
                 _clock.Reasons |= L1Reason.Recording;
                 if (_UseExactCaptureStep) _clock.Reasons |= L1Reason.ExactCapture;
-            }
-            if (_lastSeek != SkirtPipelineDiagnostics.Seek)
-            {
-                _clock.Reasons |= L1Reason.Seek;
-                _lastSeek = SkirtPipelineDiagnostics.Seek;
             }
         }
 
@@ -1018,11 +1019,13 @@ namespace SPCR
             if (SkirtPipelineDiagnostics.Enabled)
             {
                 if (reason == L1Reason.Initial || reason == L1Reason.Explicit) StartClock();
+                L1SettleFollowUp followUp = _timeline.ClassifySettle(reason);
                 _clock.Reasons |= reason;
+                if (followUp == L1SettleFollowUp.PostActionRecheck) _clock.Reasons |= L1Reason.PostActionRecheck;
                 _clock.After = _clock.Seconds = 0;
                 _clock.Steps = 0;
                 BeginTrace(L1Kind.Settle);
-                _history?.CountSettle(reason);
+                _history?.CountSettle(reason, followUp);
             }
             if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
             _Job.SetGrabPins(_grabPins);
@@ -1174,11 +1177,17 @@ namespace SPCR
         /// <summary>
         /// 物理の状態を現在の姿勢へリセットし、残り時間とワープ要求を失効させて L2 へ通知する。待ち時間の満了と即時リセットで共用する。
         /// 完了したフレームでは、以後の時間の加算・シミュレーション・ボーンへの反映を行わない。
+        /// 確定済みの Timeline 操作も同じ姿勢として処理済みにし、未処理の Stop があれば強い再現も適用する。
         /// </summary>
         /// <returns>リセットした場合は true。Job が未初期化の場合は、何も変更せず false。</returns>
         private bool CompleteResetInPlace()
         {
             if (!_Job.IsInitialized || _RootTransform == null) return false;
+            if (_timeline.ConsumeWithReset(SpcrSkirtTimeline.OperationSnapshot, _AutoSettleOnPoseSnap))
+            {
+                UpdateCurrentBlendRatio();
+                ApplyStopBaseline();
+            }
             CreationConstraintTable();
             _Job.Reset(_ConstraintTable, _grabPins);
 
@@ -1205,9 +1214,31 @@ namespace SPCR
             RecordSkip(L1Reason.ResetDiscard);
         }
 
+        /// <summary>設定値・フェード・風の強さから、このフレームのアニメーションへのブレンド率を求める。</summary>
+        private void UpdateCurrentBlendRatio()
+        {
+            _CurrentBlendRatio = (1.0f - _FadeBlendRatio) * (1.0f - _BlendRatio);
+            if (_EnableWindForcePowerToAnimationBlendRatio)
+            {
+                _CurrentBlendRatio *= 1.0f - Mathf.Clamp01(_WindForcePowerToAnimationBlendRatioCurve.Evaluate(_WindForce.magnitude));
+            }
+            _CurrentBlendRatio = 1.0f - _CurrentBlendRatio;
+        }
+
+        /// <summary>
+        /// Timeline の Stop を毎回同じ状態から始めるため、擬似波の位相とコライダー半径の倍率を基準値へ戻す。
+        /// ブレンド率を求めた後、Settle またはリセットの前に呼ぶこと。通常の姿勢の急変では呼ばない。
+        /// </summary>
+        private void ApplyStopBaseline()
+        {
+            _Job.ResetFakeWaveCounter();
+            _CollisionScale = SkirtTimelineArbitration.StopCollisionScale(_CurrentBlendRatio, _CollisionReturn_Start);
+        }
+
         /// <summary>
         /// 経過時間をサブステップへ分割してシミュレーションを実行する。
-        /// 姿勢の急変やワープを検出し、自動 Settle が有効な場合は、代わりに Settle を行う。積分 0 回のフレームでも判定する。
+        /// 姿勢の急変・ワープ・Timeline の操作があり、自動 Settle が有効な場合は、代わりに Settle を行う。積分 0 回のフレームでも判定する。
+        /// Timeline の Stop だけは、時間倍率 0 で物理の時計が止まっていても処理する。
         /// </summary>
         public void ExecuteSimulation()
         {
@@ -1218,12 +1249,25 @@ namespace SPCR
 
             _Job.SetGrabPins(_grabPins);
 
-            _CurrentBlendRatio = (1.0f - _FadeBlendRatio) * (1.0f - _BlendRatio);
-            if (_EnableWindForcePowerToAnimationBlendRatio)
+            UpdateCurrentBlendRatio();
+
+            var timeline = new SkirtTimelineDecision();
+            if (_Job.IsInitialized && _RootTransform != null)
+                timeline = _timeline.Resolve(SpcrSkirtTimeline.OperationSnapshot, _clockInput.UserPaused, _clockInput.ClockStopped, _AutoSettleOnPoseSnap);
+            if (timeline.Consumed && SkirtPipelineDiagnostics.Enabled) _clock.Reasons |= L1Reason.Seek;
+            if (timeline.Action == SkirtTimelineAction.SettleStop)
             {
-                _CurrentBlendRatio *= 1.0f - Mathf.Clamp01(_WindForcePowerToAnimationBlendRatioCurve.Evaluate(_WindForce.magnitude));
+                _clockInput = default(SkirtClockInput);
+                ApplyStopBaseline();
+                SettlePhysics(-1, L1Reason.Seek);
+                _settledThisFrame = true;
+                return;
             }
-            _CurrentBlendRatio = 1.0f - _CurrentBlendRatio;
+            if (timeline.DropRest)
+            {
+                if (SkirtPipelineDiagnostics.Enabled) _clock.DiscardRest(_RestDeltaTime);
+                _RestDeltaTime = 0.0f;
+            }
 
             SkirtStepPlan plan = SkirtStepClock.Plan(_clockInput, _RestDeltaTime, _StabilizationFrameRate, _SubSteps, _MaxLoopCount);
             _clockInput = default(SkirtClockInput);
@@ -1243,10 +1287,11 @@ namespace SPCR
             }
             if (_pendingConstraintLengthRefresh) RefreshConstraintLengthsInPlace();
 
-            L1Reason snap = L1Reason.Warp;
-            SkirtStepAction action = SkirtStepExecutionLogic.ResolveAction(plan, _warp, _AutoSettleOnPoseSnap);
-            if (action == SkirtStepAction.SettleWarp || (action == SkirtStepAction.CheckPoseSnap && _Job.DetectPoseSnap(
-                _RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg, out snap)))
+            SkirtStepAction action = SkirtTimelineArbitration.ResolveAction(plan, _warp, _AutoSettleOnPoseSnap, timeline);
+            L1Reason snap = action == SkirtStepAction.SettleSeek ? L1Reason.Seek : L1Reason.Warp;
+            if (action == SkirtStepAction.SettleWarp || action == SkirtStepAction.SettleSeek ||
+                (action == SkirtStepAction.CheckPoseSnap && _Job.DetectPoseSnap(
+                _RootTransform, _PoseSnapRootDistance, _PoseSnapRootAngleDeg, _PoseSnapColliderAngleDeg, timeline.BypassCooldown, out snap)))
             {
                 SettlePhysics(-1, snap);
                 _settledThisFrame = true;
@@ -1634,6 +1679,7 @@ namespace SPCR
         bool TryInitializeJobCore()
         {
             InvalidateRuntimeClock();
+            _timeline.Bind(SpcrSkirtTimeline.OperationSnapshot);
             if (!HasValidPoints() || _RootTransform == null) return false;
 
             for (int i = 0; i < _PointTbl.Length; ++i)

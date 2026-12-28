@@ -66,7 +66,7 @@ namespace SPCRSkirt.Core
 
         /// <summary>
         /// シーンの ExtData を読み込み、外部 Grab ターゲットの dicKey を読込後の番号へ変換して各キャラへ適用する。
-        /// 適用できなかった設定は元データのまま保護する。インポート時は、既存キャラの保護状態と Timeline の上書きを消去しない。
+        /// 適用できなかった設定は元データのまま保護する。インポート時は、既存キャラの保護状態・Timeline の上書き・未処理の Timeline 操作を消去しない。
         /// </summary>
         protected override void OnSceneLoad(SceneOperationKind operation, ReadOnlyDictionary<int, ObjectCtrlInfo> loadedItems)
         {
@@ -76,7 +76,7 @@ namespace SPCRSkirt.Core
                 State.Clear();
                 SpcrSkirtCharaController.ClearAllTimelineOverrides();
             }
-            SpcrSkirtTimeline.OnSceneChanged();
+            SpcrSkirtTimeline.OnSceneChanged(keepOperations: import);
             if (operation == SceneOperationKind.Clear) return;
 
             var data = GetExtendedData();

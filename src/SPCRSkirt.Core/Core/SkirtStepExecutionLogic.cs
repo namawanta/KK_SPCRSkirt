@@ -182,7 +182,9 @@ namespace SPCRSkirt.Core
         /// <summary>姿勢の急変を判定し、検出時は Settle、それ以外はシミュレーションを行う。</summary>
         CheckPoseSnap,
         /// <summary>ワープ要求に応じて Settle を行う。</summary>
-        SettleWarp
+        SettleWarp,
+        /// <summary>Timeline の大きな時刻移動に応じて Settle を行う。</summary>
+        SettleSeek
     }
 
     /// <summary>

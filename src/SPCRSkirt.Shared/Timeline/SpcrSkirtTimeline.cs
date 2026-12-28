@@ -118,27 +118,38 @@ namespace SPCRSkirt.Timeline
 
         /// <summary>
         /// Timeline の再生状態を返す。Timeline が未導入、または時計を取得できない場合は <see cref="TimelinePlaybackState.Unknown"/>。
+        /// Seek の処理中に Timeline が一時的に立てる「再生中」は見せず、操作前の状態を返す。
         /// </summary>
         internal static TimelinePlaybackState GetPlaybackState()
         {
-            return _playbackClock.ReadState();
-        }
-
-        /// <summary>Timeline の再生状態と再生時刻（秒）を返す。取得できない場合は <see cref="TimelinePlaybackState.Unknown"/> と 0。</summary>
-        internal static TimelinePlaybackState ReadPlaybackClock(out float playbackTime)
-        {
-            return _playbackClock.Read(out playbackTime);
-        }
-
-        /// <summary>診断ダンプに表示する、再生時計の取得状況。</summary>
-        internal static string PlaybackClockStatus
-        {
-            get { return _playbackClock.IsReady ? "ready" : "unavailable(" + (_playbackClock.Error ?? "Timeline not registered") + ")"; }
+            return _operations.ResolveState(_playbackClock.ReadState());
         }
 
         /// <summary>
-        /// Timeline が利用できる場合に補間モデルを登録し、続けて再生時計を準備する。2 回目以降の呼び出しでは何もしない。
-        /// 再生時計の準備に失敗しても、モデルの登録は維持する。
+        /// Timeline の再生状態・再生時刻（秒）・長さ（秒）を、Seek 中の一時的な状態も含めてそのまま返す。
+        /// 状態か時刻を取得できない場合は <see cref="TimelinePlaybackState.Unknown"/> と 0。長さだけを取得できない場合は、長さだけを 0 とする。
+        /// </summary>
+        internal static TimelinePlaybackState ReadPlaybackClock(out float playbackTime, out float duration)
+        {
+            TimelinePlaybackState state = _playbackClock.Read(out playbackTime);
+            duration = state == TimelinePlaybackState.Unknown ? 0f : _playbackClock.ReadDuration();
+            return state;
+        }
+
+        /// <summary>診断ダンプに表示する、再生時計・長さ・操作フックの取得状況。</summary>
+        internal static string PlaybackClockStatus
+        {
+            get
+            {
+                string clock = _playbackClock.IsReady ? "ready" : "unavailable(" + (_playbackClock.Error ?? "Timeline not registered") + ")";
+                return clock + (_playbackClock.DurationError == null ? "" : " duration=unavailable(" + _playbackClock.DurationError + ")") +
+                    " hooks=" + _operationHookStatus;
+            }
+        }
+
+        /// <summary>
+        /// Timeline が利用できる場合に補間モデルを登録し、続けて再生時計と操作の観測フックを準備する。2 回目以降の呼び出しでは何もしない。
+        /// 再生時計やフックの準備に失敗しても、モデルの登録は維持する。
         /// </summary>
         public static void Initialize()
         {
@@ -162,6 +173,7 @@ namespace SPCRSkirt.Timeline
 
             if (!_playbackClock.Prepare(() => HarmonyLib.AccessTools.TypeByName("Timeline.Timeline")))
                 SpcrSkirtPlugin.Log?.LogWarning("[Timeline] Playback clock unavailable: " + _playbackClock.Error);
+            InstallOperationHooks();
         }
 
         /// <summary>
@@ -225,14 +237,18 @@ namespace SPCRSkirt.Timeline
             }
         }
 
-        /// <summary>シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュ、診断用の前回の再生時刻を破棄する。</summary>
-        public static void OnSceneChanged()
+        /// <summary>
+        /// シーンの切り替わりに合わせて、選択状態とコントローラのキャッシュ、再生時刻の比較基準を破棄する。
+        /// 診断の有無に関係なく、インポート以外ではシーン世代も進め、前のシーンの未処理の操作を失効させる。
+        /// </summary>
+        /// <param name="keepOperations">既存キャラが残るインポートのため、未処理の操作とシーン世代を維持するか。</param>
+        public static void OnSceneChanged(bool keepOperations = false)
         {
             _selectedTarget = null;
             _lastCachedOci = null;
             _lastCachedController = null;
             _controllerCache.Clear();
-            SkirtPipelineDiagnostics.NotifySceneChanged();
+            _operations.BeginScene(keepOperations);
             if (!IsAvailable) return;
             try
             {

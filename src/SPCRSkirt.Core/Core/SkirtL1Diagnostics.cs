@@ -9,13 +9,14 @@ namespace SPCRSkirt.Core
     /// <summary>
     /// L1 呼び出しの時間処理や整定に影響した要因（複数同時に成立する）。
     /// <c>Recording</c> = 固定フレームレート録画中、<c>ExactCapture</c> = 録画時の厳密ステップ使用、<c>Paused</c> = 一時停止中、
-    /// <c>Early</c> = 先行 Update 待ちでスキップ、<c>Delay</c> = リセット遅延中でスキップ、<c>Seek</c> = Timeline のシーク検出、
+    /// <c>Early</c> = 先行 Update 待ちでスキップ、<c>Delay</c> = リセット遅延中でスキップ、<c>Seek</c> = Timeline の操作を処理、
     /// <c>Warp</c> = ワープ要求、<c>Cooldown</c> = 直前の整定から間がなく姿勢急変の検出を見送り、
     /// <c>RootMove</c> / <c>RootRotation</c> = ルートの移動・回転の急変、<c>ColliderRotation</c> / <c>ColliderMove</c> = 監視カプセルの軸・中心の急変、
     /// <c>Initial</c> = 初期整定、<c>Explicit</c> = 明示的な整定要求、<c>InputCap</c> = 入力時間の上限で切り捨て、
     /// <c>StepCap</c> = サブステップ数の上限を超え、実際に時間を失った、<c>StoppedClock</c> = スケール後の経過時間が 0 以下、
     /// <c>AdaptiveStep</c> = 固定幅より広いサブステップを使用、<c>ModeSwitchDiscard</c> = 厳密ステップへの切替で残り時間を破棄、
-    /// <c>ResetDiscard</c> = リセットの完了に伴い、このフレームの時間を破棄、<c>InvalidClock</c> = 非有限値や負値の時間を安全な値へ置換。
+    /// <c>ResetDiscard</c> = リセットの完了や Timeline 操作の開始に伴い、残り時間を破棄、<c>PostActionRecheck</c> = Timeline 操作の直後に遅れて届いた姿勢を補正、
+    /// <c>InvalidClock</c> = 非有限値や負値の時間を安全な値へ置換。
     /// </summary>
     [Flags]
     internal enum L1Reason
@@ -24,8 +25,14 @@ namespace SPCRSkirt.Core
         Seek = 32, Warp = 64, Cooldown = 128, RootMove = 256, RootRotation = 512,
         ColliderRotation = 1024, Initial = 2048, Explicit = 4096, InputCap = 8192, StepCap = 16384,
         StoppedClock = 32768, AdaptiveStep = 65536, ModeSwitchDiscard = 131072, ResetDiscard = 262144,
-        InvalidClock = 524288, ColliderMove = 1048576
+        InvalidClock = 524288, ColliderMove = 1048576, PostActionRecheck = 2097152
     }
+
+    /// <summary>
+    /// Timeline 操作による整定の直後に、もう一度行った整定の分類。
+    /// <c>PostActionRecheck</c> = 遅れて届いた姿勢変化への正当な補正、<c>Duplicate</c> = 姿勢変化も新しい操作もない繰り返し。
+    /// </summary>
+    internal enum L1SettleFollowUp { None, PostActionRecheck, Duplicate }
 
     /// <summary>
     /// 通常実行で積分サブステップが 0 回だった理由（排他）。
@@ -44,7 +51,7 @@ namespace SPCRSkirt.Core
         /// 時間量（秒）。
         /// <c>Input</c> = 入力フレーム時間、<c>Scaled</c> = 時間倍率適用後、<c>Accepted</c> = 上限適用後、<c>Initial</c> = 起動時の加算分、
         /// <c>Before</c> / <c>After</c> = 処理前後の残り時間、<c>InputLoss</c> / <c>StepLoss</c> = 入力上限・ステップ上限で失われた時間、
-        /// <c>ModeSwitchLoss</c> / <c>ResetLoss</c> = 厳密ステップへの切替・リセットの完了で破棄した時間。
+        /// <c>ModeSwitchLoss</c> / <c>ResetLoss</c> = 厳密ステップへの切替・リセットの完了や Timeline 操作の開始で破棄した時間。
         /// </summary>
         public float Input, Scaled, Accepted, Initial, Before, After, InputLoss, StepLoss, ModeSwitchLoss, ResetLoss;
         /// <summary>要求されたサブステップ数と、実際に積分したサブステップ数。</summary>
@@ -90,6 +97,15 @@ namespace SPCRSkirt.Core
         {
             ResetLoss = discarded;
             After = 0f;
+            Reasons |= L1Reason.ResetDiscard;
+        }
+
+        /// <summary>Timeline 操作の開始に伴い破棄した、前回の残り時間を記録する。</summary>
+        /// <param name="discarded">破棄した時間（秒）。</param>
+        public void DiscardRest(float discarded)
+        {
+            if (!(discarded > 0f)) return;
+            ResetLoss += discarded;
             Reasons |= L1Reason.ResetDiscard;
         }
 
@@ -338,13 +354,19 @@ namespace SPCRSkirt.Core
     {
         /// <summary>理由別の回数。<c>Other</c> は、単独の発火理由として定義されていない値を受け取った回数。</summary>
         public long Initial, RootMove, RootRotation, ColliderRotation, ColliderMove, Warp, Seek, Explicit, Other;
+        /// <summary>理由別の回数とは別に数える、Timeline 整定の直後に行った整定の内訳。<c>Duplicates</c> は正常なら 0。</summary>
+        public long PostActionRechecks, Duplicates;
 
         /// <summary>全理由の合計回数。</summary>
         public long Total => Initial + RootMove + RootRotation + ColliderRotation + ColliderMove + Warp + Seek + Explicit + Other;
 
         /// <summary>1 回の Settle を、その発火理由で数える。</summary>
-        public void Add(L1Reason reason)
+        /// <param name="reason">発火理由。</param>
+        /// <param name="followUp">直前の Timeline 整定に対する分類。</param>
+        public void Add(L1Reason reason, L1SettleFollowUp followUp = L1SettleFollowUp.None)
         {
+            if (followUp == L1SettleFollowUp.PostActionRecheck) ++PostActionRechecks;
+            else if (followUp == L1SettleFollowUp.Duplicate) ++Duplicates;
             switch (reason)
             {
                 case L1Reason.Initial: ++Initial; break;
@@ -491,9 +513,11 @@ namespace SPCRSkirt.Core
         }
 
         /// <summary>Settle の発火を、その理由で数える。</summary>
-        public void CountSettle(L1Reason reason)
+        /// <param name="reason">発火理由。</param>
+        /// <param name="followUp">直前の Timeline 整定に対する分類。</param>
+        public void CountSettle(L1Reason reason, L1SettleFollowUp followUp = L1SettleFollowUp.None)
         {
-            _settles.Add(reason);
+            _settles.Add(reason, followUp);
         }
 
         /// <summary>未確定の呼び出しに、ワープ要求の消費を仮記録する。通常実行で積分 0 回と確定した場合だけ数える。</summary>
